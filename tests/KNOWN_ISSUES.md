@@ -126,6 +126,11 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Verified:** both twins check the HUBBARD_SPINOR_DM log line (8 values). With `symmetrize_site_dm` damaged locally (not committed), zeroing the d rows/columns of the orbital rotation (`d(5:9,:)`, `d(:,5:9)`) makes `_symon` fail on all 8; zeroing the f rows/columns (`d(10:16,:)`, `d(:,10:16)`) still passes at 1e-8.
 - **Why (verified for the spinor path, inferred for the rest):** the spinor DM embeds the d block only, and no checked quantity at U = 0 depends on the f block (reached through `calculate_ldm_from_eigenvectors`). **Not tested:** the f block stays uncovered until a case with U at lmax = 3 exists (`validate_fixed_u_scope` aborts it).
 
+### AppGbtKspaceScSpiral_converge: max |dN| 7.80e-10 against n_identity 1e-10 — 2026-11-28
+- **Measured (cloud container, gfortran 13.3, Release, MPI ON, run alone):** converged True, max |m_perp| 4.170e-8 muB, residual 1.384e-11 Ry,
+  max |dN| 7.80e-10; only the dN condition of `mode_converge` (`tests/gbt/test_kspace_scspiral.py:115`) fails. Identical values at `c6e1bb4` and `09bfa1f`.
+- **Not diagnosed:** whether this is platform round-off or a charge-neutrality drift in the constrained spiral SCF. Not run on CI from here.
+
 ## Fixed-potential and frozen-magnon (GBT) findings
 
 ### Small-q GBT stiffness is mesh sensitive; multi-sublattice k-space not re-tested — 2026-08-16
@@ -611,6 +616,7 @@ the archive tags.
 
 ### LdaURefKsBulkNsp2SocUTilted: max |delta| 6.71e-10 against tolerance 1e-10, also with the unchanged main binary — 2026-11-19
 - **Measured:** `reference_rows.py ks_soc_u2_x` gives 6.71e-10 with main and with this branch (the row sets `use_symmetry_reduction = .false.`); the stored reference is not from this platform. **Not checked:** a `ks_soc_u2_x.linux-x86_64.json` variant (not written).
+- **Measured 2026-11-28 (cloud container, gfortran 13.3, Release, MPI ON):** 6.47e-10, identical at `c6e1bb4` and `09bfa1f`.
 
 ### lmax_basis = 3: L_d, L_f, `hcpx` n = 16 and the strux `cy` table were wrong (fixed in part) — 2026-11-19
 - Fixed in 9e38c42b, 59d55f9d, 260827e5 (L matrices, `hcpx`, `cy`, k-space symmetry at lmax = 3; checks `UnitOrbitalRotation`, `UnitStruxLmax3PairBlocks`).
