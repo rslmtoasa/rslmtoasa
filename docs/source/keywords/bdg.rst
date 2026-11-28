@@ -45,7 +45,9 @@ Keys
      - real
      - 0.0 (eV)
      - Pairing coupling between shells l and l' of atom type t, array of size
-       (lmax+1, lmax+1, ntype).
+       (lmax+1, lmax+1, ntype). Namelist rule: a section given one value sets only its
+       first element, so ``lambda(1:3, 1:3, 1) = 0.5`` sets only ``lambda(1, 1, 1)``; write
+       ``lambda(1:3, 1:3, 1) = 9*0.5`` or explicit entries.
    * - ``delta_seed``
      - real
      - 1.0e-3 (eV)
