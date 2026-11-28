@@ -178,20 +178,31 @@ def test_slab_spectra(tmp_path, transport_executable, observable, pol):
     assert abs(profiles[0]-profiles[1]).max() > 1e-5*scale
 
 
-def test_nonreciprocal_block_rejected(tmp_path, transport_executable):
-    slab(tmp_path, transport_executable, 3, True, 1, 3, True, 0, 'local')
+@pytest.mark.parametrize("slot,tolerance,accepted", [
+    (1, 0.0, False),
+    (1, 5e-4, False),
+    (1, 2e-3, True),
+    (0, 2e-3, False),
+])
+def test_projection_bond_tolerance(tmp_path, transport_executable, slot, tolerance, accepted):
+    slab(tmp_path, transport_executable, 3, True, 1, 3, False, 0, 'local')
     path = tmp_path/'projection.bin'
     record = bytearray(path.read_bytes())
     sites, types, neighbors = np.frombuffer(record, dtype='i4', count=3)
     # Skip the header, neighbor and type maps, coordinates and supercell counts.
     offset = 4*(8 + sites*neighbors + sites + types + 3) + 8*3*sites
     hopping = np.frombuffer(record, dtype='c16', offset=offset, count=18*18*neighbors*types)
-    hopping.reshape((18,18,neighbors,types), order='F')[0,0,1,0] += .001j
-    path.write_bytes(record)
+    hopping.reshape((18,18,neighbors,types), order='F')[0,0,slot,0] += .001j
+    path.write_bytes(record + np.float64(tolerance).tobytes())
     run = subprocess.run([transport_executable,'projection'],cwd=tmp_path,capture_output=True,
                          env={**os.environ,"OMP_NUM_THREADS":"1"},text=True)
-    assert run.returncode != 0
-    assert "requires Hermitian transport" in run.stdout+run.stderr
+    output = run.stdout + run.stderr
+    if accepted:
+        assert run.returncode == 0, output
+        assert "accepted offsite nonreciprocity" in output
+    else:
+        assert run.returncode != 0
+        assert "requires Hermitian transport" in output
 
 @pytest.mark.parametrize("hoh", [False,True])
 def test_site_specific_field(tmp_path, transport_executable, hoh):

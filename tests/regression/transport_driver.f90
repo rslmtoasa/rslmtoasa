@@ -131,7 +131,8 @@ contains
   type(control), target :: ctrl
   type(energy), target :: en
   type(conductivity) :: cond
-  integer :: sites, types, neighbors, degree, periodic, layout, unit
+  integer :: sites, types, neighbors, degree, periodic, layout, unit, status
+  real(rp) :: bond_tol
   call g_logger%init()
   call ctrl%restore_to_default()
   open(newunit=unit,file='projection.bin',access='stream',form='unformatted',status='old')
@@ -144,6 +145,8 @@ contains
   read(unit) lat%nn, lat%iz, lat%atlist, lat%cr, lat%n1, lat%n2, lat%n3
   read(unit) ham%ee, ham%hall, ham%obarm, ham%enim, ham%lsham
   read(unit) ctrl%linear_out, ctrl%response_projection, ham%pol_alpha
+  read(unit, iostat=status) bond_tol
+  if (status == 0) ctrl%projection_bond_tol = bond_tol
   close(unit)
   ctrl%cond_ll=degree
   ctrl%linear_in='charge'

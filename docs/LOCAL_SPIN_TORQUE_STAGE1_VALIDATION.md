@@ -106,11 +106,11 @@ now checks the historical seed loop independently of the new local branch.
 
 ## Acceptance status
 
-Draft. The CPU fast_sp spin comparison on 12³ Pt failed its existing 1e−6
+The CPU fast_sp spin comparison on 12³ Pt failed its existing 1e−6
 threshold; the untouched baseline reproduces the 2.51e−6 normalized
 difference. The feature uses FP64 moments. Resolving a pre-existing fast
 backend discrepancy or changing the baseline numerical algorithm is outside
-Stage 1. The guarded surface case and SCF constraint-field restoration also limit acceptance. The PR is unmerged.
+Stage 1. The guarded surface case and SCF constraint-field restoration also limit acceptance. The follow-up bilayer below supplies a reciprocal Ni surface benchmark.
 
 Reproduction and machine-readable evidence are in
 tests/benchmarks/local_projection, tests/regression/test_local_projection*,
@@ -161,3 +161,39 @@ instrumented the native action and stopped immediately after the onsite
 probe, before any transport response. It verifies the onsite insertion even
 though the directed bulk-Ni hopping in this small cell fails the transport
 guard. The production guard stayed active in the delivered code.
+
+## Follow-up slab checks
+
+A frozen 800-site Ni(001) bilayer used 20×20 in-plane periodic repeats and
+an open normal direction. With HOH and U/J = 3/0.7 eV, the largest directed
+bond residual was 1.96e−17 Ry. At Chebyshev order 8 the real seed/local total
+responses agreed across 170 output energies to 3.9e−13 of the peak real total.
+The local layer profiles and seed-assigned profiles differ as expected.
+
+The same bilayer provided an independent check of the y torque. The orbital
+matrix Bz came from half the difference of the spin-up and spin-down blocks
+of the SOC-free onsite Hamiltonian. The transverse field blocks were zero.
+The Pauli construction Bz σx reproduced the production matrix and the
+reconstructed responses on both layers. Contracting Bz with the independently
+accumulated spin-density moments agreed with the direct torque moments to
+2.2e−14 of the peak moment. Dropping off-diagonal orbital elements of Bz
+changed the moments by up to 20.4% of the peak for one layer and 18.5% for
+the other. Order 8 serves as an operator check.
+
+In a frozen 18-layer, 7,200-site V(001) diagnostic, the legacy screening
+mismatch was largest at the surfaces. All 96,000 directed offsite entries had
+reverse partners. The largest Hamiltonian residual dropped from 1.06e−6 to
+1.70e−7 Ry when the screening radius was increased from 12 to 16 Å with a
+fixed 4 Å hopping cutoff. Using strux_lib with a padded third cell vector
+gave 1.96e−17 Ry. The compact cell also passed the adjoint check with
+strux_lib, but its screening included images across the open direction.
+Padding changed the outermost-layer onsite and in-plane hopping elements by
+up to 1.65 and 0.49 eV respectively. This check compared frozen Hamiltonian
+blocks. Slab screening and Madelung boundary conditions require separate
+validation in any self-consistent calculation.
+
+The PR audit reran the input-validation, slab projection, dense spin
+projection and response-unit suites with a fresh release executable.
+All 78 cases passed. Injecting an imaginary hopping of 0.001 Ry confirmed
+rejection with the strict default and a 0.0005 Ry tolerance, and a logged
+acceptance at 0.002 Ry. An onsite defect was rejected at the same tolerance.

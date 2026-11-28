@@ -8,8 +8,8 @@ Set pol_alpha='x' and v_beta=1,0,0 for the x spin component and x drive.
 The historical default is seed projection. For onsite torque the measured block
 is the electronic torque a_i = −i[Sα,Hii(nonSOC)], with S = σ/2 in the global
 transport basis. The unscaled native action on a site identity includes hall
-overrides and HOH return paths. Assembled Hubbard and constraint fields enter
-through that action. Spin-dependent hoppings contribute to the historical full
+overrides and HOH return paths. Hubbard terms already present in the assembled
+Hamiltonian enter through that action. Spin-dependent hoppings contribute to the historical full
 spin torque. Strict radial XC torque and the reaction on a magnetic order
 parameter require separate definitions.
 
@@ -39,8 +39,16 @@ fixed spectral window and order while keeping the physical surfaces.
 
 Current implementation requires reciprocal directed Hamiltonian blocks and
 Hermitian onsite terms. Overlap and Eν are checked for HOH. A failed check
-reports the sites and residual. Legacy FP64 moment generation supports the
-feature. A fast_sp request uses the logged CPU fallback. Reciprocal moment
-generation, CCOR, imported effective matrices, local spin frames, textures
-SCF constraining-field restoration, and spdf formatted transport output are guarded. See the validation record
-for measured coverage and outstanding limitations.
+reports the sites and residual. The default `projection_bond_tol=0` keeps
+the strict check. To diagnose small mismatches, an explicit positive
+`projection_bond_tol` in `&control` sets an absolute tolerance in Ry for
+offsite blocks with a reverse bond. The calculation logs accepted
+nonreciprocity and the maximum residual. The Hamiltonian is used as
+assembled, so the local adjoint formula is approximate in that case.
+Compare the seed and local totals using identical frozen inputs and the
+same tolerance. The onsite checks stay strict.
+
+Legacy FP64 moment generation supports the feature. A fast_sp request uses the logged CPU fallback. Reciprocal moment
+generation, CCOR, imported effective matrices, local spin frames, textures,
+SCF constraining-field restoration, and spdf formatted transport output are
+guarded. See the validation record for measured coverage and limitations.
