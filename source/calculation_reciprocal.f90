@@ -363,6 +363,7 @@ contains
       type(control), target :: control_obj
       type(lattice), target :: lattice_obj
       type(charge), target :: charge_obj
+      type(energy), target :: energy_obj
       type(hamiltonian), target :: hamiltonian_obj
       type(reciprocal), target :: reciprocal_obj
       integer :: i
@@ -375,6 +376,7 @@ contains
       call lattice_obj%atomlist()
       charge_obj = charge(lattice_obj)
       call charge_obj%bulkmat()
+      energy_obj = energy(lattice_obj)
       hamiltonian_obj = hamiltonian(charge_obj)
       do i = 1, lattice_obj%nrec
          call lattice_obj%symbolic_atoms(i)%build_pot()
@@ -382,6 +384,7 @@ contains
       if (control_obj%nsp == 2 .or. control_obj%nsp == 4) call hamiltonian_obj%build_lsham()
       call hamiltonian_obj%build_bulkham()
       reciprocal_obj = reciprocal(hamiltonian_obj)
+      reciprocal_obj%fermi_level = energy_obj%fermi
       call reciprocal_obj%calculate_density_of_states(hamiltonian_obj, reciprocal_obj%n_energy_points, &
            reciprocal_obj%dos_energy_range, reciprocal_obj%dos_method, reciprocal_obj%gaussian_sigma, &
            reciprocal_obj%temperature, reciprocal_obj%fermi_level, reciprocal_obj%total_electrons, &

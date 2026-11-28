@@ -1,6 +1,6 @@
 {
   "name": "Example_density_of_states_bccFe_reciprocal_hoh",
   "generation_command": "tests/generate_ci_references.py --build-dir BUILD --cases-json tests/postproc/cases.json --references-dir tests/postproc/references --case Example_density_of_states_bccFe_reciprocal_hoh",
-  "git_sha": "4c58bef61727957fe3e72b79b0d11413ce6502c4",
+  "git_sha": "42b4120f9fb9f2eed96b4f89104302bb821ca697",
   "provenance": "gfortran 13.3.0, Release, MPI ON, march_native OFF, Linux x86_64, profile runner-native"
 }
