@@ -162,7 +162,7 @@ probe, before any transport response. It verifies the onsite insertion even
 though the directed bulk-Ni hopping in this small cell fails the transport
 guard. The production guard stayed active in the delivered code.
 
-## Follow-up slab checks
+## Ni bilayer torque and projection
 
 A frozen 800-site Ni(001) bilayer used 20×20 in-plane periodic repeats and
 an open normal direction. With HOH and U/J = 3/0.7 eV, the largest directed
@@ -180,17 +180,7 @@ accumulated spin-density moments agreed with the direct torque moments to
 changed the moments by up to 20.4% of the peak for one layer and 18.5% for
 the other. Order 8 serves as an operator check.
 
-In a frozen 18-layer, 7,200-site V(001) diagnostic, the legacy screening
-mismatch was largest at the surfaces. All 96,000 directed offsite entries had
-reverse partners. The largest Hamiltonian residual dropped from 1.06e−6 to
-1.70e−7 Ry when the screening radius was increased from 12 to 16 Å with a
-fixed 4 Å hopping cutoff. Using strux_lib with a padded third cell vector
-gave 1.96e−17 Ry. The compact cell also passed the adjoint check with
-strux_lib, but its screening included images across the open direction.
-Padding changed the outermost-layer onsite and in-plane hopping elements by
-up to 1.65 and 0.49 eV respectively. This check compared frozen Hamiltonian
-blocks. Slab screening and Madelung boundary conditions require separate
-validation in any self-consistent calculation.
+## Regression rerun
 
 The PR audit reran the input-validation, slab projection, dense spin
 projection and response-unit suites with a fresh release executable.
