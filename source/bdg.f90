@@ -12,10 +12,12 @@
 !>   chi_iL   = sum_k w_k sum_n u_{iL up,n} conj(v_{iL dn,n}) (1 - f(E_n)),  Delta_iL = sum_Lp K_L,Lp chi_iLp
 !>
 !> Matrix index a runs over nmat states; site_of, orb_of and spin_of (1 = up, 2 = dn) map it to (i, L, sigma).
+!> bdg_reciprocal_source passes H(k) in the real cubic orbital order (s | x y z | xy yz zx x2-y2 3z2-r2 | f), where
+!> D diagonal in L is the on-site singlet; the k-space Hamiltonian itself is in complex harmonics.
 !------------------------------------------------------------------------------
 module bdg_mod
    use precision_mod, only: rp
-   use math_mod, only: hermitian_eigensystem, ry2ev
+   use math_mod, only: hermitian_eigensystem, ry2ev, hcpx
    use basis_mod, only: lmax_basis, nb, norb, spin_off
    use mpi_mod, only: rank, numprocs, ierr, g_parallel_context
    use lattice_mod, only: lattice
@@ -167,7 +169,21 @@ contains
 
       call this%reciprocal%build_hamiltonian_at_kpoint(this%k_local(:, ik), hk)
       call this%reciprocal%build_hamiltonian_at_kpoint(-this%k_local(:, ik), hmk)
+      call to_cubic(hk)
+      call to_cubic(hmk)
    end subroutine source_hk
+
+   !> @brief Converts H from complex harmonics to real cubic orbitals, one norb x norb block at a time.
+   subroutine to_cubic(h)
+      complex(rp), intent(inout) :: h(:, :)
+      integer :: p, q
+
+      do q = 0, size(h, 2) - norb, norb
+         do p = 0, size(h, 1) - norb, norb
+            call hcpx(h(p + 1:p + norb, q + 1:q + norb), 'sph2cart')
+         end do
+      end do
+   end subroutine to_cubic
 
    subroutine source_reduce(this, chi, nel)
       class(bdg_reciprocal_source), intent(in) :: this

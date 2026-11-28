@@ -87,3 +87,5 @@ Pairing kernel
 The kernel is built from ``lambda``: :math:`K_{LL'} = \lambda(l(L)+1,\, l(L')+1,\, t)`, where
 :math:`l(L)` is the shell of orbital L (s: 1, p: 2 to 4, d: 5 to 9, f: 10 to 16). It is the
 same for all m of a shell. Values are read in eV and used in Ry.
+Orbitals are in the real cubic order ``s | x y z | xy yz zx x2-y2 3z2-r2 | f``
+(``theory/orbital_basis``), also in ``bdg_delta.dat``.
