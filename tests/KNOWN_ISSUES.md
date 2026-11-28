@@ -129,7 +129,10 @@ are not tracked here; see `docs/DECISIONS.md`.
 ### AppGbtKspaceScSpiral_converge: max |dN| 7.80e-10 against n_identity 1e-10 — 2026-11-28
 - **Measured (cloud container, gfortran 13.3, Release, MPI ON, run alone):** converged True, max |m_perp| 4.170e-8 muB, residual 1.384e-11 Ry,
   max |dN| 7.80e-10; only the dN condition of `mode_converge` (`tests/gbt/test_kspace_scspiral.py:115`) fails. Identical values at `c6e1bb4` and `09bfa1f`.
-- **Not diagnosed:** whether this is platform round-off or a charge-neutrality drift in the constrained spiral SCF. Not run on CI from here.
+- **Verified cause:** the logged dN is the residual of the E_F bisection, re-solved each iteration (no accumulation). `4916e16` loosened its stop from
+  5e-12 N to 1e-10 N = 8e-10 (`source/reciprocal_occupations.f90:217`), above `n_identity`. The 21 dN values lie in [-7.80e-10, +7.06e-10], mixed sign.
+  With the old stop restored locally (not committed): 23 values, max 3.97e-11, test passes. So neither round-off nor drift; platform-independent
+  by this mechanism (CI not checked). **Owner decision:** the bisection stop or the test's dN bound.
 
 ## Fixed-potential and frozen-magnon (GBT) findings
 
