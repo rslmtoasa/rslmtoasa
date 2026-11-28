@@ -13,6 +13,9 @@ The deck directory is only read. Checks:
       are 1001 points on E_F +- 0.5 Ry (the DOS deck range is absolute, so it is centred on E_F); dos_kspace.dat prints 6
       decimals (states/Ry), so the tolerance is 5e-6 per point (rounding 5e-7 plus 1e-10 Ry of E_F truncation times the
       DOS slope of about 1e4 states/Ry^2; here mu_dos - E_F is below 3e-8 Ry).
+  (f) cubic symmetry: chi of the d orbitals (cubic order xy yz zx | x2-y2 3z2-r2) of the 1-rank run of (b) is equal within
+      t2g and within eg (bcc, nsp = 1, Gamma-centred full mesh, all d orbitals seeded alike), max spread/max|chi_d|
+      <= 1e-10. Pairing in the complex-harmonic basis gives m = +-2 and m = +-1 pairs instead and fails it.
   (e) restart: a max_iter = 0 run with delta_file = the bdg_delta.dat of the lambda = 2 eV run. Delta of the new file
       equals the old to 1e-14 relative (I/O round trip, plumbing) and bdg_dos.dat has n_dos rows.
 """
@@ -26,7 +29,7 @@ binary, deck, scratch, mpiexec = sys.argv[1:5]
 RY2EV, N_DOS, SIGMA, WINDOW = 13.605703976, 1001, 0.005, 0.5  # sigma and window in Ry
 DOS_KEYS = f"dos_window = {WINDOW * RY2EV!r}\ndos_sigma = {SIGMA * RY2EV!r}\nn_dos = {N_DOS}\n"
 BDG = "\n&bdg\nlambda(3,3,1) = {lam}\nmix = 0.5\ntol = 1.0e-12\nmax_iter = {iters}\n" + DOS_KEYS + "/\n"
-TOL_N, TOL_RANK, TOL_DOS, TOL_RESTART = 1.0e-7, 1.0e-12, 5.0e-6, 1.0e-14
+TOL_N, TOL_RANK, TOL_DOS, TOL_RESTART, TOL_CUBIC = 1.0e-7, 1.0e-12, 5.0e-6, 1.0e-14, 1.0e-10
 
 shutil.rmtree(scratch, ignore_errors=True)
 shutil.copytree(deck, scratch)
@@ -49,9 +52,9 @@ def run(name, deck_text, ranks=1):
     return result
 
 
-def delta_file():
+def delta_file(cols=slice(2, 4)):
     rows = [line.split() for line in pathlib.Path(scratch, "bdg_delta.dat").read_text().splitlines()[1:]]
-    return [float(x) for row in rows for x in row[2:4]]
+    return [float(x) for row in rows for x in row[cols]]
 
 
 failures = []
@@ -101,6 +104,13 @@ nonzero = text + BDG.format(lam=2.0, iters=15)
 if run("rank1", nonzero).returncode:
     sys.exit("route.py: (b) 1-rank run failed, see " + scratch + "/rank1.log")
 d1 = delta_file()
+chi = delta_file(slice(4, 6))
+chi_d = [complex(chi[2 * L], chi[2 * L + 1]) for L in range(4, 9)]  # orbitals 5..9 of site 1
+spread = max(max(abs(a - b) for a in group for b in group) for group in (chi_d[:3], chi_d[3:])) / max(map(abs, chi_d))
+print(f"(f) |chi| t2g {' '.join(f'{abs(c):.6e}' for c in chi_d[:3])}  eg {' '.join(f'{abs(c):.6e}' for c in chi_d[3:])} Ry"
+      f"  max spread/max|chi_d| {spread:.2e}  tol {TOL_CUBIC:.0e}")
+if spread > TOL_CUBIC:
+    failures.append("f")
 if run("rank2", nonzero, ranks=2).returncode:
     sys.exit("route.py: (b) 2-rank run failed, see " + scratch + "/rank2.log")
 d2 = delta_file()
