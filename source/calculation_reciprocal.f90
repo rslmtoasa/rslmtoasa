@@ -568,10 +568,10 @@ contains
          write (funit, '(a,i0,a)') '# E-mu[eV] DOS_total[states/eV/cell] DOS_type1..DOS_type', lattice_obj%ntype, &
             ' [states/eV/cell]'
          do i = 1, bdg_input%n_dos
-            write (funit, '(es24.16)', advance='no') src%dos_energies(i)*ry2ev
-            write (funit, '(es24.16)', advance='no') sum(src%dos(i, :))/ry2ev
+            write (funit, '(es25.16e3)', advance='no') src%dos_energies(i)*ry2ev
+            write (funit, '(es25.16e3)', advance='no') sum(src%dos(i, :))/ry2ev
             do L = 1, lattice_obj%ntype
-               write (funit, '(es24.16)', advance='no') src%dos(i, L)/ry2ev
+               write (funit, '(es25.16e3)', advance='no') src%dos(i, L)/ry2ev
             end do
             write (funit, '(a)') ''
          end do
