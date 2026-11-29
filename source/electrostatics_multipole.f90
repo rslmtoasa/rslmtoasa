@@ -230,7 +230,7 @@ contains
          r(ir) = rpb - b
          ! Standard Simpson weights used throughout the atomic code.
          wgt = 2.0_rp*(mod(ir + 1, 2) + 1)/3.0_rp
-         if (ir == 2 .or. ir == nr) wgt = 1.0_rp/3.0_rp
+         if (ir == nr) wgt = 1.0_rp/3.0_rp
          wd(ir) = wgt*(a*rpb)
          rpb = rpb*ea
       end do

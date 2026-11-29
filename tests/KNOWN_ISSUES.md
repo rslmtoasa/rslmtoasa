@@ -685,8 +685,5 @@ Measured basis (Hamiltonian export blocks rotated by the cubic symmetries, fit t
 ### Spectral-positivity clipping makes the SCF charges differ from the raw moments — 2026-11-29
 - **Measured (surface deck fccNi001_uhost_guard, moments mode):** sqrt(4 pi) Q_00 of the general multipoles (raw on-site moments) vs sum ql(1,:,:) (consumers, from g0 at the nodes) differ by up to -2.4e-5 e per site (surface layer, not decaying with iteration); with `enforce_chebyshev_spectral_positivity` skipped (scratch switch) they agree to 1e-15. The clipping adds charge (log: local_blocks 821-1461, max_adjustment ~2e-4). Proposal: document, or build the energy-moment matrices from the clipped g0 (moderate).
 
-### `radial_mesh` Simpson weight at the second point — 2026-11-29
-- **Measured:** `electrostatics_multipole%radial_mesh` gives weight 1/3 at ir = 2 where RSEQSR/NEWRHO use 4/3; the norm defect equals -3 wd(2) f(2) (-9.1e-9 on a 129-point empty-sphere mesh, 1e-15 on 500-point meshes). Proposal: 1 line; moves the q10 and general routes at bit level.
-
 ### bcc Fe general multipole Q_20 = -9.7e-5 (nsp = 2) — 2026-11-29
 - **Measured:** with the full odd-kk cluster Q_{2,+-1}, Q_{2,+-2} are <= 1.4e-16; Q_20 = -9.7e-5 remains at nsp = 2 and vanishes (4e-15) at nsp = 1. The on-site d density matrix carries an orbital moment along z (SOC is on at nsp = 2), so it is inferred to be the physical orbital quadrupole. Not triaged: `&self soc_scale` (0, 0.5, 2) gave output identical to the default on this path.
