@@ -9,10 +9,15 @@
 !------------------------------------------------------------------------------
 module bdg_chebyshev_mod
    use precision_mod, only: rp
-   use basis_mod, only: norb, nb
+   use basis_mod, only: lmax_basis, norb, nb
    use math_mod, only: pi, hcpx, jackson_kernel, lorentz_kernel
+   use mpi_mod, only: rank, numprocs, ierr, g_parallel_context
+   use bdg_mod, only: bdg_gap, anderson_step
    use logger_mod, only: g_logger
-   use string_mod, only: int2str
+   use string_mod, only: int2str, real2str
+#ifdef USE_MPI
+   use mpi
+#endif
    implicit none
    private
 
@@ -22,6 +27,7 @@ module bdg_chebyshev_mod
    public :: bdg_rs_gershgorin_scale
    public :: bdg_rs_cheb_site_moments
    public :: bdg_rs_cheb_reconstruct
+   public :: bdg_rs_cheb_iterate
 
 contains
 
@@ -189,6 +195,118 @@ contains
       if (size(delta) > 0) dmax = maxval(abs(delta))
       a = 1.05_rp*max(max_row + dmax, 1.0_rp)
    end function bdg_rs_gershgorin_scale
+
+   !> @brief Tight spectral half-width via 25-step Hermitian Lanczos on (H - mu) + 15% margin, capped by Gershgorin.
+   function bdg_rs_lanczos_scale(site_i, nb_in, ee_c, hall_c, nn, iz, kk, nmax, mu, delta) result(a)
+      integer, intent(in) :: site_i, nb_in, kk, nmax
+      complex(rp), intent(in) :: ee_c(:, :, :, :), hall_c(:, :, :, :)
+      integer, intent(in) :: nn(:, :), iz(:)
+      real(rp), intent(in) :: mu
+      complex(rp), intent(in) :: delta(:, :)
+      real(rp) :: a
+      integer, parameter :: n_lanc = 25
+      complex(rp), allocatable :: v_prev(:, :), v_curr(:, :), w(:, :)
+      logical, allocatable :: act_curr(:), act_next(:)
+      real(rp) :: alpha(n_lanc), beta(n_lanc), diag(n_lanc), offd(n_lanc), work(max(1, 2*n_lanc - 2))
+      real(rp) :: nrm, dmax, a_gersh, a_lanc
+      integer :: k, s, ih, nr, ineigh, j, p, m_eff, info
+      complex(rp), parameter :: cone = (1.0_rp, 0.0_rp), czero = (0.0_rp, 0.0_rp)
+      external :: zgemv, dstev
+
+      a_gersh = bdg_rs_gershgorin_scale(ee_c, hall_c, nn, iz, kk, nmax, mu, delta)
+      allocate (v_prev(nb_in, kk), v_curr(nb_in, kk), w(nb_in, kk), act_curr(kk), act_next(kk))
+      v_prev = czero
+      v_curr = czero
+      act_curr = .false.
+      act_curr(site_i) = .true.
+      do p = 1, nb_in
+         v_curr(p, site_i) = cmplx(cos(real(p, rp)*1.3_rp), sin(real(p, rp)*0.7_rp), rp)
+      end do
+      nrm = sqrt(real(sum(conjg(v_curr(:, site_i))*v_curr(:, site_i)), rp))
+      v_curr(:, site_i) = v_curr(:, site_i)/nrm
+
+      alpha = 0.0_rp
+      beta = 0.0_rp
+      m_eff = 0
+      do k = 1, n_lanc
+         m_eff = k
+         act_next = .false.
+         do s = 1, kk
+            if (.not. act_curr(s)) then
+               nr = nn(s, 1)
+               do ineigh = 2, nr
+                  j = nn(s, ineigh)
+                  if (j > 0) then
+                     if (act_curr(j)) then
+                        act_next(s) = .true.
+                        exit
+                     end if
+                  end if
+               end do
+            else
+               act_next(s) = .true.
+            end if
+            if (.not. act_next(s)) cycle
+            w(:, s) = czero
+            ih = iz(s)
+            nr = nn(s, 1)
+            if (act_curr(s)) then
+               if (s <= nmax) then
+                  call zgemv('N', nb_in, nb_in, cone, hall_c(1, 1, 1, s), nb_in, v_curr(1, s), 1, cone, w(1, s), 1)
+               else
+                  call zgemv('N', nb_in, nb_in, cone, ee_c(1, 1, 1, ih), nb_in, v_curr(1, s), 1, cone, w(1, s), 1)
+               end if
+               w(:, s) = w(:, s) - mu*v_curr(:, s)
+            end if
+            do ineigh = 2, nr
+               j = nn(s, ineigh)
+               if (j <= 0) cycle
+               if (.not. act_curr(j)) cycle
+               if (s <= nmax) then
+                  call zgemv('N', nb_in, nb_in, cone, hall_c(1, 1, ineigh, s), nb_in, v_curr(1, j), 1, cone, w(1, s), 1)
+               else
+                  call zgemv('N', nb_in, nb_in, cone, ee_c(1, 1, ineigh, ih), nb_in, v_curr(1, j), 1, cone, w(1, s), 1)
+               end if
+            end do
+         end do
+
+         alpha(k) = 0.0_rp
+         do s = 1, kk
+            if (act_curr(s)) alpha(k) = alpha(k) + real(sum(conjg(v_curr(:, s))*w(:, s)), rp)
+         end do
+         do s = 1, kk
+            if (act_next(s)) then
+               if (act_curr(s)) w(:, s) = w(:, s) - alpha(k)*v_curr(:, s)
+               if (k > 1) w(:, s) = w(:, s) - beta(k - 1)*v_prev(:, s)
+            end if
+         end do
+         nrm = 0.0_rp
+         do s = 1, kk
+            if (act_next(s)) nrm = nrm + real(sum(conjg(w(:, s))*w(:, s)), rp)
+         end do
+         nrm = sqrt(nrm)
+         if (nrm < 1.0e-12_rp) exit
+         beta(k) = nrm
+         v_prev = v_curr
+         v_curr = czero
+         do s = 1, kk
+            if (act_next(s)) v_curr(:, s) = w(:, s)/nrm
+         end do
+         act_curr = act_next
+      end do
+
+      diag(1:m_eff) = alpha(1:m_eff)
+      if (m_eff > 1) offd(1:m_eff - 1) = beta(1:m_eff - 1)
+      call dstev('N', m_eff, diag, offd, w, 1, work, info)
+      if (info == 0 .and. m_eff > 0) then
+         dmax = 0.0_rp
+         if (size(delta) > 0) dmax = maxval(abs(delta))
+         a_lanc = 1.15_rp*(maxval(abs(diag(1:m_eff))) + dmax + 0.05_rp)
+         a = min(a_gersh, max(a_lanc, 0.5_rp))
+      else
+         a = a_gersh
+      end if
+   end function bdg_rs_lanczos_scale
 
    !> @brief Apply (H_BdG / a) to a Nambu block state psi_in(2*nb, 2*nb, kk) with light-cone tracking.
    subroutine apply_scaled_bdg(nb_in, norb_in, ee_c, hall_c, nn, iz, kk, nmax, mu, delta_site, a, &
@@ -445,5 +563,218 @@ contains
          end do
       end if
    end subroutine bdg_rs_cheb_reconstruct
+
+   !> @brief Broadcast site-resolved Delta(norb, nrec) onto every cluster site 1..kk.
+   subroutine map_delta_to_cluster(delta, irec, iz, kk, ntype, delta_site)
+      complex(rp), intent(in) :: delta(:, :)
+      integer, intent(in) :: irec(:), iz(:), kk, ntype
+      complex(rp), intent(out) :: delta_site(:, :)
+      integer :: type_to_rec(ntype), i, s, t
+
+      type_to_rec = 0
+      do i = 1, size(irec)
+         t = iz(irec(i))
+         if (t >= 1 .and. t <= ntype) then
+            if (type_to_rec(t) == 0) type_to_rec(t) = i
+         end if
+      end do
+      delta_site = (0.0_rp, 0.0_rp)
+      do s = 1, kk
+         t = iz(s)
+         if (t >= 1 .and. t <= ntype) then
+            if (type_to_rec(t) > 0) delta_site(:, s) = delta(:, type_to_rec(t))
+         end if
+      end do
+      do i = 1, size(irec)
+         delta_site(:, irec(i)) = delta(:, i)
+      end do
+   end subroutine map_delta_to_cluster
+
+   subroutine write_rs_state_header(ntype)
+      integer, intent(in) :: ntype
+      integer :: funit, t, l, nl
+      character(len=32) :: tag
+      character(len=:), allocatable :: header
+
+      if (rank /= 0) return
+      nl = lmax_basis + 1
+      header = '# iter max_dDelta[Ry] N-N_normal[e]'
+      do t = 1, ntype
+         do l = 0, nl - 1
+            write (tag, '(a,i0,a,i0)') ' |Delta|[Ry]_t', t, '_l', l
+            header = header//trim(tag)
+            write (tag, '(a,i0,a,i0)') ' |chi|_t', t, '_l', l
+            header = header//trim(tag)
+         end do
+      end do
+      open (newunit=funit, file='bdg_state.dat', action='write', status='replace')
+      write (funit, '(a)') header
+      close (funit)
+   end subroutine write_rs_state_header
+
+   subroutine write_rs_state_row(iter, dmax, n_normal, nel, delta, chi, type_of, ntype)
+      integer, intent(in) :: iter, type_of(:), ntype
+      real(rp), intent(in) :: dmax, n_normal, nel(2)
+      complex(rp), intent(in) :: delta(:, :), chi(:, :)
+      integer :: funit, t, l, i, L1, nl, cnt
+      real(rp) :: dsum, csum
+
+      if (rank /= 0) return
+      nl = lmax_basis + 1
+      if (iter == 1) call write_rs_state_header(ntype)
+      open (newunit=funit, file='bdg_state.dat', action='write', status='old', position='append')
+      write (funit, '(i6,2es24.16)', advance='no') iter, dmax, sum(nel) - n_normal
+      do t = 1, ntype
+         do l = 0, nl - 1
+            dsum = 0.0_rp
+            csum = 0.0_rp
+            cnt = 0
+            do i = 1, size(type_of)
+               if (type_of(i) /= t) cycle
+               do L1 = l**2 + 1, (l + 1)**2
+                  dsum = dsum + abs(delta(L1, i))
+                  csum = csum + abs(chi(L1, i))
+                  cnt = cnt + 1
+               end do
+            end do
+            if (cnt > 0) then
+               write (funit, '(2es24.16)', advance='no') dsum/cnt, csum/cnt
+            else
+               write (funit, '(2es24.16)', advance='no') 0.0_rp, 0.0_rp
+            end if
+         end do
+      end do
+      write (funit, *)
+      close (funit)
+   end subroutine write_rs_state_row
+
+   !> @brief Self-consistent real-space Chebyshev BdG driver with MPI parallelization over nrec sites.
+   subroutine bdg_rs_cheb_iterate(ee_c, hall_c, nn, iz, irec, kk, nmax, ntype, mu, kT, kmat, type_of, &
+                                  mix, tol, tol_rel, anderson_m, max_iter, n_mom, kernel_name, scale_in, &
+                                  delta, chi, nel, n_normal, niter, dmax, dos_energies, dos)
+      complex(rp), intent(in) :: ee_c(:, :, :, :), hall_c(:, :, :, :)
+      integer, intent(in) :: nn(:, :), iz(:), irec(:), kk, nmax, ntype, type_of(:)
+      real(rp), intent(in) :: mu, kT, kmat(:, :, :), mix, tol, tol_rel, scale_in
+      integer, intent(in) :: anderson_m, max_iter, n_mom
+      character(len=*), intent(in) :: kernel_name
+      complex(rp), intent(inout) :: delta(:, :)
+      complex(rp), intent(out) :: chi(:, :)
+      real(rp), intent(out) :: nel(2), n_normal, dmax
+      integer, intent(out) :: niter
+      real(rp), intent(in) :: dos_energies(:)
+      real(rp), intent(out) :: dos(:, :)
+      integer :: nrec, first, last, cnt, i, iter, nv, n_hist, m_eff
+      real(rp) :: a, nel_i(2), dnorm, dprev, thresh
+      complex(rp), allocatable :: delta_site(:, :), delta_new(:, :), mu_mom(:, :, :)
+      real(rp), allocatable :: coeffs(:), x_cur(:), f_cur(:), x_nxt(:), hist_x(:, :), hist_f(:, :), dos_i(:)
+      logical :: converged
+
+      nrec = size(irec)
+      call g_parallel_context%split_range(nrec, first, last, cnt)
+      allocate (delta_site(norb, kk), delta_new(norb, nrec), mu_mom(2*nb, 2*nb, n_mom))
+      allocate (coeffs(n_mom), dos_i(size(dos_energies)))
+
+      if (scale_in > 0.0_rp) then
+         a = scale_in
+      else
+         a = bdg_rs_lanczos_scale(irec(1), nb, ee_c, hall_c, nn, iz, kk, nmax, mu, delta)
+      end if
+      call bdg_cheb_fermi_coeffs(a, kT, n_mom, kernel_name, coeffs)
+      if (rank == 0) call g_logger%info('bdg(chebyshev): n_mom='//int2str(n_mom)//' kernel='//trim(kernel_name)// &
+                                        ' scale='//real2str(a, '(F10.5)')//' Ry', __FILE__, __LINE__)
+
+      n_normal = 0.0_rp
+      niter = 0
+      dmax = 0.0_rp
+
+      if (max_iter > 0) then
+         ! Normal-state reference electron count (Delta = 0)
+         delta_site = (0.0_rp, 0.0_rp)
+         nel = 0.0_rp
+         do i = first, last
+            call bdg_rs_cheb_site_moments(irec(i), nb, norb, ee_c, hall_c, nn, iz, kk, nmax, mu, delta_site, a, n_mom, mu_mom)
+            call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, kernel_name, norb, chi(:, i), nel_i)
+            nel = nel + nel_i
+         end do
+#ifdef USE_MPI
+         if (numprocs > 1) call MPI_ALLREDUCE(MPI_IN_PLACE, nel, 2, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
+         n_normal = sum(nel)
+         if (rank == 0) call g_logger%info('bdg: N_normal = '//real2str(n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
+
+         nv = 2*size(delta)
+         m_eff = max(0, anderson_m)
+         allocate (x_cur(nv), f_cur(nv), x_nxt(nv))
+         if (m_eff > 0) allocate (hist_x(nv, m_eff), hist_f(nv, m_eff))
+         n_hist = 0
+         dprev = maxval(abs(delta))
+
+         do iter = 1, max_iter
+            call map_delta_to_cluster(delta, irec, iz, kk, ntype, delta_site)
+            chi = (0.0_rp, 0.0_rp)
+            nel = 0.0_rp
+            do i = first, last
+               call bdg_rs_cheb_site_moments(irec(i), nb, norb, ee_c, hall_c, nn, iz, kk, nmax, mu, delta_site, a, n_mom, mu_mom)
+               call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, kernel_name, norb, chi(:, i), nel_i)
+               nel = nel + nel_i
+            end do
+#ifdef USE_MPI
+            if (numprocs > 1) then
+               call MPI_ALLREDUCE(MPI_IN_PLACE, chi, size(chi), MPI_DOUBLE_COMPLEX, MPI_SUM, MPI_COMM_WORLD, ierr)
+               call MPI_ALLREDUCE(MPI_IN_PLACE, nel, 2, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+            end if
+#endif
+            call bdg_gap(kmat, type_of, chi, delta_new)
+            dmax = maxval(abs(delta_new - delta))
+            if (m_eff > 0) then
+               x_cur = [real(reshape(delta, [size(delta)]), rp), aimag(reshape(delta, [size(delta)]))]
+               f_cur = [real(reshape(delta_new - delta, [size(delta)]), rp), &
+                        aimag(reshape(delta_new - delta, [size(delta)]))]
+               call anderson_step(x_cur, f_cur, hist_x, hist_f, n_hist, m_eff, mix, x_nxt)
+               delta = reshape(cmplx(x_nxt(1:size(delta)), x_nxt(size(delta) + 1:nv), rp), shape(delta))
+            else
+               delta = (1.0_rp - mix)*delta + mix*delta_new
+            end if
+            niter = iter
+            call write_rs_state_row(iter, dmax, n_normal, nel, delta, chi, type_of, ntype)
+
+            dnorm = maxval(abs(delta))
+            if (dnorm < tol) then
+               converged = (dmax < tol)
+            else
+               thresh = tol
+               if (tol_rel > 0.0_rp) thresh = min(tol, tol_rel*dnorm)
+               converged = (dmax < thresh)
+            end if
+            if (converged) exit
+            dprev = dnorm
+         end do
+      else
+         call write_rs_state_header(ntype)
+      end if
+
+      ! Final pass at converged/given delta: populate final chi, nel, and electron-projected LDOS
+      call map_delta_to_cluster(delta, irec, iz, kk, ntype, delta_site)
+      chi = (0.0_rp, 0.0_rp)
+      nel = 0.0_rp
+      dos = 0.0_rp
+      do i = first, last
+         call bdg_rs_cheb_site_moments(irec(i), nb, norb, ee_c, hall_c, nn, iz, kk, nmax, mu, delta_site, a, n_mom, mu_mom)
+         call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, kernel_name, norb, chi(:, i), nel_i, dos_energies, dos_i)
+         nel = nel + nel_i
+         dos(:, type_of(i)) = dos(:, type_of(i)) + dos_i
+      end do
+#ifdef USE_MPI
+      if (numprocs > 1) then
+         call MPI_ALLREDUCE(MPI_IN_PLACE, chi, size(chi), MPI_DOUBLE_COMPLEX, MPI_SUM, MPI_COMM_WORLD, ierr)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, nel, 2, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, dos, size(dos), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+      end if
+#endif
+      if (max_iter == 0) then
+         n_normal = sum(nel)
+         if (rank == 0) call g_logger%info('bdg: N_normal = '//real2str(n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
+      end if
+   end subroutine bdg_rs_cheb_iterate
 
 end module bdg_chebyshev_mod

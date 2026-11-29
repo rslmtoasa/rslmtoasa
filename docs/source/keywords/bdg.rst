@@ -108,6 +108,22 @@ Keys
      - real
      - 0.1 (eV)
      - Half-width around :math:`\mu` used to select coarse k-cells for ``fs_refine``; must be above 0.
+   * - ``solver``
+     - character(16)
+     - ``'kspace'``
+     - BdG solver backend: ``'kspace'`` (k-space diagonalization) or ``'chebyshev'`` (real-space KPM recursion).
+   * - ``cheb_moments``
+     - integer
+     - 0
+     - Total number of Chebyshev moments :math:`M` for ``solver = 'chebyshev'`` (0 uses ``2*lld + 2``; positive values must be even and at least 4).
+   * - ``cheb_kernel``
+     - character(16)
+     - ``'jackson'``
+     - Chebyshev damping kernel for ``solver = 'chebyshev'``: ``'jackson'``, ``'lorentz'``, or ``'none'``.
+   * - ``cheb_scale``
+     - real
+     - 0.0 (Ry)
+     - Explicit spectral half-width :math:`a` for ``solver = 'chebyshev'`` (0 selects the automatic Gershgorin bound).
 
 Pairing kernel
 ==============

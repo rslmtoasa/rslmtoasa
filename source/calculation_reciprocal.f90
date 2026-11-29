@@ -4,6 +4,7 @@ submodule(calculation_mod) calculation_reciprocal
    use gbt_kspace_mod, only: grand_potential
    use pair_list_mod, only: generate_exchange_pairs
    use bdg_mod, only: bdg, bdg_reciprocal_source, bdg_iterate
+   use bdg_chebyshev_mod, only: bdg_rs_to_cubic_blocks, bdg_rs_cheb_iterate
 
 contains
 
@@ -476,11 +477,15 @@ contains
       type(reciprocal), target :: reciprocal_obj
       type(bdg) :: bdg_input
       type(bdg_reciprocal_source) :: src
-      complex(rp), allocatable :: delta(:, :), chi(:, :)
-      real(rp) :: nel(2), dmax, kT
-      integer :: i, L, niter, funit, ios, site, orb
+      complex(rp), allocatable :: delta(:, :), chi(:, :), ee_c(:, :, :, :), hall_c(:, :, :, :), hall_empty(:, :, :, :)
+      complex(rp), allocatable :: lsham_empty(:, :, :)
+      real(rp) :: nel(2), dmax, kT, n_normal_rs
+      real(rp), allocatable :: dos_energies(:), dos_out(:, :)
+      integer, allocatable :: rs_type_of(:)
+      integer :: i, L, niter, funit, ios, site, orb, n_mom
       real(rp) :: re_im(4)
       character(len=512) :: line
+      logical :: has_lsham
 
       control_obj = control(this%fname)
       lattice_obj = lattice(control_obj)
@@ -495,34 +500,51 @@ contains
       do i = 1, lattice_obj%nrec
          call lattice_obj%symbolic_atoms(i)%build_pot()
       end do
-      if (control_obj%nsp == 2 .or. control_obj%nsp == 4) call hamiltonian_obj%build_lsham()
+      has_lsham = (control_obj%nsp == 2 .or. control_obj%nsp == 4)
+      if (has_lsham) call hamiltonian_obj%build_lsham()
       call hamiltonian_obj%build_bulkham()
+      if (lattice_obj%nmax > 0) call hamiltonian_obj%build_locham()
 
       reciprocal_obj = reciprocal(hamiltonian_obj)
-      if (reciprocal_obj%reciprocal_mode /= 'ham_only') call g_logger%fatal( &
-         "post_processing_bdg: reciprocal_mode must be 'ham_only' (generalized S(k) is not supported).", __FILE__, __LINE__)
-      if (reciprocal_obj%has_nonzero_q_gbt()) call g_logger%fatal( &
-         'post_processing_bdg: a GBT spiral (nonzero q) is not supported.', __FILE__, __LINE__)
-      if (hamiltonian_obj%imported_effective) call g_logger%fatal( &
-         'post_processing_bdg: an imported effective Hamiltonian is not supported.', __FILE__, __LINE__)
-      if (any(abs(reciprocal_obj%k_offset) > 1.0e-12_rp)) call g_logger%fatal( &
-         'post_processing_bdg: k_offset must be zero (mesh must be closed under k -> -k).', __FILE__, __LINE__)
-      if (reciprocal_obj%auto_find_fermi .and. rank == 0) call g_logger%warning( &
-         'bdg: &reciprocal auto_find_fermi is ignored; using &energy fermi', __FILE__, __LINE__)
+      bdg_input = bdg(reciprocal_obj)
+      kT = reciprocal_obj%temperature*kB_Ry_per_K
       if (reciprocal_obj%temperature >= 299.0_rp .and. rank == 0) call g_logger%warning( &
          'bdg: temperature >= 299 K (default 300 K); set &reciprocal temperature below Tc for superconducting runs', &
          __FILE__, __LINE__)
-      reciprocal_obj%fermi_level = energy_obj%fermi
-      reciprocal_obj%use_symmetry_reduction = .false.
-      call reciprocal_obj%generate_mp_mesh()
 
-      bdg_input = bdg(reciprocal_obj)
-      call src%init(reciprocal_obj)
-      if (bdg_input%fs_refine > 1) call src%refine_fermi_surface(energy_obj%fermi, bdg_input%fs_refine, bdg_input%fs_window)
-      kT = reciprocal_obj%temperature*kB_Ry_per_K
       allocate (delta(norb, lattice_obj%nrec), chi(norb, lattice_obj%nrec))
+      allocate (dos_energies(bdg_input%n_dos), dos_out(bdg_input%n_dos, lattice_obj%ntype))
+      if (bdg_input%n_dos == 1) then
+         dos_energies(1) = 0.0_rp
+      else
+         do i = 1, bdg_input%n_dos
+            dos_energies(i) = -bdg_input%dos_window + 2.0_rp*bdg_input%dos_window*(i - 1)/(bdg_input%n_dos - 1)
+         end do
+      end if
 
-      ! Read/seed initial delta before any k-mesh sweep so delta_file errors fail immediately.
+      if (bdg_input%solver == 'kspace') then
+         if (reciprocal_obj%reciprocal_mode /= 'ham_only') call g_logger%fatal( &
+            "post_processing_bdg: reciprocal_mode must be 'ham_only' (generalized S(k) is not supported).", __FILE__, __LINE__)
+         if (reciprocal_obj%has_nonzero_q_gbt()) call g_logger%fatal( &
+            'post_processing_bdg: a GBT spiral (nonzero q) is not supported.', __FILE__, __LINE__)
+         if (hamiltonian_obj%imported_effective) call g_logger%fatal( &
+            'post_processing_bdg: an imported effective Hamiltonian is not supported.', __FILE__, __LINE__)
+         if (any(abs(reciprocal_obj%k_offset) > 1.0e-12_rp)) call g_logger%fatal( &
+            'post_processing_bdg: k_offset must be zero (mesh must be closed under k -> -k).', __FILE__, __LINE__)
+         if (reciprocal_obj%auto_find_fermi .and. rank == 0) call g_logger%warning( &
+            'bdg: &reciprocal auto_find_fermi is ignored; using &energy fermi', __FILE__, __LINE__)
+         reciprocal_obj%fermi_level = energy_obj%fermi
+         reciprocal_obj%use_symmetry_reduction = .false.
+         call reciprocal_obj%generate_mp_mesh()
+         call src%init(reciprocal_obj)
+         if (bdg_input%fs_refine > 1) call src%refine_fermi_surface(energy_obj%fermi, bdg_input%fs_refine, bdg_input%fs_window)
+      end if
+
+      ! Read/seed initial delta before any sweep so delta_file errors fail immediately.
+      allocate (rs_type_of(lattice_obj%nrec))
+      do i = 1, lattice_obj%nrec
+         rs_type_of(i) = lattice_obj%iz(lattice_obj%irec(i))
+      end do
       delta = (0.0_rp, 0.0_rp)
       if (len_trim(bdg_input%delta_file) > 0) then
          if (rank == 0) then
@@ -550,19 +572,48 @@ contains
       else
          do i = 1, lattice_obj%nrec
             do L = 1, norb
-               if (any(bdg_input%kmat(L, :, src%type_of(i)) /= 0.0_rp)) delta(L, i) = cmplx(bdg_input%delta_seed, 0.0_rp, rp)
+               if (any(bdg_input%kmat(L, :, rs_type_of(i)) /= 0.0_rp)) delta(L, i) = cmplx(bdg_input%delta_seed, 0.0_rp, rp)
             end do
          end do
       end if
 
-      if (bdg_input%max_iter > 0) then
-         call src%enable_hk_cache()
-         src%n_normal = src%normal_electrons(energy_obj%fermi, kT)
-         call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
-         call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
-                          src%spin_of, bdg_input%mix, bdg_input%tol, bdg_input%max_iter, delta, chi, nel, niter, dmax, &
-                          anderson_m=bdg_input%anderson_m, tol_rel=bdg_input%tol_rel, paired=src%paired_local)
-         if (niter == bdg_input%max_iter .and. &
+      if (bdg_input%solver == 'chebyshev') then
+         n_mom = bdg_input%cheb_moments
+         if (n_mom == 0) n_mom = max(4, 2*control_obj%lld + 2)
+         allocate (hall_empty(size(hamiltonian_obj%ee, 1), size(hamiltonian_obj%ee, 2), 1, 0))
+         allocate (lsham_empty(size(hamiltonian_obj%ee, 1), size(hamiltonian_obj%ee, 2), lattice_obj%ntype))
+         lsham_empty = (0.0_rp, 0.0_rp)
+         if (lattice_obj%nmax > 0 .and. allocated(hamiltonian_obj%hall)) then
+            if (has_lsham .and. allocated(hamiltonian_obj%lsham)) then
+               call bdg_rs_to_cubic_blocks(hamiltonian_obj%ee, hamiltonian_obj%hall, hamiltonian_obj%lsham, &
+                                           lattice_obj%iz, lattice_obj%nmax, .true., ee_c, hall_c)
+            else
+               call bdg_rs_to_cubic_blocks(hamiltonian_obj%ee, hamiltonian_obj%hall, lsham_empty, &
+                                           lattice_obj%iz, lattice_obj%nmax, .false., ee_c, hall_c)
+            end if
+         else
+            if (has_lsham .and. allocated(hamiltonian_obj%lsham)) then
+               call bdg_rs_to_cubic_blocks(hamiltonian_obj%ee, hall_empty, hamiltonian_obj%lsham, &
+                                           lattice_obj%iz, 0, .true., ee_c, hall_c)
+            else
+               call bdg_rs_to_cubic_blocks(hamiltonian_obj%ee, hall_empty, lsham_empty, &
+                                           lattice_obj%iz, 0, .false., ee_c, hall_c)
+            end if
+         end if
+         if (bdg_input%cheb_scale <= 0.0_rp) then
+            call hamiltonian_obj%compute_hamiltonian_bounds(.false.)
+            if (hamiltonian_obj%bounds%e_max > hamiltonian_obj%bounds%e_min) then
+               bdg_input%cheb_scale = 1.05_rp*(max(abs(hamiltonian_obj%bounds%e_min - energy_obj%fermi), &
+                                                   abs(hamiltonian_obj%bounds%e_max - energy_obj%fermi)) &
+                                               + maxval(abs(delta)) + 0.05_rp)
+            end if
+         end if
+         call bdg_rs_cheb_iterate(ee_c, hall_c, lattice_obj%nn, lattice_obj%iz, lattice_obj%irec, &
+                                  lattice_obj%kk, lattice_obj%nmax, lattice_obj%ntype, energy_obj%fermi, kT, &
+                                  bdg_input%kmat, rs_type_of, bdg_input%mix, bdg_input%tol, bdg_input%tol_rel, &
+                                  bdg_input%anderson_m, bdg_input%max_iter, n_mom, bdg_input%cheb_kernel, &
+                                  bdg_input%cheb_scale, delta, chi, nel, n_normal_rs, niter, dmax, dos_energies, dos_out)
+         if (bdg_input%max_iter > 0 .and. niter == bdg_input%max_iter .and. &
              .not. ((dmax < bdg_input%tol) .and. (dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) &
                     .or. maxval(abs(delta)) < bdg_input%tol))) then
             call g_logger%warning( &
@@ -570,27 +621,38 @@ contains
                __FILE__, __LINE__)
          end if
       else
-         call src%write_state_header()
-      end if
+         if (bdg_input%max_iter > 0) then
+            call src%enable_hk_cache()
+            src%n_normal = src%normal_electrons(energy_obj%fermi, kT)
+            call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
+            call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
+                             src%spin_of, bdg_input%mix, bdg_input%tol, bdg_input%max_iter, delta, chi, nel, niter, dmax, &
+                             anderson_m=bdg_input%anderson_m, tol_rel=bdg_input%tol_rel, paired=src%paired_local)
+            if (niter == bdg_input%max_iter .and. &
+                .not. ((dmax < bdg_input%tol) .and. (dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) &
+                       .or. maxval(abs(delta)) < bdg_input%tol))) then
+               call g_logger%warning( &
+                  'bdg: not converged after '//int2str(niter)//' iterations, max|dDelta| = '//real2str(dmax, '(ES12.4)')//' Ry', &
+                  __FILE__, __LINE__)
+            end if
+         else
+            call src%write_state_header()
+         end if
 
-      ! One pass at the final delta: DOS and the chi written below.
-      allocate (src%dos_energies(bdg_input%n_dos), src%dos(bdg_input%n_dos, lattice_obj%ntype))
-      if (bdg_input%n_dos == 1) then
-         src%dos_energies(1) = 0.0_rp
-      else
-         do i = 1, bdg_input%n_dos
-            src%dos_energies(i) = -bdg_input%dos_window + 2.0_rp*bdg_input%dos_window*(i - 1)/(bdg_input%n_dos - 1)
-         end do
-      end if
-      src%dos = 0.0_rp
-      src%dos_sigma = bdg_input%dos_sigma
-      src%dos_on = .true.
-      call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
-                       src%spin_of, bdg_input%mix, bdg_input%tol, 0, delta, chi, nel, niter, dmax, paired=src%paired_local)
-      call src%dos_reduce()
-      if (bdg_input%max_iter == 0 .and. len_trim(bdg_input%delta_file) == 0 .and. all(delta == (0.0_rp, 0.0_rp))) then
-         src%n_normal = sum(nel)
-         call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
+         ! One pass at the final delta: DOS and the chi written below.
+         allocate (src%dos_energies(bdg_input%n_dos), src%dos(bdg_input%n_dos, lattice_obj%ntype))
+         src%dos_energies = dos_energies
+         src%dos = 0.0_rp
+         src%dos_sigma = bdg_input%dos_sigma
+         src%dos_on = .true.
+         call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
+                          src%spin_of, bdg_input%mix, bdg_input%tol, 0, delta, chi, nel, niter, dmax, paired=src%paired_local)
+         call src%dos_reduce()
+         dos_out = src%dos
+         if (bdg_input%max_iter == 0 .and. len_trim(bdg_input%delta_file) == 0 .and. all(delta == (0.0_rp, 0.0_rp))) then
+            src%n_normal = sum(nel)
+            call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
+         end if
       end if
 
       if (rank == 0) then
@@ -608,10 +670,10 @@ contains
          write (funit, '(a,i0,a)') '# E-mu[eV] DOS_total[states/eV/cell] DOS_type1..DOS_type', lattice_obj%ntype, &
             ' [states/eV/cell]'
          do i = 1, bdg_input%n_dos
-            write (funit, '(es25.16e3)', advance='no') src%dos_energies(i)*ry2ev
-            write (funit, '(es25.16e3)', advance='no') sum(src%dos(i, :))/ry2ev
+            write (funit, '(es25.16e3)', advance='no') dos_energies(i)*ry2ev
+            write (funit, '(es25.16e3)', advance='no') sum(dos_out(i, :))/ry2ev
             do L = 1, lattice_obj%ntype
-               write (funit, '(es25.16e3)', advance='no') src%dos(i, L)/ry2ev
+               write (funit, '(es25.16e3)', advance='no') dos_out(i, L)/ry2ev
             end do
             write (funit, '(a)') ''
          end do

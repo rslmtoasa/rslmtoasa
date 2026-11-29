@@ -33,7 +33,7 @@ module bdg_mod
 
    public :: bdg, bdg_kmat_from_lambda
    public :: bdg_reciprocal_source, bdg_hamiltonian_source, bdg_assemble, bdg_accumulate, bdg_gap, bdg_iterate
-   public :: bdg_dos_accumulate
+   public :: bdg_dos_accumulate, anderson_step
 
    !> @brief Supplies the normal-state Hamiltonian at k and -k for one k index.
    !> @details reduce (sum chi and nel over ranks, after each k sweep) and report (once per iteration after
@@ -81,10 +81,11 @@ module bdg_mod
       !> K(L, Lp, type) in Ry.
       real(rp), allocatable :: kmat(:, :, :)
       !> Ry
-      real(rp) :: delta_seed, tol, dos_window, dos_sigma, fs_window
+      real(rp) :: delta_seed, tol, dos_window, dos_sigma, fs_window, cheb_scale
       character(len=256) :: delta_file
+      character(len=16) :: solver, cheb_kernel
       real(rp) :: mix, tol_rel
-      integer :: max_iter, n_dos, anderson_m, fs_refine
+      integer :: max_iter, n_dos, anderson_m, fs_refine, cheb_moments
    contains
       procedure :: build_from_file
       procedure :: restore_to_default
@@ -579,6 +580,10 @@ contains
       this%dos_sigma = 1.0e-4_rp/ry2ev
       this%fs_refine = 1
       this%fs_window = 0.1_rp/ry2ev
+      this%solver = 'kspace'
+      this%cheb_moments = 0
+      this%cheb_kernel = 'jackson'
+      this%cheb_scale = 0.0_rp
    end subroutine restore_to_default
 
    subroutine build_from_file(this)
@@ -602,6 +607,10 @@ contains
       dos_sigma = this%dos_sigma*ry2ev
       fs_refine = this%fs_refine
       fs_window = this%fs_window*ry2ev
+      solver = this%solver
+      cheb_moments = this%cheb_moments
+      cheb_kernel = this%cheb_kernel
+      cheb_scale = this%cheb_scale
 
       open (newunit=funit, file=this%lattice%control%fname, action='read', iostat=iostatus, status='old')
       if (iostatus /= 0) then
@@ -614,10 +623,21 @@ contains
       close (funit)
 
       if (mix <= 0.0_rp .or. tol <= 0.0_rp .or. tol_rel < 0.0_rp .or. anderson_m < 0 .or. max_iter < 0 .or. &
-          n_dos < 1 .or. dos_window <= 0.0_rp .or. dos_sigma <= 0.0_rp .or. fs_refine < 1 .or. fs_window <= 0.0_rp) then
+          n_dos < 1 .or. dos_window <= 0.0_rp .or. dos_sigma <= 0.0_rp .or. fs_refine < 1 .or. fs_window <= 0.0_rp .or. &
+          cheb_moments < 0 .or. cheb_scale < 0.0_rp) then
          call g_logger%fatal( &
-            'bdg needs mix > 0, tol > 0, tol_rel >= 0, anderson_m >= 0, max_iter >= 0, n_dos >= 1, dos_window > 0, dos_sigma > 0, fs_refine >= 1, fs_window > 0', &
+            'bdg needs mix > 0, tol > 0, tol_rel >= 0, anderson_m >= 0, max_iter >= 0, n_dos >= 1, dos_window > 0, dos_sigma > 0, fs_refine >= 1, fs_window > 0, cheb_moments >= 0, cheb_scale >= 0', &
             __FILE__, __LINE__)
+      end if
+      if (trim(adjustl(solver)) /= 'kspace' .and. trim(adjustl(solver)) /= 'chebyshev') then
+         call g_logger%fatal('bdg: solver must be "kspace" or "chebyshev", got "'//trim(solver)//'"', __FILE__, __LINE__)
+      end if
+      if (cheb_moments > 0 .and. (cheb_moments < 4 .or. mod(cheb_moments, 2) /= 0)) then
+         call g_logger%fatal('bdg: cheb_moments must be 0 (auto) or an even integer >= 4', __FILE__, __LINE__)
+      end if
+      if (trim(adjustl(cheb_kernel)) /= 'jackson' .and. trim(adjustl(cheb_kernel)) /= 'lorentz' .and. &
+          trim(adjustl(cheb_kernel)) /= 'none') then
+         call g_logger%fatal('bdg: cheb_kernel must be "jackson", "lorentz", or "none"', __FILE__, __LINE__)
       end if
       do itype = 1, size(lambda, 3)
          do l2 = 1, size(lambda, 2)
@@ -644,6 +664,10 @@ contains
       this%dos_sigma = dos_sigma/ry2ev
       this%fs_refine = fs_refine
       this%fs_window = fs_window/ry2ev
+      this%solver = trim(adjustl(solver))
+      this%cheb_moments = cheb_moments
+      this%cheb_kernel = trim(adjustl(cheb_kernel))
+      this%cheb_scale = cheb_scale
       allocate (this%kmat((lmax_basis + 1)**2, (lmax_basis + 1)**2, size(lambda, 3)))
       call bdg_kmat_from_lambda(lambda, this%kmat)
    end subroutine build_from_file

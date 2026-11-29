@@ -244,4 +244,27 @@ if (abs(soc_nbdg - soc_nref) > TOL_N or soc_scale < 1.0e-6 or soc_mpi_diff > TOL
         or nc_n_diff > 1.0e-10 or nc_rot_diff > 1.0e-10 or swap_err > 1.0e-10 or aniso < 1.0e-4):
     failures.append("i")
 
+# (j) real-space Chebyshev BdG (solver = 'chebyshev') end-to-end on bccFe
+cheb_deck = re.sub(r"^rc\s*=\s*\d+", "rc = 25", text, flags=re.M) + BDG.format(lam=2.0, iters=2).replace(
+    "max_iter = 2", "max_iter = 2\nsolver = 'chebyshev'\ncheb_moments = 80\ncheb_kernel = 'jackson'")
+cheb_r1 = run("cheb_r1", cheb_deck)
+if cheb_r1.returncode:
+    sys.exit("route.py: (j) chebyshev 1-rank failed, see " + scratch + "/cheb_r1.log")
+cheb_d1 = delta_file()
+cheb_n_m = re.search(r"bdg: N_normal =\s*(\S+) electrons", cheb_r1.stdout)
+cheb_dos_rows = [[float(x) for x in line.split()] for line in pathlib.Path(scratch, "bdg_dos.dat").read_text().splitlines()[1:]]
+cheb_min_dos = min(r[1] for r in cheb_dos_rows)
+cheb_r2 = run("cheb_r2", cheb_deck, ranks=2)
+if cheb_r2.returncode:
+    sys.exit("route.py: (j) chebyshev 2-rank failed, see " + scratch + "/cheb_r2.log")
+cheb_d2 = delta_file()
+cheb_scale = max(abs(x) for x in cheb_d1)
+cheb_mpi_diff = max(abs(x - y) for x, y in zip(cheb_d1, cheb_d2)) / cheb_scale
+cheb_n = float(cheb_n_m.group(1)) if cheb_n_m else -1.0
+print(f"(j) chebyshev RS: N_normal {cheb_n:.6f}  max|Delta| {cheb_scale:.6e} Ry  MPI diff {cheb_mpi_diff:.2e}"
+      f"  DOS rows {len(cheb_dos_rows)}  min DOS {cheb_min_dos:.2e}")
+if (abs(cheb_n - 8.0) > 0.35 or cheb_scale < 1.0e-6 or cheb_mpi_diff > TOL_RANK
+        or len(cheb_dos_rows) != N_DOS or cheb_min_dos < -1.0e-12):
+    failures.append("j")
+
 sys.exit("route.py: failed " + ",".join(failures) if failures else 0)
