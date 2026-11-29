@@ -22,7 +22,9 @@ module bdg_gpu_mod
    public :: bdg_gpu_init
    public :: bdg_gpu_solve_batch
    public :: bdg_gpu_destroy
-   public :: bdg_rs_gpu_available
+   public :: bdg_rs_gpu_open
+   public :: bdg_rs_gpu_close
+   public :: bdg_rs_gpu_set_hamiltonian
    public :: bdg_rs_build_nambu_blocks
    public :: bdg_rs_gpu_cheb_moments
 
@@ -33,6 +35,9 @@ module bdg_gpu_mod
    end type bdg_gpu_context
 
 #ifdef USE_CUDA_RECIPROCAL
+   !> Values of enum rslmto_reciprocal_cuda_solver_strategy in cuda/reciprocal_cuda.h.
+   integer(c_int), parameter :: zheevd_serial = 0_c_int, zheevj_batched = 1_c_int, zheev_batched = 4_c_int
+
    interface
       function rslmto_reciprocal_cuda_device_count(count) bind(C, name='rslmto_reciprocal_cuda_device_count')
          import :: c_int
@@ -55,6 +60,14 @@ module bdg_gpu_mod
          real(c_double), intent(out) :: host_w(*)
          integer(c_int) :: rslmto_reciprocal_cuda_solve_zheevd_batch
       end function rslmto_reciprocal_cuda_solve_zheevd_batch
+
+      function rslmto_reciprocal_cuda_set_solver_strategy(context, strategy) &
+         bind(C, name='rslmto_reciprocal_cuda_set_solver_strategy')
+         import :: c_ptr, c_int
+         type(c_ptr), value :: context
+         integer(c_int), value :: strategy
+         integer(c_int) :: rslmto_reciprocal_cuda_set_solver_strategy
+      end function rslmto_reciprocal_cuda_set_solver_strategy
 
       subroutine rslmto_reciprocal_cuda_destroy(context) bind(C, name='rslmto_reciprocal_cuda_destroy')
          import :: c_ptr
@@ -96,6 +109,13 @@ module bdg_gpu_mod
          real(c_double), value :: a, b
          integer(c_int) :: rsrec_cuda_chebyshev_moments
       end function rsrec_cuda_chebyshev_moments
+
+      function rsrec_cuda_set_precision(ctx, prec) bind(C, name='rsrec_cuda_set_precision')
+         import :: c_ptr, c_int
+         type(c_ptr), value :: ctx
+         integer(c_int), value :: prec
+         integer(c_int) :: rsrec_cuda_set_precision
+      end function rsrec_cuda_set_precision
    end interface
 #endif
 
@@ -163,6 +183,14 @@ contains
 
 #ifdef USE_CUDA_RECIPROCAL
       if (ctx%active .and. c_associated(ctx%handle)) then
+         ! cuSOLVER ZheevjBatched accepts n <= 32 only; XsyevBatched takes any n.
+         if (nmat <= 32 .and. nbatch > 1) then
+            rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheevj_batched)
+         else if (nbatch > 1) then
+            rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheev_batched)
+         else
+            rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheevd_serial)
+         end if
          rc = rslmto_reciprocal_cuda_solve_zheevd_batch(ctx%handle, int(nmat, c_int), int(nbatch, c_int), &
                                                         c_loc(h_batch(1, 1, 1)), evals_batch(1, 1), &
                                                         c_loc(evecs_batch(1, 1, 1)), 1_c_int)
@@ -204,17 +232,46 @@ contains
       ctx%device = -1
    end subroutine bdg_gpu_destroy
 
-   !> @brief True when the rsrec CUDA plugin is compiled in and at least one CUDA device is visible.
-   logical function bdg_rs_gpu_available() result(avail)
+   !> @brief Open one rsrec CUDA context at the requested Chebyshev precision (ctx%active = .false. if unavailable).
+   subroutine bdg_rs_gpu_open(ctx, kk, nb_in, nnmax, ntype, nmax, fp64)
+      type(bdg_gpu_context), intent(out) :: ctx
+      integer, intent(in) :: kk, nb_in, nnmax, ntype, nmax
+      logical, intent(in) :: fp64
 #ifdef USE_CUDA_PLUGIN
       integer(c_int) :: ndev, rc
+      integer :: sel_dev
+      logical :: valid
+
+      if (2*nb_in > 64) return
       ndev = 0_c_int
       rc = rsrec_cuda_device_count(ndev)
-      avail = (rc == 0_c_int .and. ndev > 0_c_int)
-#else
-      avail = .false.
+      if (rc /= 0_c_int .or. ndev <= 0_c_int) return
+      call g_parallel_context%device_index(int(ndev), sel_dev, valid)
+      if (.not. valid) sel_dev = mod(max(rank, 0), int(ndev))
+      ctx%handle = rsrec_cuda_create(int(kk, c_int), int(2*nb_in, c_int), int(nnmax, c_int), &
+                                     int(ntype, c_int), int(nmax, c_int), int(sel_dev, c_int))
+      if (.not. c_associated(ctx%handle)) return
+      rc = rsrec_cuda_set_precision(ctx%handle, merge(1_c_int, 0_c_int, fp64))
+      if (rc /= 0_c_int) then
+         call rsrec_cuda_destroy(ctx%handle)
+         ctx%handle = c_null_ptr
+         return
+      end if
+      ctx%device = sel_dev
+      ctx%active = .true.
 #endif
-   end function bdg_rs_gpu_available
+   end subroutine bdg_rs_gpu_open
+
+   !> @brief Release the rsrec CUDA context opened by bdg_rs_gpu_open.
+   subroutine bdg_rs_gpu_close(ctx)
+      type(bdg_gpu_context), intent(inout) :: ctx
+#ifdef USE_CUDA_PLUGIN
+      if (ctx%active .and. c_associated(ctx%handle)) call rsrec_cuda_destroy(ctx%handle)
+#endif
+      ctx%handle = c_null_ptr
+      ctx%active = .false.
+      ctx%device = -1
+   end subroutine bdg_rs_gpu_close
 
    !> @brief Build explicit (2*nb x 2*nb) Nambu real-space blocks for GPU rsrec_cuda_set_hamiltonian.
    subroutine bdg_rs_build_nambu_blocks(nb_in, norb_in, ee_c, hall_c, iz, nmax, mu, delta_type, delta_local, &
@@ -276,61 +333,56 @@ contains
       end if
    end subroutine bdg_rs_build_nambu_blocks
 
-   !> @brief Compute Nambu Chebyshev moments on GPU via rsrec_cuda_chebyshev_moments (ok=.false. if unavailable).
-   subroutine bdg_rs_gpu_cheb_moments(kk, nb_in, nnmax, ntype, nmax, ee_nambu, hall_nambu, nn, iz, &
-                                      site_i, n_mom, a, mu_mom, ok)
-      integer, intent(in) :: kk, nb_in, nnmax, ntype, nmax, site_i, n_mom
+   !> @brief Upload the Nambu blocks of the current Delta to the open rsrec context (ok = .false. on failure).
+   subroutine bdg_rs_gpu_set_hamiltonian(ctx, nmax, ee_nambu, hall_nambu, nn, iz, ok)
+      type(bdg_gpu_context), intent(in) :: ctx
+      integer, intent(in) :: nmax
       complex(rp), target, intent(in) :: ee_nambu(:, :, :, :), hall_nambu(:, :, :, :)
       integer, target, intent(in) :: nn(:, :), iz(:)
-      real(rp), intent(in) :: a
-      complex(rp), target, intent(out) :: mu_mom(:, :, :)
       logical, intent(out) :: ok
 #ifdef USE_CUDA_PLUGIN
-      type(c_ptr) :: ctx, hall_ptr
-      complex(rp), allocatable, target :: psi0(:, :, :), lsham_zero(:, :, :)
-      integer(c_int) :: ndev, rc
-      integer :: sel_dev, n2, lld, p
-      logical :: valid
+      type(c_ptr) :: hall_ptr
+      complex(rp), allocatable, target :: lsham_zero(:, :, :)
+      integer(c_int) :: rc
 #endif
 
       ok = .false.
 #ifdef USE_CUDA_PLUGIN
-      n2 = 2*nb_in
-      if (n2 > 64) return
-      ndev = 0_c_int
-      rc = rsrec_cuda_device_count(ndev)
-      if (rc /= 0_c_int .or. ndev <= 0_c_int) return
-      call g_parallel_context%device_index(int(ndev), sel_dev, valid)
-      if (.not. valid) sel_dev = mod(max(rank, 0), int(ndev))
-
-      ctx = rsrec_cuda_create(int(kk, c_int), int(n2, c_int), int(nnmax, c_int), &
-                              int(ntype, c_int), int(nmax, c_int), int(sel_dev, c_int))
-      if (.not. c_associated(ctx)) return
-
-      allocate (lsham_zero(n2, n2, ntype))
+      if (.not. ctx%active) return
+      allocate (lsham_zero(size(ee_nambu, 1), size(ee_nambu, 2), size(ee_nambu, 4)))
       lsham_zero = (0.0_rp, 0.0_rp)
-      if (nmax > 0 .and. size(hall_nambu, 4) >= nmax) then
-         hall_ptr = c_loc(hall_nambu(1, 1, 1, 1))
-      else
-         hall_ptr = c_null_ptr
-      end if
-      rc = rsrec_cuda_set_hamiltonian(ctx, c_loc(ee_nambu(1, 1, 1, 1)), hall_ptr, c_loc(lsham_zero(1, 1, 1)), &
+      hall_ptr = c_null_ptr
+      if (nmax > 0 .and. size(hall_nambu, 4) >= nmax) hall_ptr = c_loc(hall_nambu(1, 1, 1, 1))
+      rc = rsrec_cuda_set_hamiltonian(ctx%handle, c_loc(ee_nambu(1, 1, 1, 1)), hall_ptr, c_loc(lsham_zero(1, 1, 1)), &
                                       c_loc(nn(1, 1)), c_loc(iz(1)), c_null_ptr, c_null_ptr, c_null_ptr, &
                                       c_null_ptr, c_null_ptr)
-      if (rc /= 0_c_int) then
-         call rsrec_cuda_destroy(ctx)
-         return
-      end if
+      ok = (rc == 0_c_int)
+#endif
+   end subroutine bdg_rs_gpu_set_hamiltonian
 
-      allocate (psi0(n2, n2, kk))
+   !> @brief Nambu Chebyshev moments from site site_i with the uploaded Hamiltonian (ok = .false. on failure).
+   subroutine bdg_rs_gpu_cheb_moments(ctx, kk, nb_in, site_i, n_mom, a, mu_mom, ok)
+      type(bdg_gpu_context), intent(in) :: ctx
+      integer, intent(in) :: kk, nb_in, site_i, n_mom
+      real(rp), intent(in) :: a
+      complex(rp), target, intent(out) :: mu_mom(:, :, :)
+      logical, intent(out) :: ok
+#ifdef USE_CUDA_PLUGIN
+      complex(rp), allocatable, target :: psi0(:, :, :)
+      integer(c_int) :: rc
+      integer :: p
+#endif
+
+      ok = .false.
+#ifdef USE_CUDA_PLUGIN
+      if (.not. ctx%active) return
+      allocate (psi0(2*nb_in, 2*nb_in, kk))
       psi0 = (0.0_rp, 0.0_rp)
-      do p = 1, n2
+      do p = 1, 2*nb_in
          psi0(p, p, site_i) = (1.0_rp, 0.0_rp)
       end do
-      lld = (n_mom - 2)/2
-      rc = rsrec_cuda_chebyshev_moments(ctx, c_loc(psi0(1, 1, 1)), int(lld, c_int), &
+      rc = rsrec_cuda_chebyshev_moments(ctx%handle, c_loc(psi0(1, 1, 1)), int((n_mom - 2)/2, c_int), &
                                         real(a, c_double), 0.0_c_double, c_loc(mu_mom(1, 1, 1)))
-      call rsrec_cuda_destroy(ctx)
       ok = (rc == 0_c_int)
 #endif
    end subroutine bdg_rs_gpu_cheb_moments

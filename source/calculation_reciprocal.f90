@@ -614,7 +614,7 @@ contains
                                   bdg_input%kmat, rs_type_of, bdg_input%mix, bdg_input%tol, bdg_input%tol_rel, &
                                   bdg_input%anderson_m, bdg_input%max_iter, n_mom, bdg_input%cheb_kernel, &
                                   bdg_input%cheb_scale, delta, chi, nel, n_normal_rs, niter, dmax, dos_energies, dos_out, &
-                                  use_gpu=control_obj%gpu_plugin)
+                                  use_gpu=control_obj%gpu_plugin, gpu_fp64=(trim(control_obj%gpu_precision) == 'fp64'))
          if (bdg_input%max_iter > 0 .and. niter == bdg_input%max_iter .and. &
              .not. ((dmax < bdg_input%tol) .and. (dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) &
                     .or. maxval(abs(delta)) < bdg_input%tol))) then

@@ -13,7 +13,8 @@ module bdg_chebyshev_mod
    use math_mod, only: pi, hcpx, jackson_kernel, lorentz_kernel
    use mpi_mod, only: rank, numprocs, ierr, g_parallel_context
    use bdg_mod, only: bdg_gap, anderson_step
-   use bdg_gpu_mod, only: bdg_rs_gpu_available, bdg_rs_build_nambu_blocks, bdg_rs_gpu_cheb_moments
+   use bdg_gpu_mod, only: bdg_gpu_context, bdg_rs_gpu_open, bdg_rs_gpu_close, bdg_rs_gpu_set_hamiltonian, &
+                          bdg_rs_build_nambu_blocks, bdg_rs_gpu_cheb_moments
    use logger_mod, only: g_logger
    use string_mod, only: int2str, real2str
 #ifdef USE_MPI
@@ -652,7 +653,7 @@ contains
    !> @brief Self-consistent real-space Chebyshev BdG driver with MPI parallelization over nrec sites.
    subroutine bdg_rs_cheb_iterate(ee_c, hall_c, nn, iz, irec, kk, nmax, ntype, mu, kT, kmat, type_of, &
                                   mix, tol, tol_rel, anderson_m, max_iter, n_mom, kernel_name, scale_in, &
-                                  delta, chi, nel, n_normal, niter, dmax, dos_energies, dos, use_gpu)
+                                  delta, chi, nel, n_normal, niter, dmax, dos_energies, dos, use_gpu, gpu_fp64)
       complex(rp), intent(in) :: ee_c(:, :, :, :), hall_c(:, :, :, :)
       integer, intent(in) :: nn(:, :), iz(:), irec(:), kk, nmax, ntype, type_of(:)
       real(rp), intent(in) :: mu, kT, kmat(:, :, :), mix, tol, tol_rel, scale_in
@@ -664,25 +665,26 @@ contains
       integer, intent(out) :: niter
       real(rp), intent(in) :: dos_energies(:)
       real(rp), intent(out) :: dos(:, :)
-      logical, intent(in), optional :: use_gpu
+      logical, intent(in), optional :: use_gpu, gpu_fp64
       integer :: nrec, first, last, cnt, i, iter, nv, n_hist, m_eff, t
       real(rp) :: a, nel_i(2), dnorm, dprev, thresh
       complex(rp), allocatable :: delta_site(:, :), delta_new(:, :), mu_mom(:, :, :)
       complex(rp), allocatable :: delta_type(:, :), ee_nambu(:, :, :, :), hall_nambu(:, :, :, :)
       real(rp), allocatable :: coeffs(:), x_cur(:), f_cur(:), x_nxt(:), hist_x(:, :), hist_f(:, :), dos_i(:)
-      logical :: converged, gpu_active, gpu_ok
+      logical :: converged, gpu_ready
+      type(bdg_gpu_context) :: gpu_ctx
 
       nrec = size(irec)
       call g_parallel_context%split_range(nrec, first, last, cnt)
       allocate (delta_site(norb, kk), delta_new(norb, nrec), mu_mom(2*nb, 2*nb, n_mom))
       allocate (coeffs(n_mom), dos_i(size(dos_energies)), delta_type(norb, ntype))
 
-      gpu_active = .false.
+      gpu_ready = .false.
       if (present(use_gpu)) then
          if (use_gpu) then
-            gpu_active = bdg_rs_gpu_available()
+            call bdg_rs_gpu_open(gpu_ctx, kk, nb, size(nn, 2), ntype, nmax, present(gpu_fp64) .and. gpu_fp64)
             if (rank == 0) then
-               if (gpu_active) then
+               if (gpu_ctx%active) then
                   call g_logger%info('bdg(chebyshev): rsrec CUDA plugin active', __FILE__, __LINE__)
                else
                   call g_logger%warning('bdg(chebyshev): gpu_plugin requested but CUDA plugin/device unavailable; using CPU', &
@@ -708,6 +710,7 @@ contains
       if (max_iter > 0) then
          ! Normal-state reference electron count (Delta = 0)
          delta_site = (0.0_rp, 0.0_rp)
+         call gpu_upload(delta_site)
          nel = 0.0_rp
          do i = first, last
             call compute_site_moments(irec(i), delta_site, mu_mom)
@@ -729,6 +732,7 @@ contains
 
          do iter = 1, max_iter
             call map_delta_to_cluster(delta, irec, iz, kk, ntype, delta_site)
+            call gpu_upload(delta_site)
             chi = (0.0_rp, 0.0_rp)
             nel = 0.0_rp
             do i = first, last
@@ -773,6 +777,7 @@ contains
 
       ! Final pass at converged/given delta: populate final chi, nel, and electron-projected LDOS
       call map_delta_to_cluster(delta, irec, iz, kk, ntype, delta_site)
+      call gpu_upload(delta_site)
       chi = (0.0_rp, 0.0_rp)
       nel = 0.0_rp
       dos = 0.0_rp
@@ -793,25 +798,39 @@ contains
          n_normal = sum(nel)
          if (rank == 0) call g_logger%info('bdg: N_normal = '//real2str(n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
       end if
+      call bdg_rs_gpu_close(gpu_ctx)
 
    contains
+
+      !> Uploads the Nambu blocks of d_site for one pass over the sites; the pass uses the CPU if the upload fails.
+      subroutine gpu_upload(d_site)
+         complex(rp), intent(in) :: d_site(:, :)
+         integer :: ir
+
+         gpu_ready = .false.
+         if (.not. gpu_ctx%active) return
+         delta_type = (0.0_rp, 0.0_rp)
+         do ir = 1, nrec
+            t = iz(irec(ir))
+            if (t >= 1 .and. t <= ntype) delta_type(:, t) = d_site(:, irec(ir))
+         end do
+         call bdg_rs_build_nambu_blocks(nb, norb, ee_c, hall_c, iz, nmax, mu, delta_type, d_site, ee_nambu, hall_nambu)
+         call bdg_rs_gpu_set_hamiltonian(gpu_ctx, nmax, ee_nambu, hall_nambu, nn, iz, gpu_ready)
+         if (.not. gpu_ready) call g_logger%warning('bdg(chebyshev): GPU Hamiltonian upload failed; CPU fallback for this pass', &
+                                                    __FILE__, __LINE__)
+      end subroutine gpu_upload
 
       subroutine compute_site_moments(site_i, d_site, mu_out)
          integer, intent(in) :: site_i
          complex(rp), intent(in) :: d_site(:, :)
          complex(rp), intent(out) :: mu_out(:, :, :)
-         integer :: ir
+         logical :: gpu_ok
 
          gpu_ok = .false.
-         if (gpu_active) then
-            delta_type = (0.0_rp, 0.0_rp)
-            do ir = 1, nrec
-               t = iz(irec(ir))
-               if (t >= 1 .and. t <= ntype) delta_type(:, t) = d_site(:, irec(ir))
-            end do
-            call bdg_rs_build_nambu_blocks(nb, norb, ee_c, hall_c, iz, nmax, mu, delta_type, d_site, ee_nambu, hall_nambu)
-            call bdg_rs_gpu_cheb_moments(kk, nb, size(nn, 2), ntype, nmax, ee_nambu, hall_nambu, nn, iz, &
-                                         site_i, n_mom, a, mu_out, gpu_ok)
+         if (gpu_ready) then
+            call bdg_rs_gpu_cheb_moments(gpu_ctx, kk, nb, site_i, n_mom, a, mu_out, gpu_ok)
+            if (.not. gpu_ok) call g_logger%warning('bdg(chebyshev): GPU moments failed at site '//int2str(site_i)// &
+                                                    '; CPU fallback', __FILE__, __LINE__)
          end if
          if (.not. gpu_ok) then
             call bdg_rs_cheb_site_moments(site_i, nb, norb, ee_c, hall_c, nn, iz, kk, nmax, mu, d_site, a, n_mom, mu_out)
