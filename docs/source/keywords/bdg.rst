@@ -63,11 +63,24 @@ Keys
    * - ``mix``
      - real
      - 0.3
-     - Linear mixing of the new gap into the old one; must be above 0.
+     - Mixing damping factor (linear mixing when ``anderson_m = 0``, Anderson damping otherwise);
+       must be above 0.
+   * - ``anderson_m``
+     - integer
+     - 0
+     - Anderson acceleration history depth (0 = plain linear mixing; e.g. 5 accelerates
+       convergence near :math:`T_c`); must not be negative.
    * - ``tol``
      - real
      - 1.0e-6 (eV)
-     - Convergence threshold on :math:`\max|\Delta_\mathrm{new} - \Delta_\mathrm{old}|`; must be above 0.
+     - Absolute convergence threshold on :math:`\max|\Delta_\mathrm{new} - \Delta_\mathrm{old}|`
+       (also the normal-state decay floor); must be above 0.
+   * - ``tol_rel``
+     - real
+     - 1.0e-5
+     - Relative convergence threshold on
+       :math:`\max|\Delta_\mathrm{new} - \Delta_\mathrm{old}| / \max|\Delta_\mathrm{new}|`
+       (0 disables the relative check); must not be negative.
    * - ``max_iter``
      - integer
      - 50

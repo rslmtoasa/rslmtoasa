@@ -81,8 +81,8 @@ module bdg_mod
       !> Ry
       real(rp) :: delta_seed, tol, dos_window, dos_sigma
       character(len=256) :: delta_file
-      real(rp) :: mix
-      integer :: max_iter, n_dos
+      real(rp) :: mix, tol_rel
+      integer :: max_iter, n_dos, anderson_m
    contains
       procedure :: build_from_file
       procedure :: restore_to_default
@@ -364,6 +364,8 @@ contains
       this%delta_file = ''
       this%mix = 0.3_rp
       this%tol = 1.0e-6_rp/ry2ev
+      this%tol_rel = 1.0e-5_rp
+      this%anderson_m = 0
       this%max_iter = 50
       this%dos_window = 0.01_rp/ry2ev
       this%n_dos = 401
@@ -383,6 +385,8 @@ contains
       delta_file = this%delta_file
       mix = this%mix
       tol = this%tol*ry2ev
+      tol_rel = this%tol_rel
+      anderson_m = this%anderson_m
       max_iter = this%max_iter
       dos_window = this%dos_window*ry2ev
       n_dos = this%n_dos
@@ -398,9 +402,11 @@ contains
       end if
       close (funit)
 
-      if (mix <= 0.0_rp .or. tol <= 0.0_rp .or. max_iter < 0 .or. n_dos < 1 .or. dos_window <= 0.0_rp .or. dos_sigma <= 0.0_rp) then
-         call g_logger%fatal('bdg needs mix > 0, tol > 0, max_iter >= 0, n_dos >= 1, dos_window > 0 and dos_sigma > 0', &
-                             __FILE__, __LINE__)
+      if (mix <= 0.0_rp .or. tol <= 0.0_rp .or. tol_rel < 0.0_rp .or. anderson_m < 0 .or. max_iter < 0 .or. &
+          n_dos < 1 .or. dos_window <= 0.0_rp .or. dos_sigma <= 0.0_rp) then
+         call g_logger%fatal( &
+            'bdg needs mix > 0, tol > 0, tol_rel >= 0, anderson_m >= 0, max_iter >= 0, n_dos >= 1, dos_window > 0, dos_sigma > 0', &
+            __FILE__, __LINE__)
       end if
       do itype = 1, size(lambda, 3)
          do l2 = 1, size(lambda, 2)
@@ -419,6 +425,8 @@ contains
       this%delta_file = delta_file
       this%mix = mix
       this%tol = tol/ry2ev
+      this%tol_rel = tol_rel
+      this%anderson_m = anderson_m
       this%max_iter = max_iter
       this%dos_window = dos_window/ry2ev
       this%n_dos = n_dos
@@ -538,11 +546,67 @@ contains
       end do
    end subroutine bdg_gap
 
-   !> @brief Self-consistent loop in Delta: pass over all k, gap equation, linear mixing.
+   !> @brief One Anderson-acceleration step on packed real vector x with residual f = g(x) - x.
+   !> @details Solves min ||f - dF*gamma||_2 via SVD (dgelss, rcond = 1e-12) so rank-deficient histories
+   !>          (e.g. degenerate shells or small residuals) do not amplify round-off; falls back to linear mixing on error.
+   subroutine anderson_step(x, f, hist_x, hist_f, n_hist, m_max, beta, x_next)
+      real(rp), intent(in) :: x(:), f(:), beta
+      real(rp), intent(inout) :: hist_x(:, :), hist_f(:, :)
+      integer, intent(inout) :: n_hist
+      integer, intent(in) :: m_max
+      real(rp), intent(out) :: x_next(:)
+      real(rp), allocatable :: dx(:, :), df(:, :), df_svd(:, :), bvec(:), sval(:), work(:)
+      real(rp) :: wquery(1)
+      integer :: nv, mk, ldb, j, lwork, rank_svd, info
+      external :: dgelss
+
+      nv = size(x)
+      if (m_max <= 0) then
+         x_next = x + beta*f
+         return
+      end if
+
+      mk = min(n_hist, m_max)
+      if (mk == 0) then
+         x_next = x + beta*f
+      else
+         ldb = max(nv, mk)
+         allocate (dx(nv, mk), df(nv, mk), df_svd(nv, mk), bvec(ldb), sval(min(nv, mk)))
+         do j = 1, mk
+            dx(:, j) = x - hist_x(:, j)
+            df(:, j) = f - hist_f(:, j)
+         end do
+         df_svd = df
+         bvec = 0.0_rp
+         bvec(1:nv) = f
+         call dgelss(nv, mk, 1, df_svd, nv, bvec, ldb, sval, 1.0e-12_rp, rank_svd, wquery, -1, info)
+         lwork = max(1, int(wquery(1)))
+         allocate (work(lwork))
+         call dgelss(nv, mk, 1, df_svd, nv, bvec, ldb, sval, 1.0e-12_rp, rank_svd, work, lwork, info)
+         if (info == 0 .and. rank_svd > 0) then
+            x_next = (x - matmul(dx, bvec(1:mk))) + beta*(f - matmul(df, bvec(1:mk)))
+         else
+            x_next = x + beta*f
+         end if
+      end if
+
+      ! Push (x, f) into history ring (newest at column 1).
+      if (n_hist < m_max) n_hist = n_hist + 1
+      do j = n_hist, 2, -1
+         hist_x(:, j) = hist_x(:, j - 1)
+         hist_f(:, j) = hist_f(:, j - 1)
+      end do
+      hist_x(:, 1) = x
+      hist_f(:, 1) = f
+   end subroutine anderson_step
+
+   !> @brief Self-consistent loop in Delta: pass over all k, gap equation, linear or Anderson mixing.
    !> @details max_iter = 0 does one pass at the given delta and leaves delta unchanged. chi and nel are those of
    !>          the last pass; dmax is max|delta_new - delta_old| of the last iteration.
+   !>          Optional anderson_m > 0 enables Anderson acceleration (default 0 = linear).
+   !>          Optional tol_rel > 0 requires max|dDelta| < tol_rel * max|Delta_new| (or decay max|Delta_new| < tol).
    subroutine bdg_iterate(src, wk, mu, kT, kmat, type_of, site_of, orb_of, spin_of, mix, tol, max_iter, &
-                          delta, chi, nel, niter, dmax)
+                          delta, chi, nel, niter, dmax, anderson_m, tol_rel)
       class(bdg_hamiltonian_source), intent(inout) :: src
       real(rp), intent(in) :: wk(:), mu, kT, kmat(:, :, :), mix, tol
       integer, intent(in) :: type_of(:), site_of(:), orb_of(:), spin_of(:), max_iter
@@ -550,20 +614,31 @@ contains
       complex(rp), intent(out) :: chi(:, :)
       real(rp), intent(out) :: nel(2), dmax
       integer, intent(out) :: niter
+      integer, intent(in), optional :: anderson_m
+      real(rp), intent(in), optional :: tol_rel
       complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), delta_new(:, :), work(:)
-      real(rp), allocatable :: evals(:), rwork(:)
+      real(rp), allocatable :: evals(:), rwork(:), xvec(:), fvec(:), xnext(:), hist_x(:, :), hist_f(:, :)
       complex(rp) :: wquery(1)
-      integer :: n, n2, ik, lwork, info
+      real(rp) :: trel, dnorm
+      integer :: n, n2, nd, ik, lwork, info, m_and, n_hist
+      logical :: converged
       external :: zheev
 
       n = size(site_of)
       n2 = 2*n
+      nd = size(delta)
+      m_and = 0
+      if (present(anderson_m)) m_and = max(0, anderson_m)
+      trel = 0.0_rp
+      if (present(tol_rel)) trel = max(0.0_rp, tol_rel)
       allocate (hk(n, n), hmk(n, n), hbdg(n2, n2), evals(n2), delta_new(size(delta, 1), size(delta, 2)))
       allocate (rwork(max(1, 3*n2 - 2)))
+      if (m_and > 0) allocate (xvec(2*nd), fvec(2*nd), xnext(2*nd), hist_x(2*nd, m_and), hist_f(2*nd, m_and))
       call zheev('V', 'U', n2, hbdg, n2, evals, wquery, -1, rwork, info)
       lwork = max(1, int(real(wquery(1), rp)))
       allocate (work(lwork))
       niter = 0
+      n_hist = 0
       dmax = 0.0_rp
       do
          chi = (0.0_rp, 0.0_rp)
@@ -581,10 +656,25 @@ contains
          if (max_iter == 0) exit
          call bdg_gap(kmat, type_of, chi, delta_new)
          dmax = maxval(abs(delta_new - delta))
-         delta = delta + mix*(delta_new - delta)
+         dnorm = maxval(abs(delta_new))
+         if (m_and > 0) then
+            xvec(1:nd) = reshape(real(delta, rp), [nd])
+            xvec(nd + 1:2*nd) = reshape(aimag(delta), [nd])
+            fvec(1:nd) = reshape(real(delta_new - delta, rp), [nd])
+            fvec(nd + 1:2*nd) = reshape(aimag(delta_new - delta), [nd])
+            call anderson_step(xvec, fvec, hist_x, hist_f, n_hist, m_and, mix, xnext)
+            delta = reshape(cmplx(xnext(1:nd), xnext(nd + 1:2*nd), rp), shape(delta))
+         else
+            delta = delta + mix*(delta_new - delta)
+         end if
          niter = niter + 1
          call src%report(niter, dmax, delta, chi, nel)
-         if (dmax < tol .or. niter >= max_iter) exit
+         if (trel > 0.0_rp) then
+            converged = (dmax < tol) .and. (dmax < trel*max(dnorm, tol) .or. dnorm < tol)
+         else
+            converged = (dmax < tol)
+         end if
+         if (converged .or. niter >= max_iter) exit
       end do
    end subroutine bdg_iterate
 

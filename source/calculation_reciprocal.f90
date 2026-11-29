@@ -559,15 +559,13 @@ contains
          src%n_normal = src%normal_electrons(energy_obj%fermi, kT)
          call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
          call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
-                          src%spin_of, bdg_input%mix, bdg_input%tol, bdg_input%max_iter, delta, chi, nel, niter, dmax)
-         if (niter == bdg_input%max_iter .and. dmax >= bdg_input%tol) then
+                          src%spin_of, bdg_input%mix, bdg_input%tol, bdg_input%max_iter, delta, chi, nel, niter, dmax, &
+                          anderson_m=bdg_input%anderson_m, tol_rel=bdg_input%tol_rel)
+         if (niter == bdg_input%max_iter .and. &
+             .not. ((dmax < bdg_input%tol) .and. (dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) &
+                    .or. maxval(abs(delta)) < bdg_input%tol))) then
             call g_logger%warning( &
                'bdg: not converged after '//int2str(niter)//' iterations, max|dDelta| = '//real2str(dmax, '(ES12.4)')//' Ry', &
-               __FILE__, __LINE__)
-         else if (dmax < bdg_input%tol .and. maxval(abs(delta)) > 10.0_rp*bdg_input%tol .and. &
-                  dmax > 1.0e-3_rp*maxval(abs(delta))) then
-            if (rank == 0) call g_logger%warning( &
-               'bdg: stopped on absolute tol while max|dDelta|/max|Delta| > 1e-3 (Delta may still be decaying slowly)', &
                __FILE__, __LINE__)
          end if
       else

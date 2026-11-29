@@ -461,4 +461,47 @@ contains
       call bdg_assemble(hk, hmk, 0.0_rp, delta, [1, 1], [1, 1], [1, 1], hbdg)
    end subroutine test_bdg_partner_missing
 
+   !> Catches: broken Anderson acceleration (slow or wrong fixed point at 0.9 Tc) and false convergence of decaying runs at 1.1 Tc.
+   subroutine test_bdg_mix(dir)
+      character(len=*), intent(in) :: dir
+      character(len=512) :: mesh_rule, basis_rule, band_rule
+      integer :: nk, norb, iu, niter, a, site_of(2), orb_of(2), spin_of(2)
+      real(rp) :: mu, t, g, k(nmax), eps(nmax), nel(2), dmax
+      real(rp) :: ktc, kt_t0, delta_t0, chi_t0, nel_t0, nel_normal_t0, kt_t05, delta_t05, chi_t05, nel_t05, nel_normal_t05
+      real(rp) :: kt_t09, delta_t09, chi_t09, nel_t09, nel_normal_t09, kt_t11, delta_t11, lin_rate_t11
+      complex(rp) :: delta(1, 1), chi(1, 1)
+      type(model_source) :: src
+      namelist /o1_inputs/ nk, mu, mesh_rule, basis_rule, norb, t, g, band_rule, k, eps
+      namelist /o1_reference/ ktc, kt_t0, delta_t0, chi_t0, nel_t0, nel_normal_t0, kt_t05, delta_t05, chi_t05, nel_t05, &
+         nel_normal_t05, kt_t09, delta_t09, chi_t09, nel_t09, nel_normal_t09, kt_t11, delta_t11, lin_rate_t11
+
+      call read_tolerances(dir)
+      open (newunit=iu, file=dir//'/o1_single_band.nml', status='old', action='read')
+      read (iu, nml=o1_inputs)
+      read (iu, nml=o1_reference)
+      close (iu)
+      allocate (src%eps(nk, 2))
+      src%eps(:, 1) = eps(1:nk)
+      src%eps(:, 2) = eps(1:nk)
+      site_of = 1
+      orb_of = 1
+      spin_of = [1, 2]
+
+      ! (1) O1 at 0.9 Tc: Anderson (m = 5, mix = 0.5) must reach delta_t09 to 1e-12 in <= 25 iterations.
+      delta = (0.003_rp, 0.0_rp)
+      call bdg_iterate(src, spread(1.0_rp/nk, 1, nk), mu, kt_t09, reshape([g], [1, 1, 1]), [1], site_of, orb_of, &
+                       spin_of, 0.5_rp, 1.0e-14_rp, 50, delta, chi, nel, niter, dmax, anderson_m=5, tol_rel=1.0e-12_rp)
+      write (*, '(a,i0,a,es10.2)') 'anderson 0.9 Tc: niter = ', niter, ' dmax = ', dmax
+      call report('mix anderson 0.9Tc niter', real(niter, rp), 26.0_rp)
+      call report('mix anderson 0.9Tc delta', rel(real(delta(1, 1), rp), delta_t09), 1.0e-11_rp)
+
+      ! (2) O1 at 1.1 Tc (decaying to 0): relative/decay rule must drive |Delta| below tol (not stop early at ~10*tol).
+      delta = (0.003_rp, 0.0_rp)
+      call bdg_iterate(src, spread(1.0_rp/nk, 1, nk), mu, kt_t11, reshape([g], [1, 1, 1]), [1], site_of, orb_of, &
+                       spin_of, 0.5_rp, 1.0e-6_rp, 200, delta, chi, nel, niter, dmax, anderson_m=5, tol_rel=1.0e-4_rp)
+      write (*, '(a,i0,a,es10.2)') 'anderson 1.1 Tc: niter = ', niter, ' |Delta| = ', abs(delta(1, 1))
+      call report('mix decay 1.1Tc |delta|', abs(delta(1, 1)), 1.0e-6_rp)
+      call finish()
+   end subroutine test_bdg_mix
+
 end module test_bdg_mod
