@@ -34,7 +34,7 @@ module bdg_mod
 
    public :: bdg, bdg_kmat_from_lambda
    public :: bdg_reciprocal_source, bdg_hamiltonian_source, bdg_assemble, bdg_accumulate, bdg_gap, bdg_iterate
-   public :: bdg_dos_accumulate, anderson_step
+   public :: bdg_dos_accumulate, bdg_triplet_accumulate, anderson_step
    public :: bdg_grand_pot_term, bdg_grand_potential, bdg_solve_mu, bdg_find_tc
 
    !> @brief Supplies the normal-state Hamiltonian at k and -k for one k index.
@@ -62,8 +62,11 @@ module bdg_mod
       real(rp) :: n_normal = 0.0_rp
       !> DOS pass: when dos_on, eigenpairs adds to dos(n_e, ntype) on the grid dos_energies (Ry, from mu) with width dos_sigma.
       logical :: dos_on = .false.
+      logical :: triplet_on = .false.
       real(rp) :: dos_sigma = 0.0_rp
       real(rp), allocatable :: dos_energies(:), dos(:, :)
+      !> Anomalous spectral functions (n_e, 4): 1=singlet F_0, 2=triplet F_z, 3=triplet F_uu, 4=triplet F_dd.
+      complex(rp), allocatable :: triplet_spec(:, :)
    contains
       procedure :: init => source_init
       procedure :: refine_fermi_surface => source_refine_fermi_surface
@@ -146,26 +149,34 @@ contains
       logical, intent(in), optional :: ph_pair
       logical :: pair
 
-      if (.not. this%dos_on) return
+      if (.not. this%dos_on .and. .not. this%triplet_on) return
       pair = .false.
       if (present(ph_pair)) pair = ph_pair
       if (size(evals) == size(this%site_of)) then
          ! Collinear n x n reduced Nambu block: u = spin-up (k), v = spin-down (-k).
-         call bdg_dos_accumulate(evals, evecs, this%wk_local(ik), this%dos_energies, this%dos_sigma, &
-                                 this%site_of_up, this%type_of, this%dos, ph_pair=.true.)
+         if (this%dos_on) call bdg_dos_accumulate(evals, evecs, this%wk_local(ik), this%dos_energies, this%dos_sigma, &
+                                                  this%site_of_up, this%type_of, this%dos, ph_pair=.true.)
+         if (this%triplet_on) call bdg_triplet_accumulate_collinear(evals, evecs, this%wk_local(ik), this%dos_energies, &
+                                                                    this%dos_sigma, this%triplet_spec)
       else
-         call bdg_dos_accumulate(evals, evecs, this%wk_local(ik), this%dos_energies, this%dos_sigma, &
-                                 this%site_of, this%type_of, this%dos, ph_pair=pair)
+         if (this%dos_on) call bdg_dos_accumulate(evals, evecs, this%wk_local(ik), this%dos_energies, this%dos_sigma, &
+                                                  this%site_of, this%type_of, this%dos, ph_pair=pair)
+         if (this%triplet_on) call bdg_triplet_accumulate(evals, evecs, this%wk_local(ik), this%dos_energies, &
+                                                          this%dos_sigma, this%site_of, this%orb_of, this%spin_of, &
+                                                          this%triplet_spec, ph_pair=pair)
       end if
    end subroutine source_eigenpairs
 
-   !> @brief Sums the DOS over ranks.
+   !> @brief Sums the DOS (and optional triplet spectral function) over ranks.
    subroutine source_dos_reduce(this)
       class(bdg_reciprocal_source), intent(inout) :: this
-
 #ifdef USE_MPI
-      if (numprocs > 1) call MPI_ALLREDUCE(MPI_IN_PLACE, this%dos, size(this%dos), MPI_DOUBLE_PRECISION, MPI_SUM, &
-                                           MPI_COMM_WORLD, ierr)
+      if (numprocs > 1) then
+         if (allocated(this%dos)) call MPI_ALLREDUCE(MPI_IN_PLACE, this%dos, size(this%dos), MPI_DOUBLE_PRECISION, &
+                                                     MPI_SUM, MPI_COMM_WORLD, ierr)
+         if (allocated(this%triplet_spec)) call MPI_ALLREDUCE(MPI_IN_PLACE, this%triplet_spec, size(this%triplet_spec), &
+                                                              MPI_DOUBLE_COMPLEX, MPI_SUM, MPI_COMM_WORLD, ierr)
+      end if
 #endif
    end subroutine source_dos_reduce
 
@@ -1378,5 +1389,104 @@ contains
          end do
       end function linearized_spectral_radius
    end subroutine bdg_find_tc
+
+   !> @brief Accumulates energy-resolved anomalous spectral functions (singlet F_0, odd-frequency triplets F_z, F_uu, F_dd).
+   !> @details spec(:, 1) = F_0 (odd in E), spec(:, 2) = F_z (even in E), spec(:, 3) = F_uu (even in E), spec(:, 4) = F_dd (even in E).
+   subroutine bdg_triplet_accumulate(evals, evecs, wk, energies, sigma, site_of, orb_of, spin_of, spec, ph_pair)
+      real(rp), intent(in) :: evals(:), wk, energies(:), sigma
+      complex(rp), intent(in) :: evecs(:, :)
+      integer, intent(in) :: site_of(:), orb_of(:), spin_of(:)
+      complex(rp), intent(inout) :: spec(:, :)
+      logical, intent(in), optional :: ph_pair
+      integer, allocatable :: partner_of(:)
+      integer :: n, m, a, b
+      real(rp) :: inv_norm, e_lo, e_hi, g_p(size(energies)), g_m(size(energies))
+      complex(rp) :: c_ud, c_du, c_uu, c_dd, f0, fz, fuu, fdd
+      logical :: pair, has_p, has_m
+
+      pair = .false.
+      if (present(ph_pair)) pair = ph_pair
+      n = size(site_of)
+      allocate (partner_of(n))
+      call build_partner_map(site_of, orb_of, spin_of, partner_of)
+
+      inv_norm = 1.0_rp/(sigma*sqrt(2.0_rp*pi))
+      e_lo = minval(energies) - 10.0_rp*sigma
+      e_hi = maxval(energies) + 10.0_rp*sigma
+
+      do m = 1, size(evals)
+         has_p = (evals(m) >= e_lo .and. evals(m) <= e_hi)
+         has_m = (pair .and. -evals(m) >= e_lo .and. -evals(m) <= e_hi)
+         if (.not. has_p .and. .not. has_m) cycle
+
+         f0 = (0.0_rp, 0.0_rp); fz = (0.0_rp, 0.0_rp)
+         fuu = (0.0_rp, 0.0_rp); fdd = (0.0_rp, 0.0_rp)
+         do a = 1, n
+            b = partner_of(a)
+            if (b == 0) cycle
+            c_ud = evecs(a, m)*conjg(evecs(n + b, m))
+            c_du = evecs(b, m)*conjg(evecs(n + a, m))
+            c_uu = evecs(a, m)*conjg(evecs(n + a, m))
+            c_dd = evecs(b, m)*conjg(evecs(n + b, m))
+            f0 = f0 + 0.5_rp*(c_ud - c_du)
+            fz = fz + 0.5_rp*(c_ud + c_du)
+            fuu = fuu + c_uu
+            fdd = fdd + c_dd
+         end do
+
+         if (has_p) then
+            g_p = exp(-0.5_rp*((energies - evals(m))/sigma)**2)*inv_norm
+            spec(:, 1) = spec(:, 1) + wk*f0*g_p
+            spec(:, 2) = spec(:, 2) + wk*fz*g_p
+            spec(:, 3) = spec(:, 3) + wk*fuu*g_p
+            spec(:, 4) = spec(:, 4) + wk*fdd*g_p
+         end if
+         if (has_m) then
+            ! Partner eigenstate at -k has (u', v') = (v^*, u^*) at energy -E_m:
+            ! u'_a v'^*_b = v^*_a u_b = c_du, u'_b v'^*_a = c_ud, u'_a v'^*_a = c_uu, u'_b v'^*_b = c_dd
+            g_m = exp(-0.5_rp*((energies + evals(m))/sigma)**2)*inv_norm
+            spec(:, 1) = spec(:, 1) - wk*f0*g_m
+            spec(:, 2) = spec(:, 2) + wk*fz*g_m
+            spec(:, 3) = spec(:, 3) + wk*fuu*g_m
+            spec(:, 4) = spec(:, 4) + wk*fdd*g_m
+         end if
+      end do
+   end subroutine bdg_triplet_accumulate
+
+   !> @brief Accumulates singlet F_0 and S_z=0 triplet F_z from a collinear n x n reduced Nambu block.
+   subroutine bdg_triplet_accumulate_collinear(evals, evecs, wk, energies, sigma, spec)
+      real(rp), intent(in) :: evals(:), wk, energies(:), sigma
+      complex(rp), intent(in) :: evecs(:, :)
+      complex(rp), intent(inout) :: spec(:, :)
+      integer :: nh, m, j
+      real(rp) :: inv_norm, e_lo, e_hi, g_p(size(energies)), g_m(size(energies))
+      complex(rp) :: c_sum
+      logical :: has_p, has_m
+
+      nh = size(evals)/2
+      inv_norm = 1.0_rp/(sigma*sqrt(2.0_rp*pi))
+      e_lo = minval(energies) - 10.0_rp*sigma
+      e_hi = maxval(energies) + 10.0_rp*sigma
+
+      do m = 1, size(evals)
+         has_p = (evals(m) >= e_lo .and. evals(m) <= e_hi)
+         has_m = (-evals(m) >= e_lo .and. -evals(m) <= e_hi)
+         if (.not. has_p .and. .not. has_m) cycle
+         c_sum = (0.0_rp, 0.0_rp)
+         do j = 1, nh
+            c_sum = c_sum + evecs(j, m)*conjg(evecs(nh + j, m))
+         end do
+         if (has_p) then
+            g_p = exp(-0.5_rp*((energies - evals(m))/sigma)**2)*inv_norm
+            spec(:, 1) = spec(:, 1) + 0.5_rp*wk*c_sum*g_p
+            spec(:, 2) = spec(:, 2) + 0.5_rp*wk*c_sum*g_p
+         end if
+         if (has_m) then
+            g_m = exp(-0.5_rp*((energies + evals(m))/sigma)**2)*inv_norm
+            spec(:, 1) = spec(:, 1) - 0.5_rp*wk*c_sum*g_m
+            spec(:, 2) = spec(:, 2) + 0.5_rp*wk*c_sum*g_m
+         end if
+      end do
+   end subroutine bdg_triplet_accumulate_collinear
 
 end module bdg_mod

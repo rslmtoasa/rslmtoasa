@@ -647,17 +647,34 @@ contains
             call src%write_state_header()
          end if
 
-         ! One pass at the final delta: DOS and the chi written below.
+         ! One pass at the final delta: DOS, optional triplet spectrum, and the chi written below.
          allocate (src%dos_energies(bdg_input%n_dos), src%dos(bdg_input%n_dos, lattice_obj%ntype))
          src%dos_energies = dos_energies
          src%dos = 0.0_rp
          src%dos_sigma = bdg_input%dos_sigma
          src%dos_on = .true.
+         if (bdg_input%write_triplet) then
+            allocate (src%triplet_spec(bdg_input%n_dos, 4))
+            src%triplet_spec = (0.0_rp, 0.0_rp)
+            src%triplet_on = .true.
+         end if
          call bdg_iterate(src, src%wk_local, mu_curr, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
                           src%spin_of, bdg_input%mix, bdg_input%tol, 0, delta, chi, nel, niter, dmax, paired=src%paired_local, &
                           use_gpu=(reciprocal_obj%reciprocal_backend == 'cuda'))
          call src%dos_reduce()
          dos_out = src%dos
+         if (bdg_input%write_triplet .and. rank == 0) then
+            open (newunit=funit, file='bdg_triplet.dat', action='write', status='replace')
+            write (funit, '(a)') '# E-mu[eV] Re_F0 Im_F0 Re_Fz Im_Fz Re_Fuu Im_Fuu Re_Fdd Im_Fdd [1/eV/cell]'
+            do i = 1, bdg_input%n_dos
+               write (funit, '(9es25.16e3)') dos_energies(i)*ry2ev, &
+                  real(src%triplet_spec(i, 1), rp)/ry2ev, aimag(src%triplet_spec(i, 1))/ry2ev, &
+                  real(src%triplet_spec(i, 2), rp)/ry2ev, aimag(src%triplet_spec(i, 2))/ry2ev, &
+                  real(src%triplet_spec(i, 3), rp)/ry2ev, aimag(src%triplet_spec(i, 3))/ry2ev, &
+                  real(src%triplet_spec(i, 4), rp)/ry2ev, aimag(src%triplet_spec(i, 4))/ry2ev
+            end do
+            close (funit)
+         end if
          if (bdg_input%max_iter == 0 .and. len_trim(bdg_input%delta_file) == 0 .and. all(delta == (0.0_rp, 0.0_rp))) then
             src%n_normal = sum(nel)
             call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)

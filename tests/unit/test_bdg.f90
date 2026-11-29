@@ -809,4 +809,155 @@ contains
       call finish()
    end subroutine test_bdg_thermo
 
+   !> Stage 6.1 oracle: odd-frequency triplet spectral function symmetry (F_0 odd in E; F_z, F_uu, F_dd even in E).
+   subroutine test_bdg_trip()
+      integer, parameter :: ne = 41
+      real(rp) :: energies(ne), evals(4), sigma, odd_err, even_err_z, even_err_u
+      complex(rp) :: hk(2, 2), hbdg(4, 4), evecs(4, 4), delta(1, 1), spec0(ne, 4), specz(ne, 4), specx(ne, 4)
+      integer :: ie
+
+      sigma = 0.04_rp
+      do ie = 1, ne
+         energies(ie) = -0.6_rp + 1.2_rp*real(ie - 1, rp)/real(ne - 1, rp)
+      end do
+      delta = cmplx(0.10_rp, 0.0_rp, rp)
+
+      ! (1) Non-magnetic (h = 0): F_0 odd in E, all triplet components vanish identically
+      hk = (0.0_rp, 0.0_rp)
+      hk(1, 1) = cmplx(0.05_rp, 0.0_rp, rp)
+      hk(2, 2) = cmplx(0.05_rp, 0.0_rp, rp)
+      call bdg_assemble(hk, hk, 0.0_rp, delta, [1, 1], [1, 1], [1, 2], hbdg)
+      evecs = hbdg
+      call hermitian_eigensystem(evecs, evals)
+      spec0 = (0.0_rp, 0.0_rp)
+      call bdg_triplet_accumulate(evals, evecs, 1.0_rp, energies, sigma, [1, 1], [1, 1], [1, 2], spec0)
+      odd_err = maxval(abs(spec0(:, 1) + spec0(ne:1:-1, 1)))/maxval(abs(spec0(:, 1)))
+      call report('trip h=0 F0 odd in E', odd_err, 1.0e-13_rp)
+      call report('trip h=0 |Fz,Fuu,Fdd|', maxval(abs(spec0(:, 2:4))), 1.0e-13_rp)
+
+      ! (2) Collinear Zeeman (h_z = 0.08): odd-frequency S_z=0 triplet F_z even in E, F_uu=F_dd=0
+      hk(1, 1) = cmplx(0.05_rp - 0.08_rp, 0.0_rp, rp)
+      hk(2, 2) = cmplx(0.05_rp + 0.08_rp, 0.0_rp, rp)
+      call bdg_assemble(hk, hk, 0.0_rp, delta, [1, 1], [1, 1], [1, 2], hbdg)
+      evecs = hbdg
+      call hermitian_eigensystem(evecs, evals)
+      specz = (0.0_rp, 0.0_rp)
+      call bdg_triplet_accumulate(evals, evecs, 1.0_rp, energies, sigma, [1, 1], [1, 1], [1, 2], specz)
+      even_err_z = maxval(abs(specz(:, 2) - specz(ne:1:-1, 2)))/maxval(abs(specz(:, 2)))
+      call report('trip hz Fz nonzero', merge(0.0_rp, 1.0_rp, maxval(abs(specz(:, 2))) > 0.1_rp), 0.5_rp)
+      call report('trip hz Fz even in E', even_err_z, 1.0e-13_rp)
+      call report('trip hz |Fuu,Fdd|', maxval(abs(specz(:, 3:4))), 1.0e-13_rp)
+
+      ! (3) Transverse Zeeman (h_x = 0.08): odd-frequency equal-spin triplets F_uu, F_dd nonzero and even in E
+      hk = (0.0_rp, 0.0_rp)
+      hk(1, 1) = cmplx(0.05_rp, 0.0_rp, rp)
+      hk(2, 2) = cmplx(0.05_rp, 0.0_rp, rp)
+      hk(1, 2) = cmplx(-0.08_rp, 0.0_rp, rp)
+      hk(2, 1) = cmplx(-0.08_rp, 0.0_rp, rp)
+      call bdg_assemble(hk, hk, 0.0_rp, delta, [1, 1], [1, 1], [1, 2], hbdg)
+      evecs = hbdg
+      call hermitian_eigensystem(evecs, evals)
+      specx = (0.0_rp, 0.0_rp)
+      call bdg_triplet_accumulate(evals, evecs, 1.0_rp, energies, sigma, [1, 1], [1, 1], [1, 2], specx)
+      even_err_u = maxval(abs(specx(:, 3) - specx(ne:1:-1, 3)))/maxval(abs(specx(:, 3)))
+      call report('trip hx Fuu nonzero', merge(0.0_rp, 1.0_rp, maxval(abs(specx(:, 3))) > 0.1_rp), 0.5_rp)
+      call report('trip hx Fuu even in E', even_err_u, 1.0e-13_rp)
+      call finish()
+   end subroutine test_bdg_trip
+
+   !> Stage 6.2 oracle: Real-space Chebyshev BdG Yu-Shiba-Rusinov magnetic impurity in a 7-site superconducting host.
+   subroutine test_bdg_ysr()
+      integer, parameter :: kk = 7, norb_c = 1, nb_c = 2, n_tot = kk*nb_c, n_mom = 400, ne_dos = 101
+      complex(rp) :: hall_c(nb_c, nb_c, 3, kk), ee_c(nb_c, nb_c, 1, 1), delta_site(norb_c, kk)
+      complex(rp) :: h_full(n_tot, n_tot), h_bdg(2*n_tot, 2*n_tot), evecs(2*n_tot, 2*n_tot)
+      complex(rp) :: mu_mom(2*nb_c, 2*nb_c, n_mom), chi_exact(norb_c, kk), chi_cheb(norb_c, kk)
+      real(rp) :: evals(2*n_tot), coeffs(n_mom), nel_cheb(2, kk), energies(ne_dos), dos_imp(ne_dos), dos_host(ne_dos)
+      integer :: nn(kk, 3), iz(kk), site_of(n_tot), orb_of(n_tot), spin_of(n_tot)
+      integer :: s, p, q, m, idx, ie
+      real(rp) :: mu, kT, a, f, d0, j_imp, err_chi, min_eval
+
+      mu = 0.0_rp
+      kT = 0.02_rp
+      d0 = 0.08_rp
+      j_imp = 0.35_rp
+      iz = 1
+      ee_c = (0.0_rp, 0.0_rp)
+      hall_c = (0.0_rp, 0.0_rp)
+      nn = 0
+      do s = 1, kk
+         if (s == 1) then
+            nn(s, 1) = 2; nn(s, 2) = 2
+            hall_c(1, 1, 2, s) = cmplx(-0.25_rp, 0.0_rp, rp); hall_c(2, 2, 2, s) = cmplx(-0.25_rp, 0.0_rp, rp)
+         else if (s == kk) then
+            nn(s, 1) = 2; nn(s, 2) = kk - 1
+            hall_c(1, 1, 2, s) = cmplx(-0.25_rp, 0.0_rp, rp); hall_c(2, 2, 2, s) = cmplx(-0.25_rp, 0.0_rp, rp)
+         else
+            nn(s, 1) = 3; nn(s, 2) = s - 1; nn(s, 3) = s + 1
+            hall_c(1, 1, 2, s) = cmplx(-0.25_rp, 0.0_rp, rp); hall_c(2, 2, 2, s) = cmplx(-0.25_rp, 0.0_rp, rp)
+            hall_c(1, 1, 3, s) = cmplx(-0.25_rp, 0.0_rp, rp); hall_c(2, 2, 3, s) = cmplx(-0.25_rp, 0.0_rp, rp)
+         end if
+      end do
+      ! Magnetic impurity at center site 4: local Zeeman field +-j_imp
+      hall_c(1, 1, 1, 4) = cmplx(-j_imp, 0.0_rp, rp)
+      hall_c(2, 2, 1, 4) = cmplx( j_imp, 0.0_rp, rp)
+      delta_site = cmplx(d0, 0.0_rp, rp)
+
+      ! Exact diagonalization reference
+      h_full = (0.0_rp, 0.0_rp)
+      do s = 1, kk
+         h_full((s - 1)*nb_c + 1:s*nb_c, (s - 1)*nb_c + 1:s*nb_c) = hall_c(:, :, 1, s)
+         do m = 2, nn(s, 1)
+            idx = nn(s, m)
+            h_full((s - 1)*nb_c + 1:s*nb_c, (idx - 1)*nb_c + 1:idx*nb_c) = hall_c(:, :, m, s)
+         end do
+      end do
+      idx = 0
+      do s = 1, kk
+         do q = 1, 2
+            idx = idx + 1; site_of(idx) = s; orb_of(idx) = 1; spin_of(idx) = q
+         end do
+      end do
+      call bdg_assemble(h_full, h_full, mu, delta_site, site_of, orb_of, spin_of, h_bdg)
+      evecs = h_bdg
+      call hermitian_eigensystem(evecs, evals)
+      min_eval = minval(abs(evals))
+      chi_exact = (0.0_rp, 0.0_rp)
+      do m = 1, 2*n_tot
+         f = fermi_dirac_occupation(evals(m), 0.0_rp, kT)
+         do s = 1, kk
+            p = (s - 1)*nb_c + 1; q = (s - 1)*nb_c + 2
+            chi_exact(1, s) = chi_exact(1, s) + evecs(p, m)*conjg(evecs(n_tot + q, m))*(1.0_rp - f)
+         end do
+      end do
+
+      ! Real-space Chebyshev BdG across all 7 sites
+      a = bdg_rs_gershgorin_scale(ee_c, hall_c, nn, iz, kk, kk, mu, delta_site)
+      call bdg_cheb_fermi_coeffs(a, kT, n_mom, 'none', coeffs)
+      do ie = 1, ne_dos
+         energies(ie) = -0.15_rp + 0.30_rp*real(ie - 1, rp)/real(ne_dos - 1, rp)
+      end do
+      do s = 1, kk
+         call bdg_rs_cheb_site_moments(s, nb_c, norb_c, ee_c, hall_c, nn, iz, kk, kk, mu, delta_site, a, n_mom, mu_mom)
+         if (s == 4) then
+            call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, 'jackson', norb_c, chi_cheb(:, s), nel_cheb(:, s), energies, dos_imp)
+         else
+            call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, 'none', norb_c, chi_cheb(:, s), nel_cheb(:, s))
+         end if
+      end do
+      err_chi = maxval(abs(chi_cheb - chi_exact))/maxval(abs(chi_exact))
+      ! Clean host (J_imp = 0) LDOS at the same center site 4
+      hall_c(1, 1, 1, 4) = (0.0_rp, 0.0_rp)
+      hall_c(2, 2, 1, 4) = (0.0_rp, 0.0_rp)
+      call bdg_rs_cheb_site_moments(4, nb_c, norb_c, ee_c, hall_c, nn, iz, kk, kk, mu, delta_site, a, n_mom, mu_mom)
+      call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, 'jackson', norb_c, chi_exact(:, 4), nel_cheb(:, 4), energies, dos_host)
+
+      call report('ysr cheb vs exact chi', err_chi, 1.0e-10_rp)
+      call report('ysr impurity chi suppressed', merge(0.0_rp, 1.0_rp, abs(chi_cheb(1, 4)) < abs(chi_cheb(1, 1))), 0.5_rp)
+      call report('ysr in-gap bound state', merge(0.0_rp, 1.0_rp, min_eval < d0), 0.5_rp)
+      call report('ysr imp in-gap LDOS > host', &
+                  merge(0.0_rp, 1.0_rp, maxval(dos_imp, mask=(abs(energies) < 0.75_rp*d0)) > &
+                        maxval(dos_host, mask=(abs(energies) < 0.75_rp*d0))), 0.5_rp)
+      call finish()
+   end subroutine test_bdg_ysr
+
 end module test_bdg_mod
