@@ -563,8 +563,9 @@ contains
                           src%spin_of, bdg_input%mix, bdg_input%tol, bdg_input%max_iter, delta, chi, nel, niter, dmax, &
                           anderson_m=bdg_input%anderson_m, tol_rel=bdg_input%tol_rel, paired=src%paired_local)
          if (niter == bdg_input%max_iter .and. &
-             .not. ((dmax < bdg_input%tol) .and. (dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) &
-                    .or. maxval(abs(delta)) < bdg_input%tol))) then
+             .not. ((dmax < bdg_input%tol) .and. (bdg_input%tol_rel <= 0.0_rp .or. &
+                    dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) .or. &
+                    maxval(abs(delta)) < bdg_input%tol))) then
             call g_logger%warning( &
                'bdg: not converged after '//int2str(niter)//' iterations, max|dDelta| = '//real2str(dmax, '(ES12.4)')//' Ry', &
                __FILE__, __LINE__)
