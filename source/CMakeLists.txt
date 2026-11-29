@@ -39,6 +39,7 @@ add_library(${PROJECT_NAME} STATIC
     lmto_magnetic_tangent.f90
     spin_density.f90
     bdg.f90
+    bdg_chebyshev.f90
     spin_response.f90
     spin_response_kernels.f90
     spin_response_rs.f90

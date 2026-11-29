@@ -8,7 +8,9 @@
 module test_bdg_mod
    use precision_mod, only: rp
    use bdg_mod
+   use bdg_chebyshev_mod
    use math_mod, only: hermitian_eigensystem
+   use reciprocal_mod, only: fermi_dirac_occupation
    implicit none
 
    integer, parameter :: nmax = 4096, max_iter_budget = 3000
@@ -543,5 +545,134 @@ contains
       call report('ph O2xb |Im delta|', abs(aimag(delta(1, 1))), delta_imag_abs)
       call finish()
    end subroutine test_bdg_ph
+
+   !> Exact finite-cluster oracle for real-space Chebyshev BdG: 4-site chain with hopping, Zeeman, SOC, and inhomogeneous complex Delta.
+   subroutine test_bdg_cheb()
+      integer, parameter :: kk = 4, norb_c = 2, nb_c = 4, n_tot = kk*nb_c, n_mom = 200, n_mom_j = 400, ne_dos = 101
+      complex(rp) :: hall_c(nb_c, nb_c, 3, kk), ee_c(nb_c, nb_c, 1, 1)
+      complex(rp) :: delta_site(norb_c, kk), h_full(n_tot, n_tot), h_bdg(2*n_tot, 2*n_tot)
+      complex(rp) :: evecs(2*n_tot, 2*n_tot), mu_mom(2*nb_c, 2*nb_c, n_mom), mu_mom_j(2*nb_c, 2*nb_c, n_mom_j)
+      complex(rp) :: chi_exact(norb_c, kk), chi_cheb(norb_c, kk), chi_jack(norb_c, kk)
+      real(rp) :: evals(2*n_tot), coeffs(n_mom), coeffs_j(n_mom_j), nel_exact(2, kk), nel_cheb(2, kk), nel_jack(2, kk)
+      real(rp) :: energies(ne_dos), dos_i(ne_dos)
+      integer :: nn(kk, 3), iz(kk), site_of(n_tot), orb_of(n_tot), spin_of(n_tot)
+      integer :: s, p, q, L, m, idx, ie
+      real(rp) :: mu, kT, a, f, err_chi, err_nel, err_chi_j, min_dos, scale_chi
+      complex(rp) :: hop(nb_c, nb_c)
+
+      mu = 0.08_rp
+      kT = 0.05_rp
+      iz = 1
+      ee_c = (0.0_rp, 0.0_rp)
+      hall_c = (0.0_rp, 0.0_rp)
+
+      ! 4-site open chain neighbor table: nn(s, 1) = degree + 1 (slot 1 is self)
+      nn = 0
+      nn(1, 1) = 2; nn(1, 2) = 2
+      nn(2, 1) = 3; nn(2, 2) = 1; nn(2, 3) = 3
+      nn(3, 1) = 3; nn(3, 2) = 2; nn(3, 3) = 4
+      nn(4, 1) = 2; nn(4, 2) = 3
+
+      ! Asymmetric Hermitian on-site blocks (orbital energies + Zeeman + complex spin-flip SOC)
+      do s = 1, kk
+         hall_c(1, 1, 1, s) = cmplx(-0.20_rp + 0.05_rp*s, 0.0_rp, rp)
+         hall_c(2, 2, 1, s) = cmplx( 0.15_rp - 0.03_rp*s, 0.0_rp, rp)
+         hall_c(3, 3, 1, s) = cmplx(-0.10_rp + 0.05_rp*s, 0.0_rp, rp)
+         hall_c(4, 4, 1, s) = cmplx( 0.25_rp - 0.03_rp*s, 0.0_rp, rp)
+         ! Complex spin-flip SOC term
+         hall_c(1, 4, 1, s) = cmplx(0.03_rp,  0.02_rp*s, rp)
+         hall_c(4, 1, 1, s) = conjg(hall_c(1, 4, 1, s))
+         hall_c(2, 3, 1, s) = cmplx(-0.02_rp, 0.015_rp*s, rp)
+         hall_c(3, 2, 1, s) = conjg(hall_c(2, 3, 1, s))
+      end do
+
+      ! Complex Hermitian nearest-neighbor hopping (H_{s, s+1} = hop, H_{s+1, s} = hop^H)
+      hop = (0.0_rp, 0.0_rp)
+      hop(1, 1) = cmplx(-0.25_rp,  0.03_rp, rp)
+      hop(2, 2) = cmplx(-0.18_rp, -0.02_rp, rp)
+      hop(3, 3) = cmplx(-0.25_rp,  0.03_rp, rp)
+      hop(4, 4) = cmplx(-0.18_rp, -0.02_rp, rp)
+      hop(1, 2) = cmplx( 0.07_rp,  0.01_rp, rp)
+      hop(2, 1) = cmplx(-0.05_rp,  0.02_rp, rp)
+      hop(3, 4) = hop(1, 2)
+      hop(4, 3) = hop(2, 1)
+
+      hall_c(:, :, 2, 1) = hop
+      hall_c(:, :, 2, 2) = conjg(transpose(hop)); hall_c(:, :, 3, 2) = hop
+      hall_c(:, :, 2, 3) = conjg(transpose(hop)); hall_c(:, :, 3, 3) = hop
+      hall_c(:, :, 2, 4) = conjg(transpose(hop))
+
+      ! Site-inhomogeneous complex pairing Delta(L, s)
+      delta_site(1, :) = [cmplx(0.06_rp, 0.01_rp, rp), cmplx(0.04_rp, -0.02_rp, rp), &
+                          cmplx(0.02_rp, 0.03_rp, rp), cmplx(0.05_rp,  0.00_rp, rp)]
+      delta_site(2, :) = [cmplx(0.03_rp, -0.01_rp, rp), cmplx(0.07_rp, 0.02_rp, rp), &
+                          cmplx(0.05_rp, -0.02_rp, rp), cmplx(0.01_rp, 0.04_rp, rp)]
+
+      ! Assemble full exact N_tot x N_tot normal Hamiltonian and 2*N_tot BdG matrix
+      h_full = (0.0_rp, 0.0_rp)
+      do s = 1, kk
+         h_full((s - 1)*nb_c + 1:s*nb_c, (s - 1)*nb_c + 1:s*nb_c) = hall_c(:, :, 1, s)
+         do m = 2, nn(s, 1)
+            idx = nn(s, m)
+            h_full((s - 1)*nb_c + 1:s*nb_c, (idx - 1)*nb_c + 1:idx*nb_c) = hall_c(:, :, m, s)
+         end do
+      end do
+      idx = 0
+      do s = 1, kk
+         do q = 1, 2
+            do L = 1, norb_c
+               idx = idx + 1
+               site_of(idx) = s
+               orb_of(idx) = L
+               spin_of(idx) = q
+            end do
+         end do
+      end do
+      call bdg_assemble(h_full, h_full, mu, delta_site, site_of, orb_of, spin_of, h_bdg)
+      evecs = h_bdg
+      call hermitian_eigensystem(evecs, evals)
+
+      chi_exact = (0.0_rp, 0.0_rp)
+      nel_exact = 0.0_rp
+      do m = 1, 2*n_tot
+         f = fermi_dirac_occupation(evals(m), 0.0_rp, kT)
+         do s = 1, kk
+            do L = 1, norb_c
+               p = (s - 1)*nb_c + L
+               q = (s - 1)*nb_c + norb_c + L
+               nel_exact(1, s) = nel_exact(1, s) + f*abs(evecs(p, m))**2
+               nel_exact(2, s) = nel_exact(2, s) + f*abs(evecs(q, m))**2
+               chi_exact(L, s) = chi_exact(L, s) + evecs(p, m)*conjg(evecs(n_tot + q, m))*(1.0_rp - f)
+            end do
+         end do
+      end do
+
+      ! Real-space Chebyshev: undamped (exponentially exact for smooth kT = 0.05 Ry) + Jackson (positive LDOS)
+      a = bdg_rs_gershgorin_scale(ee_c, hall_c, nn, iz, kk, kk, mu, delta_site)
+      call bdg_cheb_fermi_coeffs(a, kT, n_mom, 'none', coeffs)
+      call bdg_cheb_fermi_coeffs(a, kT, n_mom_j, 'jackson', coeffs_j)
+      do ie = 1, ne_dos
+         energies(ie) = -0.8_rp + 1.6_rp*real(ie - 1, rp)/real(ne_dos - 1, rp)
+      end do
+
+      min_dos = huge(1.0_rp)
+      do s = 1, kk
+         call bdg_rs_cheb_site_moments(s, nb_c, norb_c, ee_c, hall_c, nn, iz, kk, kk, mu, delta_site, a, n_mom, mu_mom)
+         call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, 'none', norb_c, chi_cheb(:, s), nel_cheb(:, s))
+         call bdg_rs_cheb_site_moments(s, nb_c, norb_c, ee_c, hall_c, nn, iz, kk, kk, mu, delta_site, a, n_mom_j, mu_mom_j)
+         call bdg_rs_cheb_reconstruct(mu_mom_j, coeffs_j, a, 'jackson', norb_c, chi_jack(:, s), nel_jack(:, s), energies, dos_i)
+         min_dos = min(min_dos, minval(dos_i))
+      end do
+
+      scale_chi = maxval(abs(chi_exact))
+      err_chi = maxval(abs(chi_cheb - chi_exact))/scale_chi
+      err_nel = maxval(abs(nel_cheb - nel_exact))
+      err_chi_j = maxval(abs(chi_jack - chi_exact))/scale_chi
+      call report('cheb undamped chi rel', err_chi, 1.0e-11_rp)
+      call report('cheb undamped nel abs', err_nel, 1.0e-11_rp)
+      call report('cheb jackson chi rel', err_chi_j, 2.0e-3_rp)
+      call report('cheb jackson ldos min neg', max(0.0_rp, -min_dos), 1.0e-14_rp)
+      call finish()
+   end subroutine test_bdg_cheb
 
 end module test_bdg_mod

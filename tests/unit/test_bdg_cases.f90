@@ -5,9 +5,9 @@ program test_bdg_cases
    use test_bdg_mod
    implicit none
 
-   character(len=4), parameter :: cases(11) = [character(len=4) :: 'o1', 'o1b', 'o2', 'o2x', 'o3', 'o4', 'kmat', 'dos', 'part', 'mix', 'ph']
-   logical, parameter :: expect_fatal(11) = [.false., .false., .false., .false., .false., .false., .false., .false., .true., .false., .false.]
-   character(len=1), parameter :: workdirs(11) = [character(len=1) :: '', '', '', '', '', '', '', '', '', '', '']
+   character(len=4), parameter :: cases(12) = [character(len=4) :: 'o1', 'o1b', 'o2', 'o2x', 'o3', 'o4', 'kmat', 'dos', 'part', 'mix', 'ph', 'cheb']
+   logical, parameter :: expect_fatal(12) = [.false., .false., .false., .false., .false., .false., .false., .false., .true., .false., .false., .false.]
+   character(len=1), parameter :: workdirs(12) = [character(len=1) :: '', '', '', '', '', '', '', '', '', '', '', '']
    character(len=64) :: which
    character(len=512) :: dir
 
@@ -40,6 +40,8 @@ program test_bdg_cases
          call test_bdg_mix(trim(dir))
       case ('ph')
          call test_bdg_ph(trim(dir))
+      case ('cheb')
+         call test_bdg_cheb()
       case default
          write (*, '(a,a)') 'unknown sub-case ', trim(which)
          error stop 2
