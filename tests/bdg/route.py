@@ -267,4 +267,20 @@ if (abs(cheb_n - 8.0) > 0.35 or cheb_scale < 1.0e-6 or cheb_mpi_diff > TOL_RANK
         or len(cheb_dos_rows) != N_DOS or cheb_min_dos < -1.0e-12):
     failures.append("j")
 
+# (k) Stage 5.2 + 6.1 end-to-end: outer LMTO potential-parameter SCF + adjust_mu + write_triplet + dOmega on nsp=2 SOC bccFe
+scf_deck = soc_bdg_base + BDG.format(lam=2.0, iters=3).replace(
+    "max_iter = 3", "max_iter = 3\nscf_outer_iter = 2\nadjust_mu = .true.\nwrite_triplet = .true.")
+scf_run = run("outer_scf", scf_deck)
+if scf_run.returncode:
+    sys.exit("route.py: (k) outer SCF + triplet run failed, see " + scratch + "/outer_scf.log")
+has_outer = "bdg(outer SCF): iter 2" in scf_run.stdout
+has_omega = "bdg: Omega_S =" in scf_run.stdout
+trip_rows = [[float(x) for x in line.split()] for line in pathlib.Path(scratch, "bdg_triplet.dat").read_text().splitlines()[1:]]
+max_fz = max(abs(complex(r[3], r[4])) for r in trip_rows)
+max_fuu = max(abs(complex(r[5], r[6])) for r in trip_rows)
+print(f"(k) outer SCF + triplet (nsp=2 SOC): outer_iter2={has_outer}  omega={has_omega}"
+      f"  triplet rows={len(trip_rows)}  max|Fz|={max_fz:.2e}  max|Fuu|={max_fuu:.2e}")
+if not has_outer or not has_omega or len(trip_rows) != N_DOS or max_fz < 1.0e-6:
+    failures.append("k")
+
 sys.exit("route.py: failed " + ",".join(failures) if failures else 0)
