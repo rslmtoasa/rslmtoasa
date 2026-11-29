@@ -209,7 +209,7 @@ contains
       integer, parameter :: n_lanc = 25
       complex(rp), allocatable :: v_prev(:, :), v_curr(:, :), w(:, :)
       logical, allocatable :: act_curr(:), act_next(:)
-      real(rp) :: alpha(n_lanc), beta(n_lanc), diag(n_lanc), offd(n_lanc), work(max(1, 2*n_lanc - 2))
+      real(rp) :: alpha(n_lanc), beta(n_lanc), diag(n_lanc), offd(n_lanc), work(max(1, 2*n_lanc - 2)), z_dummy(1, 1)
       real(rp) :: nrm, dmax, a_gersh, a_lanc
       integer :: k, s, ih, nr, ineigh, j, p, m_eff, info
       complex(rp), parameter :: cone = (1.0_rp, 0.0_rp), czero = (0.0_rp, 0.0_rp)
@@ -299,7 +299,7 @@ contains
 
       diag(1:m_eff) = alpha(1:m_eff)
       if (m_eff > 1) offd(1:m_eff - 1) = beta(1:m_eff - 1)
-      call dstev('N', m_eff, diag, offd, w, 1, work, info)
+      call dstev('N', m_eff, diag, offd, z_dummy, 1, work, info)
       if (info == 0 .and. m_eff > 0) then
          dmax = 0.0_rp
          if (size(delta) > 0) dmax = maxval(abs(delta))
@@ -667,7 +667,7 @@ contains
       real(rp), intent(out) :: dos(:, :)
       logical, intent(in), optional :: use_gpu, gpu_fp64
       integer :: nrec, first, last, cnt, i, iter, nv, n_hist, m_eff, t
-      real(rp) :: a, nel_i(2), dnorm, dprev, thresh
+      real(rp) :: a, nel_i(2), dnorm, thresh
       complex(rp), allocatable :: delta_site(:, :), delta_new(:, :), mu_mom(:, :, :)
       complex(rp), allocatable :: delta_type(:, :), ee_nambu(:, :, :, :), hall_nambu(:, :, :, :)
       real(rp), allocatable :: coeffs(:), x_cur(:), f_cur(:), x_nxt(:), hist_x(:, :), hist_f(:, :), dos_i(:)
@@ -700,8 +700,16 @@ contains
          a = bdg_rs_lanczos_scale(irec(1), nb, ee_c, hall_c, nn, iz, kk, nmax, mu, delta)
       end if
       call bdg_cheb_fermi_coeffs(a, kT, n_mom, kernel_name, coeffs)
-      if (rank == 0) call g_logger%info('bdg(chebyshev): n_mom='//int2str(n_mom)//' kernel='//trim(kernel_name)// &
-                                        ' scale='//real2str(a, '(F10.5)')//' Ry', __FILE__, __LINE__)
+      if (rank == 0) then
+         call g_logger%info('bdg(chebyshev): n_mom='//int2str(n_mom)//' kernel='//trim(kernel_name)// &
+                            ' scale='//real2str(a, '(F10.5)')//' Ry', __FILE__, __LINE__)
+         if (pi*a/real(n_mom, rp) > 2.0_rp*kT) then
+            call g_logger%warning('bdg(chebyshev): KPM energy resolution pi*a/n_mom = '// &
+                                  real2str(pi*a/real(n_mom, rp), '(ES10.2)')//' Ry exceeds 2*kT = '// &
+                                  real2str(2.0_rp*kT, '(ES10.2)')//' Ry; increase cheb_moments to resolve the gap', &
+                                  __FILE__, __LINE__)
+         end if
+      end if
 
       n_normal = 0.0_rp
       niter = 0
@@ -728,7 +736,6 @@ contains
          allocate (x_cur(nv), f_cur(nv), x_nxt(nv))
          if (m_eff > 0) allocate (hist_x(nv, m_eff), hist_f(nv, m_eff))
          n_hist = 0
-         dprev = maxval(abs(delta))
 
          do iter = 1, max_iter
             call map_delta_to_cluster(delta, irec, iz, kk, ntype, delta_site)
@@ -769,7 +776,6 @@ contains
                converged = (dmax < thresh)
             end if
             if (converged) exit
-            dprev = dnorm
          end do
       else
          call write_rs_state_header(ntype)
@@ -805,14 +811,21 @@ contains
       !> Uploads the Nambu blocks of d_site for one pass over the sites; the pass uses the CPU if the upload fails.
       subroutine gpu_upload(d_site)
          complex(rp), intent(in) :: d_site(:, :)
+         logical :: seen(ntype)
          integer :: ir
 
          gpu_ready = .false.
          if (.not. gpu_ctx%active) return
          delta_type = (0.0_rp, 0.0_rp)
+         seen = .false.
          do ir = 1, nrec
             t = iz(irec(ir))
-            if (t >= 1 .and. t <= ntype) delta_type(:, t) = d_site(:, irec(ir))
+            if (t >= 1 .and. t <= ntype) then
+               if (.not. seen(t)) then
+                  delta_type(:, t) = d_site(:, irec(ir))
+                  seen(t) = .true.
+               end if
+            end if
          end do
          call bdg_rs_build_nambu_blocks(nb, norb, ee_c, hall_c, iz, nmax, mu, delta_type, d_site, ee_nambu, hall_nambu)
          call bdg_rs_gpu_set_hamiltonian(gpu_ctx, nmax, ee_nambu, hall_nambu, nn, iz, gpu_ready)
@@ -824,6 +837,7 @@ contains
          integer, intent(in) :: site_i
          complex(rp), intent(in) :: d_site(:, :)
          complex(rp), intent(out) :: mu_out(:, :, :)
+         real(rp) :: max_mu
          logical :: gpu_ok
 
          gpu_ok = .false.
@@ -835,6 +849,11 @@ contains
          if (.not. gpu_ok) then
             call bdg_rs_cheb_site_moments(site_i, nb, norb, ee_c, hall_c, nn, iz, kk, nmax, mu, d_site, a, n_mom, mu_out)
          end if
+         max_mu = maxval(abs(mu_out))
+         if (.not. (max_mu <= 2.5_rp)) call g_logger%fatal( &
+            'bdg(chebyshev): Chebyshev moment overflow (max|mu| = '//real2str(max_mu, '(ES10.2)')// &
+            ' at scale a = '//real2str(a, '(F10.5)')//' Ry); spectrum exceeds [-a, a] — increase cheb_scale', &
+            __FILE__, __LINE__)
       end subroutine compute_site_moments
    end subroutine bdg_rs_cheb_iterate
 

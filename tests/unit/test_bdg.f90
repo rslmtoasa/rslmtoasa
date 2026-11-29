@@ -712,10 +712,11 @@ contains
       delta_s = (0.003_rp, 0.0_rp)
       delta_g = (0.003_rp, 0.0_rp)
       call bdg_iterate(src, wk_half, mu, kt_b, reshape([g], [1, 1, 1]), [1], [1, 1], [1, 1], [1, 2], &
-                       1.0_rp, 1.0e-14_rp, max_iter_budget, delta_s, chi_s, nel_s, niter_s, dmax_s, paired=pair_half)
+                       0.5_rp, 1.0e-14_rp, max_iter_budget, delta_s, chi_s, nel_s, niter_s, dmax_s, &
+                       anderson_m=5, paired=pair_half)
       call bdg_iterate(src, wk_half, mu, kt_b, reshape([g], [1, 1, 1]), [1], [1, 1], [1, 1], [1, 2], &
-                       1.0_rp, 1.0e-14_rp, max_iter_budget, delta_g, chi_g, nel_g, niter_g, dmax_g, paired=pair_half, &
-                       use_gpu=.true.)
+                       0.5_rp, 1.0e-14_rp, max_iter_budget, delta_g, chi_g, nel_g, niter_g, dmax_g, &
+                       anderson_m=5, paired=pair_half, use_gpu=.true.)
 
       call report('gpu batch O2xb delta diff', abs(delta_g(1, 1) - delta_s(1, 1))/abs(delta_s(1, 1)), 1.0e-12_rp)
       call report('gpu batch O2xb chi diff', abs(chi_g(1, 1) - chi_s(1, 1))/abs(chi_s(1, 1)), 1.0e-12_rp)
@@ -743,7 +744,7 @@ contains
    subroutine test_bdg_thermo(dir)
       character(len=*), intent(in) :: dir
       character(len=512) :: mesh_rule, basis_rule, band_rule
-      integer :: nk, norb, iu, niter, site_of(2), orb_of(2), spin_of(2)
+      integer :: nk, nk_mu, norb, iu, niter, site_of(2), orb_of(2), spin_of(2)
       real(rp) :: mu, t, g, k(nmax), eps(nmax), nel(2), dmax, om_s, om_n, om_p, om_m, d_eps, tc_k, tc_ref, mu_adj, n_norm
       real(rp) :: ktc, kt_t0, delta_t0, chi_t0, nel_t0, nel_normal_t0, kt_t05, delta_t05, chi_t05, nel_t05, nel_normal_t05
       real(rp) :: kt_t09, delta_t09, chi_t09, nel_t09, nel_normal_t09, kt_t11, delta_t11, lin_rate_t11
@@ -803,14 +804,17 @@ contains
       call report('thermo Tc rel err', rel(tc_k, tc_ref), 2.0e-4_rp)
 
       ! (3) Self-consistent adjust_mu on a particle-hole asymmetric band conserves N to < 1e-9
-      src%eps(:, 1) = eps(1:nk) + 0.4_rp*eps(1:nk)**2
+      nk_mu = size(eps(1:nk:10))
+      deallocate (src%eps)
+      allocate (src%eps(nk_mu, 2))
+      src%eps(:, 1) = eps(1:nk:10) + 0.4_rp*eps(1:nk:10)**2
       src%eps(:, 2) = src%eps(:, 1)
       delta = (0.0_rp, 0.0_rp)
-      call bdg_iterate(src, spread(1.0_rp/nk, 1, nk), mu, kt_t05, reshape([g], [1, 1, 1]), [1], site_of, orb_of, &
+      call bdg_iterate(src, spread(1.0_rp/nk_mu, 1, nk_mu), mu, kt_t05, reshape([g], [1, 1, 1]), [1], site_of, orb_of, &
                        spin_of, 1.0_rp, 1.0e-12_rp, 0, delta, chi, nel, niter, dmax)
       n_norm = sum(nel)
       delta = (0.05_rp, 0.0_rp)
-      call bdg_iterate(src, spread(1.0_rp/nk, 1, nk), mu, kt_t05, reshape([g], [1, 1, 1]), [1], site_of, orb_of, &
+      call bdg_iterate(src, spread(1.0_rp/nk_mu, 1, nk_mu), mu, kt_t05, reshape([g], [1, 1, 1]), [1], site_of, orb_of, &
                        spin_of, 0.5_rp, 1.0e-12_rp, 60, delta, chi, nel, niter, dmax, anderson_m=5, &
                        adjust_mu=.true., n_target=n_norm, mu_out=mu_adj)
       call report('thermo adjust_mu |N-N0|', abs(sum(nel) - n_norm), 1.0e-9_rp)

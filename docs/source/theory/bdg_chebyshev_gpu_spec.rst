@@ -194,27 +194,31 @@ k-space behavior):
 2.1 K-Space Batched Eigensolver GPU Path
 ----------------------------------------
 
-- Controlled by ``&reciprocal reciprocal_backend = 'gpu'`` (reusing the existing
-  ``source/cuda/reciprocal_cuda.cpp`` and ``source/reciprocal_backend.f90`` infrastructure).
+- Controlled by ``&reciprocal reciprocal_backend = 'cuda'`` (reusing the existing
+  ``source/cuda/reciprocal_cuda.cpp`` infrastructure).
 - Batches local k-points into chunks of Hermitian matrices (size :math:`n \times n` when
   collinear spin-block decoupling applies, or :math:`2n \times 2n` for SOC / non-collinear)
-  and solves them on GPU via ``cusolverDnZheevd`` / ``cusolverDnZheevjBatched``.
-- Accumulates :math:`\chi`, :math:`N`, and DOS from the returned eigenpairs using the exact
+  and solves them on GPU via ``cusolverDnZheevjBatched`` (for :math:`n \le 32`) or
+  ``cusolverDnXsyevBatched`` (for :math:`n > 32`), with ``cusolverDnZheevd`` for single
+  matrices.
+- Accumulates :math:`\chi`, :math:`N`, and DOS from the returned eigenpairs using the
   same reduction and mixing path as CPU.
 
 2.2 Real-Space Chebyshev GPU Path
 ---------------------------------
 
-- Extends the ``rsrec_cuda_plugin`` / ``source/cuda/rsrec_gpu.cu`` architecture to Nambu
-  block size :math:`2 n_b`, running the three-term Chebyshev SpMV and double-trick moment
-  contractions on device.
-- Reuses CPU ``cheb_fermi_coeffs`` and ``bdg_rs_cheb_reconstruct`` on the small
+- Controlled by ``&control gpu_plugin = .true.`` and ``gpu_precision = 'fp64'`` (or
+  ``'fp32'``). Extends ``source/cuda/rsrec_gpu.cu`` to Nambu block size :math:`2 n_b \le 36`
+  (covering *spd* Nambu blocks within the 48 KB default shared-memory limit), running the
+  three-term Chebyshev SpMV and double-trick moment contractions on device with one CUDA
+  context per solve and one Hamiltonian upload per iteration pass.
+- Reuses CPU ``bdg_cheb_fermi_coeffs`` and ``bdg_rs_cheb_reconstruct`` on the small
   :math:`(2 n_b \times 2 n_b \times M)` moment tensor transferred back to host.
 
 2.3 Fallback & Parity Requirements
 ----------------------------------
 
-- When built with ``-DENABLE_CUDA=OFF`` (or when no CUDA device is available at runtime),
-  both GPU paths cleanly fall back to CPU with an informational log message (or fatal
-  error only if strict GPU mode is explicitly requested).
-- Parity against CPU: :math:`\max|\Delta_{\text{GPU}} - \Delta_{\text{CPU}}| / \max|\Delta| \le 10^{-11}`.
+- When built with ``-DENABLE_CUDA=OFF``, when no CUDA device is available at runtime, or
+  when a device call fails, both GPU paths fall back to CPU with a warning logged.
+- Parity against CPU (at ``gpu_precision = 'fp64'`` for RS-Chebyshev):
+  :math:`\max|\Delta_{\text{GPU}} - \Delta_{\text{CPU}}| / \max|\Delta| \le 10^{-11}`.

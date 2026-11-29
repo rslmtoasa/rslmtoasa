@@ -170,7 +170,7 @@ contains
       complex(rp), target, intent(in) :: h_batch(nmat, nmat, nbatch)
       real(rp), target, intent(out) :: evals_batch(nmat, nbatch)
       complex(rp), target, intent(out) :: evecs_batch(nmat, nmat, nbatch)
-      integer :: ib, lwork, info
+      integer :: ib, lwork, info, err_info
       complex(rp) :: wquery(1)
       complex(rp), allocatable :: work(:)
       real(rp), allocatable :: rwork(:)
@@ -207,17 +207,23 @@ contains
       lwork = max(1, int(real(wquery(1), rp)))
       deallocate (rwork)
 
+      err_info = 0
       !$omp parallel default(shared) private(ib, work, rwork, info)
       allocate (work(lwork), rwork(max(1, 3*nmat - 2)))
       !$omp do schedule(static)
       do ib = 1, nbatch
          call zheev('V', 'U', nmat, evecs_batch(1, 1, ib), nmat, evals_batch(1, ib), work, lwork, rwork, info)
-         if (info /= 0) call g_logger%fatal('[bdg_gpu.bdg_gpu_solve_batch]: zheev failed with info='//int2str(info), &
-                                            __FILE__, __LINE__)
+         if (info /= 0) then
+            !$omp critical(bdg_gpu_err)
+            if (err_info == 0) err_info = info
+            !$omp end critical(bdg_gpu_err)
+         end if
       end do
       !$omp end do
       deallocate (work, rwork)
       !$omp end parallel
+      if (err_info /= 0) call g_logger%fatal('[bdg_gpu.bdg_gpu_solve_batch]: zheev failed with info='//int2str(err_info), &
+                                             __FILE__, __LINE__)
    end subroutine bdg_gpu_solve_batch
 
    subroutine bdg_gpu_destroy(ctx)
@@ -242,7 +248,8 @@ contains
       integer :: sel_dev
       logical :: valid
 
-      if (2*nb_in > 64) return
+      ! Shared memory per block in rsrec_gpu.cu stays within the 48 KB default limit up to nb = 36 (spd Nambu).
+      if (2*nb_in > 36) return
       ndev = 0_c_int
       rc = rsrec_cuda_device_count(ndev)
       if (rc /= 0_c_int .or. ndev <= 0_c_int) return

@@ -670,7 +670,8 @@ contains
 
       if (mix <= 0.0_rp .or. tol <= 0.0_rp .or. tol_rel < 0.0_rp .or. anderson_m < 0 .or. max_iter < 0 .or. &
           n_dos < 1 .or. dos_window <= 0.0_rp .or. dos_sigma <= 0.0_rp .or. fs_refine < 1 .or. fs_window <= 0.0_rp .or. &
-          cheb_moments < 0 .or. cheb_scale < 0.0_rp .or. tc_min <= 0.0_rp .or. tc_max <= tc_min .or. tc_tol <= 0.0_rp) then
+          cheb_moments < 0 .or. cheb_scale < 0.0_rp .or. tc_min <= 0.0_rp .or. tc_max <= tc_min .or. tc_tol <= 0.0_rp .or. &
+          any(k_orb_scale < 0.0_rp)) then
          call g_logger%fatal( &
             'bdg: invalid numeric parameter in &bdg namelist', __FILE__, __LINE__)
       end if
@@ -1285,7 +1286,12 @@ contains
          end do
       end if
 
-      if ((n_lo - n_target)*(n_hi - n_target) > 0.0_rp) return
+      if ((n_lo - n_target)*(n_hi - n_target) > 0.0_rp) then
+         if (rank == 0) call g_logger%warning( &
+            'bdg: adjust_mu could not bracket N_target; keeping current mu', __FILE__, __LINE__)
+         n_mid = eval_n_at_mu(mu, nel)
+         return
+      end if
 
       do it = 1, 60
          mu_mid = 0.5_rp*(mu_lo + mu_hi)
@@ -1301,6 +1307,7 @@ contains
          end if
       end do
       mu = 0.5_rp*(mu_lo + mu_hi)
+      n_mid = eval_n_at_mu(mu, nel)
 
    contains
 
@@ -1372,7 +1379,7 @@ contains
          real(rp), intent(in) :: temp_k
          real(rp), parameter :: eps_lin = 1.0e-8_rp
          complex(rp), allocatable :: d_cur(:, :), d_nxt(:, :), chi_lin(:, :)
-         real(rp) :: nel_lin(2), dmax_lin, nrm_cur, nrm_nxt, kt_val
+         real(rp) :: nel_lin(2), dmax_lin, nrm_cur, nrm_nxt, kt_val, rho_prev
          integer :: niter_lin, ip, n_orb_d, n_site_d, i, L
 
          kt_val = temp_k*kB_Ry_per_K
@@ -1393,7 +1400,8 @@ contains
          d_cur = (eps_lin/nrm_cur)*d_cur
 
          rho = 0.0_rp
-         do ip = 1, 10
+         rho_prev = 0.0_rp
+         do ip = 1, 30
             if (present(paired)) then
                call bdg_iterate(src, wk, mu, kt_val, kmat, type_of, site_of, orb_of, spin_of, &
                                 1.0_rp, 1.0e-12_rp, 0, d_cur, chi_lin, nel_lin, niter_lin, dmax_lin, paired=paired)
@@ -1403,8 +1411,11 @@ contains
             end if
             call bdg_gap(kmat, type_of, chi_lin, d_nxt)
             nrm_nxt = sqrt(sum(abs(d_nxt)**2))
-            rho = nrm_nxt/eps_lin
+            ! Signed Rayleigh quotient distinguishes attractive (+) from repulsive (-) eigenmodes.
+            rho = sum(real(conjg(d_cur)*d_nxt, rp))/(eps_lin*eps_lin)
             if (nrm_nxt <= 0.0_rp) exit
+            if (ip > 1 .and. abs(rho - rho_prev) < 1.0e-6_rp) exit
+            rho_prev = rho
             d_cur = (eps_lin/nrm_nxt)*d_nxt
          end do
       end function linearized_spectral_radius

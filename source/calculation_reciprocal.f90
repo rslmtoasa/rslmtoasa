@@ -579,6 +579,13 @@ contains
       end if
 
       if (bdg_input%solver == 'chebyshev') then
+         if (hamiltonian_obj%hoh) call g_logger%fatal( &
+            'post_processing_bdg: solver = "chebyshev" does not support higher-order (hoh) Hamiltonians.', __FILE__, __LINE__)
+         if ((bdg_input%adjust_mu .or. bdg_input%find_tc .or. bdg_input%write_triplet) .and. rank == 0) then
+            call g_logger%warning( &
+               'bdg(chebyshev): adjust_mu, find_tc, and write_triplet are supported only for solver = "kspace" and will be ignored', &
+               __FILE__, __LINE__)
+         end if
          n_mom = bdg_input%cheb_moments
          if (n_mom == 0) n_mom = max(4, 2*control_obj%lld + 2)
          allocate (hall_empty(size(hamiltonian_obj%ee, 1), size(hamiltonian_obj%ee, 2), 1, 0))
@@ -616,8 +623,9 @@ contains
                                   bdg_input%cheb_scale, delta, chi, nel, n_normal_rs, niter, dmax, dos_energies, dos_out, &
                                   use_gpu=control_obj%gpu_plugin, gpu_fp64=(trim(control_obj%gpu_precision) == 'fp64'))
          if (bdg_input%max_iter > 0 .and. niter == bdg_input%max_iter .and. &
-             .not. ((dmax < bdg_input%tol) .and. (dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) &
-                    .or. maxval(abs(delta)) < bdg_input%tol))) then
+             .not. ((dmax < bdg_input%tol) .and. (bdg_input%tol_rel <= 0.0_rp .or. &
+                    dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) .or. &
+                    maxval(abs(delta)) < bdg_input%tol))) then
             call g_logger%warning( &
                'bdg: not converged after '//int2str(niter)//' iterations, max|dDelta| = '//real2str(dmax, '(ES12.4)')//' Ry', &
                __FILE__, __LINE__)
@@ -637,8 +645,9 @@ contains
                                   real2str(mu_curr - energy_obj%fermi, '(ES12.4)')//' Ry)', __FILE__, __LINE__)
             end if
             if (niter == bdg_input%max_iter .and. &
-                .not. ((dmax < bdg_input%tol) .and. (dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) &
-                       .or. maxval(abs(delta)) < bdg_input%tol))) then
+                .not. ((dmax < bdg_input%tol) .and. (bdg_input%tol_rel <= 0.0_rp .or. &
+                       dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) .or. &
+                       maxval(abs(delta)) < bdg_input%tol))) then
                call g_logger%warning( &
                   'bdg: not converged after '//int2str(niter)//' iterations, max|dDelta| = '//real2str(dmax, '(ES12.4)')//' Ry', &
                   __FILE__, __LINE__)

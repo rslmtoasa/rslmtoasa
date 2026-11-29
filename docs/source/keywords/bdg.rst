@@ -127,15 +127,15 @@ Keys
    * - ``adjust_mu``
      - logical
      - ``.false.``
-     - Adjust the chemical potential :math:`\mu` self-consistently during BdG iterations to conserve :math:`N(\mu, \Delta) = N_{\text{normal}}`.
+     - Adjust the chemical potential :math:`\mu` self-consistently during ``solver = 'kspace'`` BdG iterations to conserve :math:`N(\mu, \Delta) = N_{\text{normal}}`.
    * - ``write_triplet``
      - logical
      - ``.false.``
-     - Write equal-time inter-orbital spin-triplet norms and energy-resolved odd-frequency triplet anomalous spectral functions to ``bdg_triplet.dat``.
+     - Write energy-resolved singlet and odd-frequency spin-triplet anomalous spectral functions to ``bdg_triplet.dat`` (``solver = 'kspace'`` only).
    * - ``find_tc``
      - logical
      - ``.false.``
-     - Run the linearized-gap :math:`T_c` bisection driver over ``[tc_min, tc_max]`` and log the critical temperature.
+     - Run the linearized-gap :math:`T_c` bisection driver over ``[tc_min, tc_max]`` and log the critical temperature (``solver = 'kspace'`` only).
    * - ``tc_min``
      - real
      - 0.1 (K)
@@ -151,7 +151,7 @@ Keys
    * - ``k_orb_scale``
      - real(norb, ntype)
      - 1.0
-     - Optional per-orbital scaling factor :math:`s_{L,t}` applied as :math:`K_{LL',t} \leftarrow s_{L,t}\, K_{LL',t}\, s_{L',t}` to lift shell degeneracy (e.g. :math:`t_{2g}` vs :math:`e_g`).
+     - Optional non-negative per-orbital rank-1 scaling factor :math:`s_{L,t} \ge 0` applied as :math:`K_{LL',t} \leftarrow s_{L,t}\, K_{LL',t}\, s_{L',t}` to lift shell degeneracy (e.g. :math:`t_{2g}` vs :math:`e_g`).
 
 Pairing kernel
 ==============
