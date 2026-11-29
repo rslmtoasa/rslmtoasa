@@ -476,7 +476,7 @@ contains
       type(reciprocal), target :: reciprocal_obj
       type(bdg) :: bdg_input
       type(bdg_reciprocal_source) :: src
-      complex(rp), allocatable :: delta(:, :), chi(:, :)
+      complex(rp), allocatable :: delta(:, :), delta_zero(:, :), chi(:, :)
       real(rp) :: nel(2), dmax, kT
       integer :: i, L, niter, funit, ios, site, orb
       real(rp) :: re_im(4)
@@ -507,6 +507,11 @@ contains
          'post_processing_bdg: an imported effective Hamiltonian is not supported.', __FILE__, __LINE__)
       if (any(abs(reciprocal_obj%k_offset) > 1.0e-12_rp)) call g_logger%fatal( &
          'post_processing_bdg: k_offset must be zero (mesh must be closed under k -> -k).', __FILE__, __LINE__)
+      if (reciprocal_obj%auto_find_fermi .and. rank == 0) call g_logger%warning( &
+         'bdg: &reciprocal auto_find_fermi is ignored; using &energy fermi', __FILE__, __LINE__)
+      if (reciprocal_obj%temperature >= 299.0_rp .and. rank == 0) call g_logger%warning( &
+         'bdg: temperature >= 299 K (default 300 K); set &reciprocal temperature below Tc for superconducting runs', &
+         __FILE__, __LINE__)
       reciprocal_obj%fermi_level = energy_obj%fermi
       reciprocal_obj%use_symmetry_reduction = .false.
       call reciprocal_obj%generate_mp_mesh()
@@ -516,30 +521,31 @@ contains
       kT = reciprocal_obj%temperature*kB_Ry_per_K
       allocate (delta(norb, lattice_obj%nrec), chi(norb, lattice_obj%nrec))
 
+      ! Read/seed initial delta before any k-mesh sweep so delta_file errors fail immediately.
       delta = (0.0_rp, 0.0_rp)
-      call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
-                       src%spin_of, bdg_input%mix, bdg_input%tol, 0, delta, chi, nel, niter, dmax)
-      src%n_normal = sum(nel)
-      call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
-
       if (len_trim(bdg_input%delta_file) > 0) then
-         open (newunit=funit, file=trim(bdg_input%delta_file), action='read', status='old', iostat=ios)
-         if (ios /= 0) call g_logger%fatal('bdg: cannot open delta_file '//trim(bdg_input%delta_file), __FILE__, __LINE__)
-         read (funit, '(a)', iostat=ios) line
-         do i = 1, lattice_obj%nrec
-            do L = 1, norb
-               read (funit, *, iostat=ios) site, orb, re_im
-               if (ios /= 0 .or. site /= i .or. orb /= L) call g_logger%fatal( &
-                  'bdg: delta_file needs nrec x norb rows (site, orbital, Re, Im, Re, Im)', __FILE__, __LINE__)
-               delta(L, i) = cmplx(re_im(1), re_im(2), rp)
-            end do
-         end do
-         do
+         if (rank == 0) then
+            open (newunit=funit, file=trim(bdg_input%delta_file), action='read', status='old', iostat=ios)
+            if (ios /= 0) call g_logger%fatal('bdg: cannot open delta_file '//trim(bdg_input%delta_file), __FILE__, __LINE__)
             read (funit, '(a)', iostat=ios) line
-            if (ios /= 0) exit
-            if (len_trim(line) > 0) call g_logger%fatal('bdg: delta_file has more than nrec x norb rows', __FILE__, __LINE__)
-         end do
-         close (funit)
+            do i = 1, lattice_obj%nrec
+               do L = 1, norb
+                  read (funit, *, iostat=ios) site, orb, re_im
+                  if (ios /= 0 .or. site /= i .or. orb /= L) call g_logger%fatal( &
+                     'bdg: delta_file needs nrec x norb rows (site, orbital, Re, Im, Re, Im)', __FILE__, __LINE__)
+                  delta(L, i) = cmplx(re_im(1), re_im(2), rp)
+               end do
+            end do
+            do
+               read (funit, '(a)', iostat=ios) line
+               if (ios /= 0) exit
+               if (len_trim(line) > 0) call g_logger%fatal('bdg: delta_file has more than nrec x norb rows', __FILE__, __LINE__)
+            end do
+            close (funit)
+         end if
+#ifdef USE_MPI
+         if (numprocs > 1) call MPI_BCAST(delta, size(delta), MPI_DOUBLE_COMPLEX, 0, MPI_COMM_WORLD, ierr)
+#endif
       else
          do i = 1, lattice_obj%nrec
             do L = 1, norb
@@ -547,19 +553,42 @@ contains
             end do
          end do
       end if
+
+      ! Normal-state reference count (Delta = 0 pass); reused for N - N_normal in bdg_state.dat.
+      allocate (delta_zero(norb, lattice_obj%nrec))
+      delta_zero = (0.0_rp, 0.0_rp)
+      call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
+                       src%spin_of, bdg_input%mix, bdg_input%tol, 0, delta_zero, chi, nel, niter, dmax)
+      deallocate (delta_zero)
+      src%n_normal = sum(nel)
+      call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
+
       if (bdg_input%max_iter > 0) then
          call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
                           src%spin_of, bdg_input%mix, bdg_input%tol, bdg_input%max_iter, delta, chi, nel, niter, dmax)
-         if (niter == bdg_input%max_iter .and. dmax >= bdg_input%tol) call g_logger%warning( &
-            'bdg: not converged after '//int2str(niter)//' iterations, max|dDelta| = '//real2str(dmax, '(ES12.4)')//' Ry', &
-            __FILE__, __LINE__)
+         if (niter == bdg_input%max_iter .and. dmax >= bdg_input%tol) then
+            call g_logger%warning( &
+               'bdg: not converged after '//int2str(niter)//' iterations, max|dDelta| = '//real2str(dmax, '(ES12.4)')//' Ry', &
+               __FILE__, __LINE__)
+         else if (dmax < bdg_input%tol .and. maxval(abs(delta)) > 10.0_rp*bdg_input%tol .and. &
+                  dmax > 1.0e-3_rp*maxval(abs(delta))) then
+            if (rank == 0) call g_logger%warning( &
+               'bdg: stopped on absolute tol while max|dDelta|/max|Delta| > 1e-3 (Delta may still be decaying slowly)', &
+               __FILE__, __LINE__)
+         end if
+      else
+         call src%write_state_header()
       end if
 
       ! One pass at the final delta: DOS and the chi written below.
       allocate (src%dos_energies(bdg_input%n_dos), src%dos(bdg_input%n_dos, lattice_obj%ntype))
-      do i = 1, bdg_input%n_dos
-         src%dos_energies(i) = -bdg_input%dos_window + 2.0_rp*bdg_input%dos_window*(i - 1)/max(bdg_input%n_dos - 1, 1)
-      end do
+      if (bdg_input%n_dos == 1) then
+         src%dos_energies(1) = 0.0_rp
+      else
+         do i = 1, bdg_input%n_dos
+            src%dos_energies(i) = -bdg_input%dos_window + 2.0_rp*bdg_input%dos_window*(i - 1)/(bdg_input%n_dos - 1)
+         end do
+      end if
       src%dos = 0.0_rp
       src%dos_sigma = bdg_input%dos_sigma
       src%dos_on = .true.

@@ -61,6 +61,7 @@ module bdg_mod
       procedure :: hk => source_hk
       procedure :: reduce => source_reduce
       procedure :: report => source_report
+      procedure :: write_state_header => source_write_state_header
       procedure :: eigenpairs => source_eigenpairs
       procedure :: dos_reduce => source_dos_reduce
    end type bdg_reciprocal_source
@@ -198,6 +199,30 @@ contains
 #endif
    end subroutine source_reduce
 
+   !> @brief Rank 0 creates/replaces bdg_state.dat with its column header.
+   subroutine source_write_state_header(this)
+      class(bdg_reciprocal_source), intent(in) :: this
+      integer :: funit, t, l, nt, nl
+      character(len=32) :: tag
+      character(len=:), allocatable :: header
+
+      if (rank /= 0) return
+      nt = this%reciprocal%lattice%ntype
+      nl = lmax_basis + 1
+      header = '# iter max_dDelta[Ry] N-N_normal[e]'
+      do t = 1, nt
+         do l = 0, nl - 1
+            write (tag, '(a,i0,a,i0)') ' |Delta|[Ry]_t', t, '_l', l
+            header = header//trim(tag)
+            write (tag, '(a,i0,a,i0)') ' |chi|_t', t, '_l', l
+            header = header//trim(tag)
+         end do
+      end do
+      open (newunit=funit, file='bdg_state.dat', action='write', status='replace')
+      write (funit, '(a)') header
+      close (funit)
+   end subroutine source_write_state_header
+
    !> @brief Rank 0 appends: iteration, max|dDelta|, N - N_normal, then |Delta_l| and |chi_l| per type and l (orbital and site average).
    subroutine source_report(this, iter, dmax, delta, chi, nel)
       class(bdg_reciprocal_source), intent(in) :: this
@@ -206,27 +231,12 @@ contains
       complex(rp), intent(in) :: delta(:, :), chi(:, :)
       integer :: funit, t, l, i, L1, nt, nl, count
       real(rp) :: dsum, csum
-      character(len=32) :: tag
-      character(len=:), allocatable :: header
 
       if (rank /= 0) return
       nt = this%reciprocal%lattice%ntype
       nl = lmax_basis + 1
-      if (iter == 1) then
-         header = '# iter max_dDelta[Ry] N-N_normal[e]'
-         do t = 1, nt
-            do l = 0, nl - 1
-               write (tag, '(a,i0,a,i0)') ' |Delta|[Ry]_t', t, '_l', l
-               header = header//trim(tag)
-               write (tag, '(a,i0,a,i0)') ' |chi|_t', t, '_l', l
-               header = header//trim(tag)
-            end do
-         end do
-         open (newunit=funit, file='bdg_state.dat', action='write', status='replace')
-         write (funit, '(a)') header
-      else
-         open (newunit=funit, file='bdg_state.dat', action='write', status='old', position='append')
-      end if
+      if (iter == 1) call this%write_state_header()
+      open (newunit=funit, file='bdg_state.dat', action='write', status='old', position='append')
       write (funit, '(i6,2es24.16)', advance='no') iter, dmax, sum(nel) - this%n_normal
       do t = 1, nt
          do l = 0, nl - 1
@@ -294,7 +304,7 @@ contains
    subroutine build_from_file(this)
       class(bdg), intent(inout) :: this
 
-      integer :: iostatus, funit
+      integer :: iostatus, funit, l1, l2, itype
 
       include 'include_codes/namelists/bdg.f90'
 
@@ -322,6 +332,19 @@ contains
       if (mix <= 0.0_rp .or. tol <= 0.0_rp .or. max_iter < 0 .or. n_dos < 1 .or. dos_window <= 0.0_rp .or. dos_sigma <= 0.0_rp) then
          call g_logger%fatal('bdg needs mix > 0, tol > 0, max_iter >= 0, n_dos >= 1, dos_window > 0 and dos_sigma > 0', &
                              __FILE__, __LINE__)
+      end if
+      do itype = 1, size(lambda, 3)
+         do l2 = 1, size(lambda, 2)
+            do l1 = l2 + 1, size(lambda, 1)
+               if (abs(lambda(l1, l2, itype) - lambda(l2, l1, itype)) > 1.0e-12_rp) then
+                  call g_logger%fatal('bdg: lambda(l, lp, t) must be symmetric in (l, lp)', __FILE__, __LINE__)
+               end if
+            end do
+         end do
+      end do
+      if (delta_seed == 0.0_rp .and. len_trim(delta_file) == 0 .and. max_iter > 0 .and. any(lambda /= 0.0_rp)) then
+         if (rank == 0) call g_logger%warning('bdg: delta_seed = 0 with no delta_file; Delta will remain identically zero', &
+                                              __FILE__, __LINE__)
       end if
       this%delta_seed = delta_seed/ry2ev
       this%delta_file = delta_file
