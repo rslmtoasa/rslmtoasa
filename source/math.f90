@@ -2171,7 +2171,7 @@ contains
          THETA = ATAN2(Y, X)!-4.0d0*atan(1.0d0)
       END IF
 
-      PHI = ACOS(Z/R2)
+      PHI = ACOS(max(-1.0d0, min(1.0d0, Z/R2)))
 
       S(1) = THETA
       S(2) = PHI

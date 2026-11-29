@@ -1060,9 +1060,6 @@ contains
          plusbulk = this%lattice%nbulk + na_glob
          ! Rotate moments back to global frame if rotated earlier
          if (this%recursion%hamiltonian%local_axis) then
-            call updatrotmom_single(this%symbolic_atom(plusbulk)%potential%mom, mom_prev(:, na))
-            call this%symbolic_atom(plusbulk)%potential%copy_mom_to_scal()
-
             mnorm = this%symbolic_atom(plusbulk)%potential%mtot
             call g_logger%info('Global spin moment projections of atom'//fmt('i4', na)//' is '// &
                                fmt('f10.6', this%symbolic_atom(plusbulk)%potential%mom(1)*mnorm)//' '// &
@@ -1926,6 +1923,7 @@ contains
       use mpi_mod
       class(bands) :: this
       ! Local variables
+      real(rp) :: mom_old(3)
       real(rp) :: mx, my, mz, mxe, mye, mze
       integer :: i, j ! Orbital index
       integer :: na ! Atom index
@@ -2007,6 +2005,7 @@ contains
                                                                            (this%symbolic_atom(this%lattice%nbulk + na)%potential%my**2) + &
                                                                            (this%symbolic_atom(this%lattice%nbulk + na)%potential%mz**2)) + 1.0d-15
 
+         mom_old = this%symbolic_atom(this%lattice%nbulk + na)%potential%mom
          this%symbolic_atom(this%lattice%nbulk + na)%potential%mom(1) = this%symbolic_atom(this%lattice%nbulk + na)%potential%mx/this%symbolic_atom(this%lattice%nbulk + na)%potential%mtot
          this%symbolic_atom(this%lattice%nbulk + na)%potential%mom(2) = this%symbolic_atom(this%lattice%nbulk + na)%potential%my/this%symbolic_atom(this%lattice%nbulk + na)%potential%mtot
          this%symbolic_atom(this%lattice%nbulk + na)%potential%mom(3) = this%symbolic_atom(this%lattice%nbulk + na)%potential%mz/this%symbolic_atom(this%lattice%nbulk + na)%potential%mtot
@@ -2020,6 +2019,7 @@ contains
          mz = this%symbolic_atom(this%lattice%nbulk + na)%potential%mz
 
          if (this%control%nsp < 3) this%symbolic_atom(this%lattice%nbulk + na)%potential%mom(:) = [0.0d0, 0.0d0, 1.00d0]
+         if (this%recursion%hamiltonian%local_axis .and. this%control%nsp >= 3) call updatrotmom_single(this%symbolic_atom(this%lattice%nbulk + na)%potential%mom, mom_old)
 
          if (this%recursion%hamiltonian%local_axis) then
             call g_logger%info('Local spin moment projections of atom'//fmt('i4', na)//' is '//fmt('f10.6', mx)//' '//fmt('f10.6', my)//' '//fmt('f10.6', mz), __FILE__, __LINE__)
