@@ -107,7 +107,7 @@ d1 = delta_file()
 chi = delta_file(slice(4, 6))
 chi_d = [complex(chi[2 * L], chi[2 * L + 1]) for L in range(4, 9)]  # orbitals 5..9 of site 1
 spread = max(max(abs(a - b) for a in group for b in group) for group in (chi_d[:3], chi_d[3:])) / max(map(abs, chi_d))
-print(f"(f) |chi| t2g {' '.join(f'{abs(c):.6e}' for c in chi_d[:3])}  eg {' '.join(f'{abs(c):.6e}' for c in chi_d[3:])} Ry"
+print(f"(f) |chi| t2g {' '.join(f'{abs(c):.6e}' for c in chi_d[:3])}  eg {' '.join(f'{abs(c):.6e}' for c in chi_d[3:])}"
       f"  max spread/max|chi_d| {spread:.2e}  tol {TOL_CUBIC:.0e}")
 if spread > TOL_CUBIC:
     failures.append("f")

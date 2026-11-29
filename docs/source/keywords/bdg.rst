@@ -8,11 +8,14 @@ Overview
 ========
 
 The ``&bdg`` namelist is read by ``post_processing = 'bdg'``. The route works on the frozen
-k-space state: the k mesh (full Brillouin zone) and the temperature come from ``&reciprocal``
-(:ref:`keywords/reciprocal`), the chemical potential :math:`\mu` from ``&energy``. The
+k-space state: the k mesh (full Brillouin zone, ``k_offset = 0``) and the temperature come from
+``&reciprocal`` (:ref:`keywords/reciprocal`; note ``temperature`` defaults to 300 K and must be
+set below :math:`T_c`), the chemical potential :math:`\mu` from ``&energy``. The
 on-site singlet gap :math:`\Delta_{iL}` is iterated with
-:math:`\Delta_{iL} = \sum_{L'} K_{LL'}\,\chi_{iL'}`. The namelist is optional; every key has a
-default, and a read error stops the run.
+:math:`\Delta_{iL} = \sum_{L'} K_{LL'}\,\chi_{iL'}`, where :math:`\chi_{iL}` is dimensionless
+and ``lambda`` is an effective band-wide phenomenological pairing coupling in eV (calibrated to
+reproduce the experimental gap, not the dimensionless Eliashberg :math:`\lambda_\mathrm{ep}`).
+The namelist is optional; every key has a default, and a read error stops the run.
 
 .. code-block:: fortran
 

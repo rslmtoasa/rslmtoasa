@@ -218,7 +218,7 @@ contains
             do l = 0, nl - 1
                write (tag, '(a,i0,a,i0)') ' |Delta|[Ry]_t', t, '_l', l
                header = header//trim(tag)
-               write (tag, '(a,i0,a,i0)') ' |chi|[Ry]_t', t, '_l', l
+               write (tag, '(a,i0,a,i0)') ' |chi|_t', t, '_l', l
                header = header//trim(tag)
             end do
          end do

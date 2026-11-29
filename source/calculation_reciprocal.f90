@@ -567,7 +567,7 @@ contains
 
       if (rank == 0) then
          open (newunit=funit, file='bdg_delta.dat', action='write', status='replace')
-         write (funit, '(a)') '# site orbital Re_Delta[Ry] Im_Delta[Ry] Re_chi[Ry] Im_chi[Ry]'
+         write (funit, '(a)') '# site orbital Re_Delta[Ry] Im_Delta[Ry] Re_chi Im_chi'
          do i = 1, lattice_obj%nrec
             do L = 1, norb
                write (funit, '(2i6,4es24.16)') i, L, real(delta(L, i), rp), aimag(delta(L, i)), real(chi(L, i), rp), &
