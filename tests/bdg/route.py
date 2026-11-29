@@ -170,4 +170,78 @@ print(f"(h) fs_refine = 3 (2^3 -> 6^3): max|Delta diff|/max|Delta| {fs_diff:.2e}
 if fs_diff > TOL_RANK or not sel_ok:
     failures.append("h")
 
+# (i) magnetic + SOC (nsp = 2) and non-collinear + SOC (nsp = 4) end-to-end on a 4x4x4 mesh
+soc_base = re.sub(r"^(\s*nk[123]) = 6$", r"\1 = 4", text, flags=re.M)
+soc_base = re.sub(r"^(\s*nsp) = 1\b", r"\1 = 2", soc_base, flags=re.M)
+soc_dos_text = soc_base.replace("post_processing = 'bdg'", "post_processing = 'density_of_states'")
+soc_dos_text = soc_dos_text.replace("auto_find_fermi = .false.", "auto_find_fermi = .true.")
+soc_dos = run("soc_dos", soc_dos_text)
+soc_ref = re.search(r"Canonical k-space occupations: EF=\s*(\S+) Ry, N=\s*(\S+),", soc_dos.stdout)
+if soc_dos.returncode or not soc_ref:
+    sys.exit("route.py: (i) nsp=2 density_of_states failed, see " + scratch + "/soc_dos.log")
+soc_ef, soc_nref = soc_ref.group(1), float(soc_ref.group(2))
+soc_bdg_base = re.sub(r"^fermi = .*$", "fermi = " + soc_ef.replace("E", "d"), soc_base, flags=re.M)
+soc_zero = run("soc_lambda0", soc_bdg_base + BDG.format(lam=0.0, iters=0))
+soc_nbdg_m = re.search(r"bdg: N_normal =\s*(\S+) electrons", soc_zero.stdout)
+if soc_zero.returncode or not soc_nbdg_m:
+    sys.exit("route.py: (i) nsp=2 lambda=0 failed, see " + scratch + "/soc_lambda0.log")
+soc_nbdg = float(soc_nbdg_m.group(1))
+soc_nz = soc_bdg_base + BDG.format(lam=2.0, iters=5)
+if run("soc_r1", soc_nz).returncode:
+    sys.exit("route.py: (i) nsp=2 1-rank failed, see " + scratch + "/soc_r1.log")
+soc_d1 = delta_file()
+if run("soc_r2", soc_nz, ranks=2).returncode:
+    sys.exit("route.py: (i) nsp=2 2-rank failed, see " + scratch + "/soc_r2.log")
+soc_d2 = delta_file()
+soc_scale = max(abs(x) for x in soc_d1)
+soc_mpi_diff = max(abs(x - y) for x, y in zip(soc_d1, soc_d2)) / soc_scale
+
+# nsp = 4 non-collinear + SOC spin-rotation invariance: mom = (0,0,1) vs mom = (1,0,0)
+nc_nz = re.sub(r"^(\s*nsp) = 2\b", r"\1 = 4", soc_nz, flags=re.M)
+nc_z = run("nc_z", nc_nz)
+if nc_z.returncode:
+    sys.exit("route.py: (i) nsp=4 mom=(0,0,1) failed, see " + scratch + "/nc_z.log")
+nc_dz, nc_chiz = delta_file(), delta_file(slice(4, 6))
+nc_nz_m = re.search(r"bdg: N_normal =\s*(\S+) electrons", nc_z.stdout)
+fe_path = pathlib.Path(scratch, "Fe_out.nml")
+fe_orig = fe_path.read_text()
+fe_rot = re.sub(
+    r"mom\s*=\s*0\.0+,\s*0\.0+,\s*1\.0+",
+    "mom = 1.0000000000000000, 0.0000000000000000, 0.0000000000000000",
+    fe_orig,
+)
+if fe_rot == fe_orig:
+    sys.exit("route.py: (i) failed to rotate mom in Fe_out.nml")
+fe_path.write_text(fe_rot)
+try:
+    nc_x = run("nc_x", nc_nz)
+    if nc_x.returncode:
+        sys.exit("route.py: (i) nsp=4 mom=(1,0,0) failed, see " + scratch + "/nc_x.log")
+    nc_dx, nc_chix = delta_file(), delta_file(slice(4, 6))
+    nc_nx_m = re.search(r"bdg: N_normal =\s*(\S+) electrons", nc_x.stdout)
+finally:
+    fe_path.write_text(fe_orig)
+
+# Under z -> x rotation in cubic Fe with SOC:
+# (1) shell-averaged |Delta_d| and N_normal are invariant;
+# (2) t2g orbitals (xy=orb 5, yz=orb 6, zx=orb 7) swap their unique axis from xy (mom||z) to yz (mom||x).
+def shell_d_avg(vals):
+    return sum(abs(complex(vals[2 * L], vals[2 * L + 1])) for L in range(4, 9)) / 5.0
+
+nc_avg_z, nc_avg_x = shell_d_avg(nc_dz), shell_d_avg(nc_dx)
+nc_rot_diff = abs(nc_avg_x - nc_avg_z) / nc_avg_z
+nc_n_diff = abs(float(nc_nx_m.group(1)) - float(nc_nz_m.group(1)))
+chi_xy_z = abs(complex(nc_chiz[2 * 4], nc_chiz[2 * 4 + 1]))
+chi_yz_z = abs(complex(nc_chiz[2 * 5], nc_chiz[2 * 5 + 1]))
+chi_xy_x = abs(complex(nc_chix[2 * 4], nc_chix[2 * 4 + 1]))
+chi_yz_x = abs(complex(nc_chix[2 * 5], nc_chix[2 * 5 + 1]))
+swap_err = abs(chi_yz_x - chi_xy_z) / chi_xy_z
+aniso = abs(chi_xy_z - chi_yz_z) / chi_xy_z
+print(f"(i) nsp=2 SOC: |N diff| {abs(soc_nbdg - soc_nref):.2e}  MPI diff {soc_mpi_diff:.2e}  max|Delta| {soc_scale:.6e} Ry;"
+      f" nsp=4 rot: |N diff| {nc_n_diff:.2e}  |d_avg diff|/d_avg {nc_rot_diff:.2e}"
+      f"  t2g swap {swap_err:.2e} (SOC aniso {aniso:.2e})")
+if (abs(soc_nbdg - soc_nref) > TOL_N or soc_scale < 1.0e-6 or soc_mpi_diff > TOL_RANK
+        or nc_n_diff > 1.0e-10 or nc_rot_diff > 1.0e-10 or swap_err > 1.0e-10 or aniso < 1.0e-4):
+    failures.append("i")
+
 sys.exit("route.py: failed " + ",".join(failures) if failures else 0)
