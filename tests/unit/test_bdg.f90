@@ -451,4 +451,14 @@ contains
       if (err > 1.0e-14_rp) error stop 'kmat mismatch'
    end subroutine test_bdg_kmat
 
+   !> Catches: missing spin-down partner returning n+1 out of bounds instead of failing cleanly.
+   subroutine test_bdg_partner_missing()
+      complex(rp) :: hk(2, 2), hmk(2, 2), delta(1, 1), hbdg(4, 4)
+
+      hk = (0.0_rp, 0.0_rp)
+      hmk = (0.0_rp, 0.0_rp)
+      delta = (1.0e-3_rp, 0.0_rp)
+      call bdg_assemble(hk, hmk, 0.0_rp, delta, [1, 1], [1, 1], [1, 1], hbdg)
+   end subroutine test_bdg_partner_missing
+
 end module test_bdg_mod

@@ -17,7 +17,7 @@
 !------------------------------------------------------------------------------
 module bdg_mod
    use precision_mod, only: rp
-   use math_mod, only: hermitian_eigensystem, ry2ev, hcpx
+   use math_mod, only: hermitian_eigensystem, ry2ev, hcpx, pi
    use basis_mod, only: lmax_basis, nb, norb, spin_off
    use mpi_mod, only: rank, numprocs, ierr, g_parallel_context
    use lattice_mod, only: lattice
@@ -256,10 +256,10 @@ contains
    subroutine bdg_kmat_from_lambda(lambda, kmat)
       real(rp), intent(in) :: lambda(:, :, :)
       real(rp), intent(out) :: kmat(:, :, :)
-      integer :: i, j, l_of(size(kmat, 1))
+      integer :: i, j, l, l_of(size(kmat, 1))
 
-      do i = 1, size(kmat, 1)
-         l_of(i) = int(sqrt(real(i - 1, rp)))
+      do l = 0, size(lambda, 1) - 1
+         l_of(l*l + 1:min((l + 1)**2, size(kmat, 1))) = l
       end do
       do j = 1, size(kmat, 2)
          do i = 1, size(kmat, 1)
@@ -335,13 +335,26 @@ contains
       call bdg_kmat_from_lambda(lambda, this%kmat)
    end subroutine build_from_file
 
-   !> @brief Index of the spin-down partner of an up state with the same site and orbital.
-   pure integer function partner(a, site_of, orb_of, spin_of)
-      integer, intent(in) :: a, site_of(:), orb_of(:), spin_of(:)
-      do partner = 1, size(site_of)
-         if (spin_of(partner) == 2 .and. site_of(partner) == site_of(a) .and. orb_of(partner) == orb_of(a)) return
+   !> @brief Maps each spin-up state a to its spin-down partner (same site and orbital); 0 for spin-down states.
+   subroutine build_partner_map(site_of, orb_of, spin_of, partner_of)
+      integer, intent(in) :: site_of(:), orb_of(:), spin_of(:)
+      integer, intent(out) :: partner_of(:)
+      integer :: n, a, b
+
+      n = size(site_of)
+      partner_of = 0
+      do a = 1, n
+         if (spin_of(a) /= 1) cycle
+         do b = 1, n
+            if (spin_of(b) == 2 .and. site_of(b) == site_of(a) .and. orb_of(b) == orb_of(a)) then
+               partner_of(a) = b
+               exit
+            end if
+         end do
+         if (partner_of(a) == 0) call g_logger%fatal( &
+            'bdg: spin-up state '//int2str(a)//' has no spin-down partner', __FILE__, __LINE__)
       end do
-   end function partner
+   end subroutine build_partner_map
 
    !> @brief Builds H_BdG(k) (2 nmat x 2 nmat) from H(k), H(-k), mu and Delta(norb, nsite).
    subroutine bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, hbdg)
@@ -349,17 +362,18 @@ contains
       real(rp), intent(in) :: mu
       integer, intent(in) :: site_of(:), orb_of(:), spin_of(:)
       complex(rp), intent(out) :: hbdg(:, :)
-      integer :: n, a, b
+      integer :: n, a, b, partner_of(size(site_of))
 
       n = size(hk, 1)
+      call build_partner_map(site_of, orb_of, spin_of, partner_of)
       hbdg = (0.0_rp, 0.0_rp)
       hbdg(1:n, 1:n) = hk
       hbdg(n + 1:2*n, n + 1:2*n) = -conjg(hmk)
       do a = 1, n
          hbdg(a, a) = hbdg(a, a) - mu
          hbdg(n + a, n + a) = hbdg(n + a, n + a) + mu
-         if (spin_of(a) /= 1) cycle
-         b = partner(a, site_of, orb_of, spin_of)
+         b = partner_of(a)
+         if (b == 0) cycle
          hbdg(a, n + b) = delta(orb_of(a), site_of(a))
          hbdg(b, n + a) = -delta(orb_of(a), site_of(a))
          hbdg(n + b, a) = conjg(delta(orb_of(a), site_of(a)))
@@ -374,16 +388,17 @@ contains
       integer, intent(in) :: site_of(:), orb_of(:), spin_of(:)
       complex(rp), intent(inout) :: chi(:, :)
       real(rp), intent(inout) :: nel(2)
-      integer :: n, a, b, m
+      integer :: n, a, b, m, partner_of(size(site_of))
       real(rp) :: f
 
       n = size(site_of)
+      call build_partner_map(site_of, orb_of, spin_of, partner_of)
       do m = 1, size(evals)
          f = fermi_dirac_occupation(evals(m), 0.0_rp, kT)
          do a = 1, n
             nel(spin_of(a)) = nel(spin_of(a)) + wk*f*abs(evecs(a, m))**2
-            if (spin_of(a) /= 1) cycle
-            b = partner(a, site_of, orb_of, spin_of)
+            b = partner_of(a)
+            if (b == 0) cycle
             chi(orb_of(a), site_of(a)) = chi(orb_of(a), site_of(a)) &
                                          + wk*evecs(a, m)*conjg(evecs(n + b, m))*(1.0_rp - f)
          end do
@@ -399,16 +414,16 @@ contains
       integer, intent(in) :: site_of(:), type_of(:)
       real(rp), intent(inout) :: dos(:, :)
       integer :: m, a, t
-      real(rp) :: wt(size(dos, 2)), g(size(energies))
-      real(rp), parameter :: sqrt_two_pi = 2.5066282746310002_rp
+      real(rp) :: wt(size(dos, 2)), g(size(energies)), inv_norm
 
+      inv_norm = 1.0_rp/(sigma*sqrt(2.0_rp*pi))
       do m = 1, size(evals)
          wt = 0.0_rp
          do a = 1, size(site_of)
             t = type_of(site_of(a))
             wt(t) = wt(t) + abs(evecs(a, m))**2
          end do
-         g = exp(-0.5_rp*((energies - evals(m))/sigma)**2)/(sigma*sqrt_two_pi)
+         g = exp(-0.5_rp*((energies - evals(m))/sigma)**2)*inv_norm
          do t = 1, size(dos, 2)
             dos(:, t) = dos(:, t) + wk*wt(t)*g
          end do

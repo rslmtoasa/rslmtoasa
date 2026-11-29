@@ -5,9 +5,9 @@ program test_bdg_cases
    use test_bdg_mod
    implicit none
 
-   character(len=4), parameter :: cases(8) = [character(len=4) :: 'o1', 'o1b', 'o2', 'o2x', 'o3', 'o4', 'kmat', 'dos']
-   logical, parameter :: expect_fatal(8) = [.false., .false., .false., .false., .false., .false., .false., .false.]
-   character(len=1), parameter :: workdirs(8) = [character(len=1) :: '', '', '', '', '', '', '', '']
+   character(len=4), parameter :: cases(9) = [character(len=4) :: 'o1', 'o1b', 'o2', 'o2x', 'o3', 'o4', 'kmat', 'dos', 'part']
+   logical, parameter :: expect_fatal(9) = [.false., .false., .false., .false., .false., .false., .false., .false., .true.]
+   character(len=1), parameter :: workdirs(9) = [character(len=1) :: '', '', '', '', '', '', '', '', '']
    character(len=64) :: which
    character(len=512) :: dir
 
@@ -34,6 +34,8 @@ program test_bdg_cases
          call test_bdg_kmat()
       case ('dos')
          call test_bdg_dos(trim(dir))
+      case ('part')
+         call test_bdg_partner_missing()
       case default
          write (*, '(a,a)') 'unknown sub-case ', trim(which)
          error stop 2
