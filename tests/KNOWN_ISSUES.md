@@ -678,3 +678,19 @@ Measured basis (Hamiltonian export blocks rotated by the cubic symmetries, fit t
 - `Coulomb_mat_spherical` callers label the shell m = -l..l by index against descending storage; inferred (not run) to be harmless because the Liechtenstein tensor is invariant under m -> -m with (-1)^m.
 - `lattice_strux.f90:1519` comment says the Ylm order is changed; the map `ip` is the identity.
 - Not triaged: `bands%calculate_projected_green` (`bands.f90:2474`) accumulates `g0(i,i) - g0(i+spin_off,i+spin_off)` into `g0_z(i,j)` inside the j loop (same for `g0_x`, `g0_y`), so the value does not depend on j; may be intentional.
+
+### local_axis: global moment not rotated back, NaN for axis-aligned moments — 2026-11-29
+- **Measured (bcc Fe, nsp = 4, `local_axis = .true.`, nstep = 1, block):** moments along x, y, z and (111) print NaN global spin moments, NaN density axes, "Charge transfer -8.0" and NaN torque; for (1,2,3)/sqrt14 the printed global moment stays along local z (0.000021, -0.000016, 2.103996).
+- **Cause 1 (verified, scratch debug):** `bands%calculate_magnetic_moments` overwrites `potential%mom` with the local direction before `calculate_moments` stores `mom_prev` (bands.f90 ~1021), so `updatrotmom_single` rotates by the angles of ~z (identity); the old global direction is kept nowhere.
+- **Cause 2 (verified):** `car2sph` (math.f90 ~2170) evaluates `ACOS(Z/R2)` with Z/R2 = 1 + 4.4e-16 -> NaN for axis-aligned moments.
+- **Prototype (scratch, ~13 lines, bands.f90 + math.f90):** clamp the acos argument; save the old moment in `calculate_magnetic_moments` and rotate back there; global moments then print along n for x, y, z, (111), (1,2,3) with Eband unchanged. Still open after the prototype: "Moment diff" 0.173 (x, y), 0.073 (111) vs 1e-6 (z); Etot for x, y differs from z by 1.6e-4 Ry; `copy_mom_to_scal` sets mx, my, mz to the unit vector. Not triaged further.
+
+### Spectral-positivity clipping makes the SCF charges differ from the raw moments — 2026-11-29
+- **Measured (surface deck fccNi001_uhost_guard, moments mode):** sqrt(4 pi) Q_00 of the general multipoles (raw on-site moments) vs sum ql(1,:,:) (consumers, from g0 at the nodes) differ by up to -2.4e-5 e per site (surface layer, not decaying with iteration); with `enforce_chebyshev_spectral_positivity` skipped (scratch switch) they agree to 1e-15. The clipping adds charge (log: local_blocks 821-1461, max_adjustment ~2e-4). Proposal: document, or build the energy-moment matrices from the clipped g0 (moderate).
+
+### `radial_mesh` Simpson weight at the second point — 2026-11-29
+- **Measured:** `electrostatics_multipole%radial_mesh` gives weight 1/3 at ir = 2 where RSEQSR/NEWRHO use 4/3; the norm defect equals -3 wd(2) f(2) (-9.1e-9 on a 129-point empty-sphere mesh, 1e-15 on 500-point meshes). Proposal: 1 line; moves the q10 and general routes at bit level.
+
+### `bravais` drops the last cluster atom when kk is odd — 2026-11-29
+- **Measured:** lattice_lifecycle.f90 `bravais`, `if (int(kk/2) /= kk/2.d0) kk = kk - 1` (written for the two-atoms-per-line clust file) also shrinks the cluster used for `cr`. A centred inversion-symmetric cluster has odd kk, so one atom is dropped (bcc Fe r2 = 40: 2109 -> 2108; the dropped (2.5, 3.5, 4.5) is the inversion partner of an included atom). This breaks the cluster symmetry: bcc Fe Q_{2,+-1}, Q_{2,+-2} drop from ~6e-6 to <= 1.4e-16 with the even count used only for the file (scratch). Proposal: ~4 lines; changes the cluster of every deck with odd kk, so regression references move (developer decision).
+- **Related observation:** bcc Fe Q_20 = -9.7e-5 remains with the fixed cluster at nsp = 2 and vanishes (4e-15) at nsp = 1; the on-site d density matrix carries an orbital moment along z (SOC is on at nsp = 2), so it is inferred to be the physical orbital quadrupole. Not triaged: `&self soc_scale` (0, 0.5, 2) gave output identical to the default on this path.
