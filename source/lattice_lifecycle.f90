@@ -991,7 +991,7 @@ contains
       integer, dimension(:), allocatable :: iz, num
       real(rp), dimension(:, :), allocatable :: cr, crbravais
    real(rp), allocatable :: tmp(:, :)
-      integer :: npe, ndim, nx, ny, nz, npr, l, n, i, nl, k, kk
+      integer :: npe, ndim, nx, ny, nz, npr, l, n, i, nl, k, kk, kkw
       logical :: isopen
       integer :: iostatus
       real(rp) :: dfrac(3), a_inv(3, 3)
@@ -1087,10 +1087,12 @@ contains
           end do
       end if 
 
-      if (int(kk/2) /= kk/2.d0) kk = kk - 1
+      ! The clust file holds two atoms per line; only the file count is made even.
+      kkw = kk
+      if (int(kk/2) /= kk/2.d0) kkw = kk - 1
 
-      write (10, 300) kk
-      do k = 1, kk, 2
+      write (10, 300) kkw
+      do k = 1, kkw, 2
          write (10, 200) (cr(1, k + i - 1), cr(2, k + i - 1), cr(3, k + i - 1), iz(k + i - 1), num(k + i - 1), i=1, 2)
       end do
       write (800, *) kk
