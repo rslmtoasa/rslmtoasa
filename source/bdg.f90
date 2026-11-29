@@ -35,7 +35,7 @@ module bdg_mod
    public :: bdg, bdg_kmat_from_lambda
    public :: bdg_reciprocal_source, bdg_hamiltonian_source, bdg_assemble, bdg_accumulate, bdg_gap, bdg_iterate
    public :: bdg_dos_accumulate, bdg_triplet_accumulate, anderson_step
-   public :: bdg_grand_pot_term, bdg_grand_potential, bdg_solve_mu, bdg_find_tc, bdg_compute_band_moments
+   public :: bdg_grand_pot_term, bdg_grand_potential, bdg_solve_mu, bdg_find_tc
 
    !> @brief Supplies the normal-state Hamiltonian at k and -k for one k index.
    !> @details reduce (sum chi and nel over ranks, after each k sweep) and report (once per iteration after
@@ -93,7 +93,7 @@ module bdg_mod
       character(len=256) :: delta_file
       character(len=16) :: solver, cheb_kernel
       real(rp) :: mix, tol_rel
-      integer :: max_iter, n_dos, anderson_m, fs_refine, cheb_moments, scf_outer_iter
+      integer :: max_iter, n_dos, anderson_m, fs_refine, cheb_moments
       logical :: adjust_mu, write_triplet, find_tc
    contains
       procedure :: build_from_file
@@ -621,7 +621,6 @@ contains
       this%tc_min = 0.1_rp
       this%tc_max = 100.0_rp
       this%tc_tol = 1.0e-3_rp
-      this%scf_outer_iter = 0
    end subroutine restore_to_default
 
    subroutine build_from_file(this)
@@ -658,7 +657,6 @@ contains
       tc_min = this%tc_min
       tc_max = this%tc_max
       tc_tol = this%tc_tol
-      scf_outer_iter = this%scf_outer_iter
 
       open (newunit=funit, file=this%lattice%control%fname, action='read', iostat=iostatus, status='old')
       if (iostatus /= 0) then
@@ -672,8 +670,7 @@ contains
 
       if (mix <= 0.0_rp .or. tol <= 0.0_rp .or. tol_rel < 0.0_rp .or. anderson_m < 0 .or. max_iter < 0 .or. &
           n_dos < 1 .or. dos_window <= 0.0_rp .or. dos_sigma <= 0.0_rp .or. fs_refine < 1 .or. fs_window <= 0.0_rp .or. &
-          cheb_moments < 0 .or. cheb_scale < 0.0_rp .or. tc_min <= 0.0_rp .or. tc_max <= tc_min .or. tc_tol <= 0.0_rp .or. &
-          scf_outer_iter < 0) then
+          cheb_moments < 0 .or. cheb_scale < 0.0_rp .or. tc_min <= 0.0_rp .or. tc_max <= tc_min .or. tc_tol <= 0.0_rp) then
          call g_logger%fatal( &
             'bdg: invalid numeric parameter in &bdg namelist', __FILE__, __LINE__)
       end if
@@ -722,7 +719,6 @@ contains
       this%tc_min = tc_min
       this%tc_max = tc_max
       this%tc_tol = tc_tol
-      this%scf_outer_iter = scf_outer_iter
       allocate (this%kmat(n_orb_blk, n_orb_blk, size(lambda, 3)))
       call bdg_kmat_from_lambda(lambda, this%kmat)
       ! Apply optional per-orbital scaling s(L,t) * K(L,Lp,t) * s(Lp,t) (preserves symmetry)
@@ -1169,24 +1165,27 @@ contains
       end if
    end function bdg_grand_pot_term
 
-   !> @brief Exact BdG grand potential Omega = 1/2 Tr_e(H - mu) + 1/2 sum g(E_nu, kT) + sum Re(Delta^* chi).
-   subroutine bdg_grand_potential(src, wk, mu, kT, site_of, orb_of, spin_of, delta, chi, omega, paired)
+   !> @brief BdG grand potential Omega = 1/2 Tr_e(H - mu) + 1/2 sum g(E_nu, kT) + sum_i Delta_i^H K_{t_i}^+ Delta_i.
+   subroutine bdg_grand_potential(src, wk, mu, kT, kmat, type_of, site_of, orb_of, spin_of, delta, omega, paired)
       class(bdg_hamiltonian_source), intent(inout) :: src
-      real(rp), intent(in) :: wk(:), mu, kT
-      integer, intent(in) :: site_of(:), orb_of(:), spin_of(:)
-      complex(rp), intent(in) :: delta(:, :), chi(:, :)
+      real(rp), intent(in) :: wk(:), mu, kT, kmat(:, :, :)
+      integer, intent(in) :: type_of(:), site_of(:), orb_of(:), spin_of(:)
+      complex(rp), intent(in) :: delta(:, :)
       real(rp), intent(out) :: omega
       logical, intent(in), optional :: paired(:)
       complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), work(:)
-      real(rp), allocatable :: evals(:), rwork(:)
-      complex(rp) :: wquery(1)
-      real(rp) :: tr_e, qp_sum, om_dc
-      integer :: n, n2, ik, a, m, lwork, info
+      real(rp), allocatable :: evals(:), rwork(:), k_eig(:, :, :), k_val(:, :), dwork(:)
+      complex(rp) :: wquery(1), proj
+      real(rp) :: tr_e, qp_sum, om_dc, smax
+      integer :: n, n2, norb, nsite, ntype, ik, a, m, s, t, p, lwork, info
       logical :: is_pair
-      external :: zheev
+      external :: zheev, dsyev
 
       n = size(site_of)
       n2 = 2*n
+      norb = size(delta, 1)
+      nsite = size(delta, 2)
+      ntype = size(kmat, 3)
       allocate (hk(n, n), hmk(n, n), hbdg(n2, n2), evals(n2), rwork(max(1, 3*n2 - 2)))
       call zheev('N', 'U', n2, hbdg, n2, evals, wquery, -1, rwork, info)
       lwork = max(1, int(real(wquery(1), rp)))
@@ -1213,7 +1212,28 @@ contains
          end do
       end do
       call src%reduce_scalar(qp_sum)
-      om_dc = sum(real(conjg(delta)*chi, rp))
+
+      om_dc = 0.0_rp
+      if (maxval(abs(delta)) > 0.0_rp) then
+         allocate (k_eig(norb, norb, ntype), k_val(norb, ntype), dwork(max(1, 3*norb)))
+         do t = 1, ntype
+            k_eig(:, :, t) = kmat(:, :, t)
+            call dsyev('V', 'U', norb, k_eig(:, :, t), norb, k_val(:, t), dwork, size(dwork), info)
+            if (info /= 0) call g_logger%fatal('[bdg.bdg_grand_potential]: dsyev failed with info='//int2str(info), &
+                                               __FILE__, __LINE__)
+         end do
+         do s = 1, nsite
+            t = type_of(s)
+            smax = maxval(abs(k_val(:, t)))
+            if (smax <= 0.0_rp) cycle
+            do p = 1, norb
+               if (abs(k_val(p, t)) > 1.0e-12_rp*smax) then
+                  proj = sum(k_eig(:, p, t)*delta(:, s))
+                  om_dc = om_dc + (real(proj, rp)**2 + aimag(proj)**2)/k_val(p, t)
+               end if
+            end do
+         end do
+      end if
       omega = qp_sum + om_dc
    end subroutine bdg_grand_potential
 
@@ -1488,88 +1508,5 @@ contains
          end if
       end do
    end subroutine bdg_triplet_accumulate_collinear
-
-   !> @brief Compute BdG normal-state ASA band moments q0, gravity_center, q2 per (site, l+1, spin) for outer LMTO SCF.
-   subroutine bdg_compute_band_moments(src, wk, mu, kT, site_of, orb_of, spin_of, delta, q0, cg, q2, paired)
-      class(bdg_hamiltonian_source), intent(inout) :: src
-      real(rp), intent(in) :: wk(:), mu, kT
-      integer, intent(in) :: site_of(:), orb_of(:), spin_of(:)
-      complex(rp), intent(in) :: delta(:, :)
-      real(rp), intent(out) :: q0(:, :, :), cg(:, :, :), q2(:, :, :)
-      logical, intent(in), optional :: paired(:)
-      complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), work(:)
-      real(rp), allocatable :: evals(:), rwork(:), q1(:, :, :), m2(:, :, :)
-      integer, allocatable :: shell_of(:)
-      complex(rp) :: wquery(1)
-      real(rp) :: f, wt_e, wt_h, ep, em
-      integer :: n, n2, ik, m, a, s, ll, sp, lwork, info, nl, nsite
-      logical :: is_pair
-      external :: zheev
-
-      n = size(site_of)
-      n2 = 2*n
-      nsite = size(q0, 1)
-      nl = size(q0, 2)
-      allocate (hk(n, n), hmk(n, n), hbdg(n2, n2), evals(n2), rwork(max(1, 3*n2 - 2)))
-      allocate (q1(nsite, nl, 2), m2(nsite, nl, 2), shell_of(n))
-      do a = 1, n
-         shell_of(a) = int(sqrt(real(orb_of(a) - 1, rp))) + 1
-      end do
-      call zheev('V', 'U', n2, hbdg, n2, evals, wquery, -1, rwork, info)
-      lwork = max(1, int(real(wquery(1), rp)))
-      allocate (work(lwork))
-
-      q0 = 0.0_rp
-      q1 = 0.0_rp
-      m2 = 0.0_rp
-      do ik = 1, size(wk)
-         is_pair = .false.
-         if (present(paired)) is_pair = paired(ik)
-         call src%hk(ik, hk, hmk)
-         call bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, hbdg)
-         call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
-         if (info /= 0) call g_logger%fatal('[bdg.bdg_compute_band_moments]: zheev failed with info='//int2str(info), &
-                                            __FILE__, __LINE__)
-         do m = 1, n2
-            f = fermi_dirac_occupation(evals(m), 0.0_rp, kT)
-            ep = evals(m) + mu
-            em = -evals(m) + mu
-            do a = 1, n
-               s = site_of(a)
-               ll = shell_of(a)
-               sp = spin_of(a)
-               wt_e = wk(ik)*f*abs(hbdg(a, m))**2
-               q0(s, ll, sp) = q0(s, ll, sp) + wt_e
-               q1(s, ll, sp) = q1(s, ll, sp) + wt_e*ep
-               m2(s, ll, sp) = m2(s, ll, sp) + wt_e*ep*ep
-               if (is_pair) then
-                  wt_h = wk(ik)*(1.0_rp - f)*abs(hbdg(n + a, m))**2
-                  q0(s, ll, sp) = q0(s, ll, sp) + wt_h
-                  q1(s, ll, sp) = q1(s, ll, sp) + wt_h*em
-                  m2(s, ll, sp) = m2(s, ll, sp) + wt_h*em*em
-               end if
-            end do
-         end do
-      end do
-#ifdef USE_MPI
-      if (numprocs > 1) then
-         call MPI_ALLREDUCE(MPI_IN_PLACE, q0, size(q0), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
-         call MPI_ALLREDUCE(MPI_IN_PLACE, q1, size(q1), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
-         call MPI_ALLREDUCE(MPI_IN_PLACE, m2, size(m2), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
-      end if
-#endif
-      cg = mu
-      q2 = 0.0_rp
-      do sp = 1, 2
-         do ll = 1, nl
-            do s = 1, nsite
-               if (q0(s, ll, sp) > 1.0e-12_rp) then
-                  cg(s, ll, sp) = q1(s, ll, sp)/q0(s, ll, sp)
-                  q2(s, ll, sp) = max(0.0_rp, m2(s, ll, sp) - q0(s, ll, sp)*cg(s, ll, sp)**2)
-               end if
-            end do
-         end do
-      end do
-   end subroutine bdg_compute_band_moments
 
 end module bdg_mod

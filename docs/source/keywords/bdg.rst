@@ -152,10 +152,6 @@ Keys
      - real(norb, ntype)
      - 1.0
      - Optional per-orbital scaling factor :math:`s_{L,t}` applied as :math:`K_{LL',t} \leftarrow s_{L,t}\, K_{LL',t}\, s_{L',t}` to lift shell degeneracy (e.g. :math:`t_{2g}` vs :math:`e_g`).
-   * - ``scf_outer_iter``
-     - integer
-     - 0
-     - Number of outer LMTO charge / potential-parameter SCF updates coupled to the BdG normal-state density (0 = frozen normal-state Hamiltonian).
 
 Pairing kernel
 ==============
