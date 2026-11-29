@@ -140,4 +140,11 @@ print(f"(c) reciprocal_mode = generalized_overlap_proxy: exit code {guard.return
 if not ok:
     failures.append("c")
 
+# (g) nonzero k_offset must stop before any BdG work
+koff = run("koffset", re.sub(r"^(\s*k_offset_x) = .*$", r"\1 = 0.1", nonzero, flags=re.M))
+ok = koff.returncode != 0 and "k_offset must be zero" in koff.stdout
+print(f"(g) k_offset_x = 0.1: exit code {koff.returncode}, guard message {'found' if ok else 'missing'}")
+if not ok:
+    failures.append("g")
+
 sys.exit("route.py: failed " + ",".join(failures) if failures else 0)

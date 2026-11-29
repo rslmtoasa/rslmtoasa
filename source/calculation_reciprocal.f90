@@ -505,6 +505,8 @@ contains
          'post_processing_bdg: a GBT spiral (nonzero q) is not supported.', __FILE__, __LINE__)
       if (hamiltonian_obj%imported_effective) call g_logger%fatal( &
          'post_processing_bdg: an imported effective Hamiltonian is not supported.', __FILE__, __LINE__)
+      if (any(abs(reciprocal_obj%k_offset) > 1.0e-12_rp)) call g_logger%fatal( &
+         'post_processing_bdg: k_offset must be zero (mesh must be closed under k -> -k).', __FILE__, __LINE__)
       reciprocal_obj%fermi_level = energy_obj%fermi
       reciprocal_obj%use_symmetry_reduction = .false.
       call reciprocal_obj%generate_mp_mesh()
