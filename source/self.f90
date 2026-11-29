@@ -5206,9 +5206,9 @@ contains
          end do
       end if
       if (.not. this%fix_soc) then
-         atom%potential%xi_p(:) = [qsl(1), qsl(4)]
+         atom%potential%xi_p(:) = this%soc_scale*[qsl(1), qsl(4)]
          if (LMAX >= 2) then
-            atom%potential%xi_d(:) = [qsl(2), qsl(5)]
+            atom%potential%xi_d(:) = this%soc_scale*[qsl(2), qsl(5)]
             atom%potential%rac(:) = [qsl(3), qsl(6)]
          else
             atom%potential%xi_d(:) = 0.0_rp

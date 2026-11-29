@@ -471,10 +471,6 @@ the archive tags.
   can exceed the number of Hubbard types.
 - **Proposal (not done):** a fatal at input time, or skip the correction when no atom carries U/J (about 10 lines).
 
-### `soc_scale` rescales only the restart SOC strength — 2026-10-26
-- **Verified:** `soc_scale` multiplies `xi_p` and `xi_d` once at `&self` read (`source/self.f90:1787`); after each atomic SFC they are recomputed from
-  the radial potential unless `fix_soc = .true.`. So `soc_scale=0` needs `fix_soc`. Proposal: document it, or apply `soc_scale` after the
-  recomputation (about 3 lines).
 
 ### RS local-mode +U transient amplifies 1e-13 seed perturbations — 2026-10-26
 - **Verified (bcc Fe, RS block, `nsp = 1`, U=2 eV, J=0, local, beta 0.01 Broyden, 20 steps):** a 1e-13 relative change in one seed occupation changes
@@ -686,4 +682,4 @@ Measured basis (Hamiltonian export blocks rotated by the cubic symmetries, fit t
 - **Measured (surface deck fccNi001_uhost_guard, moments mode):** sqrt(4 pi) Q_00 of the general multipoles (raw on-site moments) vs sum ql(1,:,:) (consumers, from g0 at the nodes) differ by up to -2.4e-5 e per site (surface layer, not decaying with iteration); with `enforce_chebyshev_spectral_positivity` skipped (scratch switch) they agree to 1e-15. The clipping adds charge (log: local_blocks 821-1461, max_adjustment ~2e-4). Proposal: document, or build the energy-moment matrices from the clipped g0 (moderate).
 
 ### bcc Fe general multipole Q_20 = -9.7e-5 (nsp = 2) — 2026-11-29
-- **Measured:** with the full odd-kk cluster Q_{2,+-1}, Q_{2,+-2} are <= 1.4e-16; Q_20 = -9.7e-5 remains at nsp = 2 and vanishes (4e-15) at nsp = 1. The on-site d density matrix carries an orbital moment along z (SOC is on at nsp = 2), so it is inferred to be the physical orbital quadrupole. Not triaged: `&self soc_scale` (0, 0.5, 2) gave output identical to the default on this path.
+- **Measured:** with the full odd-kk cluster Q_{2,+-1}, Q_{2,+-2} are <= 1.4e-16; Q_20 = -9.7e-5 remains at nsp = 2 and vanishes (4e-15) at nsp = 1. The on-site d density matrix carries an orbital moment along z (SOC is on at nsp = 2), and it is SOC driven: with `fix_soc = .true.` (SOC off) Q_20 = -1.6e-6 and the orbital moment 0; with `soc_scale` applied in `RACSI` the orbital moment scales linearly and Q_20 - Q_20(SOC off) as xi^2 (ratios 0.0625/0.25/3.87 for soc_scale 0.25/0.5/2). Inferred to be the physical orbital quadrupole.
