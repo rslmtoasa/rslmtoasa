@@ -518,6 +518,7 @@ contains
 
       bdg_input = bdg(reciprocal_obj)
       call src%init(reciprocal_obj)
+      if (bdg_input%fs_refine > 1) call src%refine_fermi_surface(energy_obj%fermi, bdg_input%fs_refine, bdg_input%fs_window)
       kT = reciprocal_obj%temperature*kB_Ry_per_K
       allocate (delta(norb, lattice_obj%nrec), chi(norb, lattice_obj%nrec))
 

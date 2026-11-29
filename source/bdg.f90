@@ -63,6 +63,7 @@ module bdg_mod
       real(rp), allocatable :: dos_energies(:), dos(:, :)
    contains
       procedure :: init => source_init
+      procedure :: refine_fermi_surface => source_refine_fermi_surface
       procedure :: enable_hk_cache => source_enable_hk_cache
       procedure :: normal_electrons => source_normal_electrons
       procedure :: hk => source_hk
@@ -80,10 +81,10 @@ module bdg_mod
       !> K(L, Lp, type) in Ry.
       real(rp), allocatable :: kmat(:, :, :)
       !> Ry
-      real(rp) :: delta_seed, tol, dos_window, dos_sigma
+      real(rp) :: delta_seed, tol, dos_window, dos_sigma, fs_window
       character(len=256) :: delta_file
       real(rp) :: mix, tol_rel
-      integer :: max_iter, n_dos, anderson_m
+      integer :: max_iter, n_dos, anderson_m, fs_refine
    contains
       procedure :: build_from_file
       procedure :: restore_to_default
@@ -225,6 +226,143 @@ contains
       end if
       this%cache_hk = .false.
    end subroutine source_init
+
+   !> @brief Subdivide coarse (k,-k)-paired cells whose normal-state bands cross within +-fs_window of mu into r^3 sub-points.
+   !> @details Preserves exact (k,-k) closure and sum(weights) = 1; redistributes the refined mesh evenly across MPI ranks.
+   subroutine source_refine_fermi_surface(this, mu, r, fs_window)
+      class(bdg_reciprocal_source), intent(inout) :: this
+      real(rp), intent(in) :: mu, fs_window
+      integer, intent(in) :: r
+      integer :: n, nk_loc, ik, ix, iy, iz, idx, nhalf, n_sub, n_ref_cells, n_total, first, last, count
+      integer :: nk_mesh(3), lwork, info, ipos
+      integer, allocatable :: ref_local(:), recv_counts(:), displs(:), ref_global(:)
+      real(rp), allocatable :: k_all(:, :), wk_all(:), k_ref(:, :), wk_ref(:), evals(:), rwork(:)
+      logical, allocatable :: pair_all(:), pair_ref(:)
+      complex(rp), allocatable :: hk(:, :), work(:)
+      complex(rp) :: wquery(1)
+      real(rp) :: dmin, shift(3), k0(3), w0, wsub
+      logical :: p0
+      external :: zheev
+
+      if (r <= 1) return
+      n = size(this%site_of)
+      nk_loc = size(this%wk_local)
+      nk_mesh = this%reciprocal%nk_mesh
+
+      ! Screen local coarse cells with n x n eigenvalues only.
+      allocate (hk(n, n), evals(n), rwork(max(1, 3*n - 2)), ref_local(nk_loc))
+      call zheev('N', 'U', n, hk, n, evals, wquery, -1, rwork, info)
+      lwork = max(1, int(real(wquery(1), rp)))
+      allocate (work(lwork))
+      ref_local = 0
+      do ik = 1, nk_loc
+         call this%reciprocal%build_hamiltonian_at_kpoint(this%k_local(:, ik), hk)
+         call zheev('N', 'U', n, hk, n, evals, work, lwork, rwork, info)
+         if (info /= 0) call g_logger%fatal('[bdg.source_refine_fermi_surface]: zheev failed with info='//int2str(info), &
+                                            __FILE__, __LINE__)
+         dmin = minval(abs(evals - mu))
+         if (dmin > fs_window .and. this%paired_local(ik)) then
+            call this%reciprocal%build_hamiltonian_at_kpoint(-this%k_local(:, ik), hk)
+            call zheev('N', 'U', n, hk, n, evals, work, lwork, rwork, info)
+            if (info /= 0) call g_logger%fatal('[bdg.source_refine_fermi_surface]: zheev failed with info='//int2str(info), &
+                                               __FILE__, __LINE__)
+            dmin = min(dmin, minval(abs(evals - mu)))
+         end if
+         if (dmin <= fs_window) ref_local(ik) = 1
+      end do
+
+      ! Gather coarse mesh + refinement flags across ranks so the refined list is re-balanced cleanly.
+      allocate (recv_counts(numprocs), displs(numprocs))
+      recv_counts = 0
+      recv_counts(rank + 1) = nk_loc
+#ifdef USE_MPI
+      if (numprocs > 1) call MPI_ALLREDUCE(MPI_IN_PLACE, recv_counts, numprocs, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
+      displs(1) = 0
+      do ik = 2, numprocs
+         displs(ik) = displs(ik - 1) + recv_counts(ik - 1)
+      end do
+      n_total = sum(recv_counts)
+      allocate (k_all(3, n_total), wk_all(n_total), pair_all(n_total), ref_global(n_total))
+      if (numprocs == 1) then
+         k_all = this%k_local
+         wk_all = this%wk_local
+         pair_all = this%paired_local
+         ref_global = ref_local
+      else
+#ifdef USE_MPI
+         call MPI_ALLGATHERV(this%k_local, 3*nk_loc, MPI_DOUBLE_PRECISION, k_all, 3*recv_counts, 3*displs, &
+                             MPI_DOUBLE_PRECISION, MPI_COMM_WORLD, ierr)
+         call MPI_ALLGATHERV(this%wk_local, nk_loc, MPI_DOUBLE_PRECISION, wk_all, recv_counts, displs, &
+                             MPI_DOUBLE_PRECISION, MPI_COMM_WORLD, ierr)
+         call MPI_ALLGATHERV(this%paired_local, nk_loc, MPI_LOGICAL, pair_all, recv_counts, displs, &
+                             MPI_LOGICAL, MPI_COMM_WORLD, ierr)
+         call MPI_ALLGATHERV(ref_local, nk_loc, MPI_INTEGER, ref_global, recv_counts, displs, &
+                             MPI_INTEGER, MPI_COMM_WORLD, ierr)
+#endif
+      end if
+
+      ! Count refined paired k-points: paired cell -> r^3 pairs; TRIM cell -> (r^3 + 1)/2 (center unpaired if r odd).
+      nhalf = (r**3 + 1)/2
+      n_sub = 0
+      n_ref_cells = 0
+      do ik = 1, n_total
+         if (ref_global(ik) == 1) then
+            n_ref_cells = n_ref_cells + 1
+            n_sub = n_sub + merge(r**3, nhalf, pair_all(ik))
+         else
+            n_sub = n_sub + 1
+         end if
+      end do
+
+      allocate (k_ref(3, n_sub), wk_ref(n_sub), pair_ref(n_sub))
+      ipos = 0
+      do ik = 1, n_total
+         k0 = k_all(:, ik)
+         w0 = wk_all(ik)
+         p0 = pair_all(ik)
+         if (ref_global(ik) == 0) then
+            ipos = ipos + 1
+            k_ref(:, ipos) = k0
+            wk_ref(ipos) = w0
+            pair_ref(ipos) = p0
+         else
+            wsub = w0/real(r**3, rp)
+            idx = 0
+            do iz = 1, r
+               shift(3) = real(2*iz - r - 1, rp)/real(2*r*nk_mesh(3), rp)
+               do iy = 1, r
+                  shift(2) = real(2*iy - r - 1, rp)/real(2*r*nk_mesh(2), rp)
+                  do ix = 1, r
+                     shift(1) = real(2*ix - r - 1, rp)/real(2*r*nk_mesh(1), rp)
+                     idx = idx + 1
+                     if (.not. p0 .and. idx > nhalf) cycle
+                     ipos = ipos + 1
+                     k_ref(:, ipos) = k0 + shift
+                     wk_ref(ipos) = wsub
+                     if (p0) then
+                        pair_ref(ipos) = .true.
+                     else
+                        ! For odd r, the exact center sub-point (idx == nhalf) is the TRIM point itself (unpaired).
+                        pair_ref(ipos) = .not. (mod(r, 2) == 1 .and. idx == nhalf)
+                     end if
+                  end do
+               end do
+            end do
+         end if
+      end do
+
+      call g_parallel_context%split_range(n_sub, first, last, count)
+      this%k_local = k_ref(:, first:last)
+      this%wk_local = wk_ref(first:last)
+      this%paired_local = pair_ref(first:last)
+      this%cache_hk = .false.
+      if (allocated(this%hk_cache)) deallocate (this%hk_cache)
+      if (allocated(this%hmk_cache)) deallocate (this%hmk_cache)
+      if (rank == 0) call g_logger%info('bdg: fs_refine='//int2str(r)//' refined '//int2str(n_ref_cells)//'/'// &
+                                        int2str(n_total)//' coarse cells -> '//int2str(n_sub)//' paired k-points', &
+                                        __FILE__, __LINE__)
+   end subroutine source_refine_fermi_surface
 
    !> @brief Cache H(k) and H(-k) in cubic orbitals on this rank if memory stays within 512 MB/rank.
    subroutine source_enable_hk_cache(this)
@@ -439,6 +577,8 @@ contains
       this%dos_window = 0.01_rp/ry2ev
       this%n_dos = 401
       this%dos_sigma = 1.0e-4_rp/ry2ev
+      this%fs_refine = 1
+      this%fs_window = 0.1_rp/ry2ev
    end subroutine restore_to_default
 
    subroutine build_from_file(this)
@@ -460,6 +600,8 @@ contains
       dos_window = this%dos_window*ry2ev
       n_dos = this%n_dos
       dos_sigma = this%dos_sigma*ry2ev
+      fs_refine = this%fs_refine
+      fs_window = this%fs_window*ry2ev
 
       open (newunit=funit, file=this%lattice%control%fname, action='read', iostat=iostatus, status='old')
       if (iostatus /= 0) then
@@ -472,9 +614,9 @@ contains
       close (funit)
 
       if (mix <= 0.0_rp .or. tol <= 0.0_rp .or. tol_rel < 0.0_rp .or. anderson_m < 0 .or. max_iter < 0 .or. &
-          n_dos < 1 .or. dos_window <= 0.0_rp .or. dos_sigma <= 0.0_rp) then
+          n_dos < 1 .or. dos_window <= 0.0_rp .or. dos_sigma <= 0.0_rp .or. fs_refine < 1 .or. fs_window <= 0.0_rp) then
          call g_logger%fatal( &
-            'bdg needs mix > 0, tol > 0, tol_rel >= 0, anderson_m >= 0, max_iter >= 0, n_dos >= 1, dos_window > 0, dos_sigma > 0', &
+            'bdg needs mix > 0, tol > 0, tol_rel >= 0, anderson_m >= 0, max_iter >= 0, n_dos >= 1, dos_window > 0, dos_sigma > 0, fs_refine >= 1, fs_window > 0', &
             __FILE__, __LINE__)
       end if
       do itype = 1, size(lambda, 3)
@@ -500,6 +642,8 @@ contains
       this%dos_window = dos_window/ry2ev
       this%n_dos = n_dos
       this%dos_sigma = dos_sigma/ry2ev
+      this%fs_refine = fs_refine
+      this%fs_window = fs_window/ry2ev
       allocate (this%kmat((lmax_basis + 1)**2, (lmax_basis + 1)**2, size(lambda, 3)))
       call bdg_kmat_from_lambda(lambda, this%kmat)
    end subroutine build_from_file

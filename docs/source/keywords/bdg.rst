@@ -98,6 +98,16 @@ Keys
      - real
      - 1.0e-4 (eV)
      - Gaussian broadening of the DOS; must be above 0.
+   * - ``fs_refine``
+     - integer
+     - 1
+     - Adaptive Fermi-surface subdivision factor per reciprocal axis (1 = off; r > 1 subdivides
+       coarse cells with any band within ``fs_window`` of :math:`\mu` into :math:`r^3` sub-points);
+       must be at least 1.
+   * - ``fs_window``
+     - real
+     - 0.1 (eV)
+     - Half-width around :math:`\mu` used to select coarse k-cells for ``fs_refine``; must be above 0.
 
 Pairing kernel
 ==============

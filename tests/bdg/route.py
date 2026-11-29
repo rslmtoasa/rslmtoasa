@@ -147,4 +147,27 @@ print(f"(g) k_offset_x = 0.1: exit code {koff.returncode}, guard message {'found
 if not ok:
     failures.append("g")
 
+# (h) adaptive Fermi-surface refinement:
+#     (h1) 2x2x2 with odd fs_refine = 3 and wide fs_window reproduces exact Gamma-centered 6x6x6
+fs_deck = re.sub(r"^(\s*nk[123]) = 6$", r"\1 = 2", nonzero, flags=re.M).replace(
+    "max_iter = 15", "max_iter = 15\nfs_refine = 3\nfs_window = 50.0")
+fs_run = run("fs_refine", fs_deck)
+if fs_run.returncode:
+    sys.exit("route.py: (h) fs_refine run failed, see " + scratch + "/fs_refine.log")
+d_fs = delta_file()
+fs_diff = max(abs(x - y) for x, y in zip(d1, d_fs)) / scale
+#     (h2) narrow fs_window refines strictly fewer than all coarse cells (selective refinement)
+fs_narrow_deck = re.sub(r"^(\s*nk[123]) = 6$", r"\1 = 4", nonzero, flags=re.M).replace(
+    "max_iter = 15", "max_iter = 2\nfs_refine = 2\nfs_window = 0.2")
+fs_narrow = run("fs_refine_narrow", fs_narrow_deck, ranks=2)
+if fs_narrow.returncode:
+    sys.exit("route.py: (h) narrow fs_refine run failed, see " + scratch + "/fs_refine_narrow.log")
+m_ref = re.search(r"refined\s+(\d+)/(\d+)\s+coarse", fs_narrow.stdout)
+sel_ok = m_ref is not None and 0 < int(m_ref.group(1)) < int(m_ref.group(2))
+sel_str = f"{m_ref.group(1)}/{m_ref.group(2)}" if m_ref else "missing"
+print(f"(h) fs_refine = 3 (2^3 -> 6^3): max|Delta diff|/max|Delta| {fs_diff:.2e}  tol {TOL_RANK:.0e};"
+      f" narrow window refined {sel_str} coarse cells")
+if fs_diff > TOL_RANK or not sel_ok:
+    failures.append("h")
+
 sys.exit("route.py: failed " + ",".join(failures) if failures else 0)
