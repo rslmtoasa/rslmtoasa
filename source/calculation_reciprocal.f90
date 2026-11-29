@@ -476,7 +476,7 @@ contains
       type(reciprocal), target :: reciprocal_obj
       type(bdg) :: bdg_input
       type(bdg_reciprocal_source) :: src
-      complex(rp), allocatable :: delta(:, :), delta_zero(:, :), chi(:, :)
+      complex(rp), allocatable :: delta(:, :), chi(:, :)
       real(rp) :: nel(2), dmax, kT
       integer :: i, L, niter, funit, ios, site, orb
       real(rp) :: re_im(4)
@@ -554,16 +554,10 @@ contains
          end do
       end if
 
-      ! Normal-state reference count (Delta = 0 pass); reused for N - N_normal in bdg_state.dat.
-      allocate (delta_zero(norb, lattice_obj%nrec))
-      delta_zero = (0.0_rp, 0.0_rp)
-      call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
-                       src%spin_of, bdg_input%mix, bdg_input%tol, 0, delta_zero, chi, nel, niter, dmax)
-      deallocate (delta_zero)
-      src%n_normal = sum(nel)
-      call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
-
       if (bdg_input%max_iter > 0) then
+         call src%enable_hk_cache()
+         src%n_normal = src%normal_electrons(energy_obj%fermi, kT)
+         call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
          call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
                           src%spin_of, bdg_input%mix, bdg_input%tol, bdg_input%max_iter, delta, chi, nel, niter, dmax)
          if (niter == bdg_input%max_iter .and. dmax >= bdg_input%tol) then
@@ -595,6 +589,10 @@ contains
       call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
                        src%spin_of, bdg_input%mix, bdg_input%tol, 0, delta, chi, nel, niter, dmax)
       call src%dos_reduce()
+      if (bdg_input%max_iter == 0 .and. len_trim(bdg_input%delta_file) == 0 .and. all(delta == (0.0_rp, 0.0_rp))) then
+         src%n_normal = sum(nel)
+         call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
+      end if
 
       if (rank == 0) then
          open (newunit=funit, file='bdg_delta.dat', action='write', status='replace')

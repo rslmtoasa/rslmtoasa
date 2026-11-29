@@ -16,8 +16,9 @@
 !> D diagonal in L is the on-site singlet; the k-space Hamiltonian itself is in complex harmonics.
 !------------------------------------------------------------------------------
 module bdg_mod
+   use iso_fortran_env, only: int64
    use precision_mod, only: rp
-   use math_mod, only: hermitian_eigensystem, ry2ev, hcpx, pi
+   use math_mod, only: ry2ev, hcpx, pi
    use basis_mod, only: lmax_basis, nb, norb, spin_off
    use mpi_mod, only: rank, numprocs, ierr, g_parallel_context
    use lattice_mod, only: lattice
@@ -51,6 +52,9 @@ module bdg_mod
       !> Fractional k points and weights owned by this rank.
       real(rp), allocatable :: k_local(:, :), wk_local(:)
       integer, allocatable :: type_of(:), site_of(:), orb_of(:), spin_of(:)
+      !> Optional cached H(+-k) in real cubic orbitals.
+      logical :: cache_hk = .false.
+      complex(rp), allocatable :: hk_cache(:, :, :), hmk_cache(:, :, :)
       real(rp) :: n_normal = 0.0_rp
       !> DOS pass: when dos_on, eigenpairs adds to dos(n_e, ntype) on the grid dos_energies (Ry, from mu) with width dos_sigma.
       logical :: dos_on = .false.
@@ -58,6 +62,8 @@ module bdg_mod
       real(rp), allocatable :: dos_energies(:), dos(:, :)
    contains
       procedure :: init => source_init
+      procedure :: enable_hk_cache => source_enable_hk_cache
+      procedure :: normal_electrons => source_normal_electrons
       procedure :: hk => source_hk
       procedure :: reduce => source_reduce
       procedure :: report => source_report
@@ -161,17 +167,80 @@ contains
       call g_parallel_context%split_range(recip%k_workset%nk_global, first, last, count)
       this%k_local = recip%k_workset%points(:, first:last)
       this%wk_local = recip%k_workset%weights(first:last)
+      this%cache_hk = .false.
    end subroutine source_init
+
+   !> @brief Cache H(k) and H(-k) in cubic orbitals on this rank if memory stays within 512 MB/rank.
+   subroutine source_enable_hk_cache(this)
+      class(bdg_reciprocal_source), intent(inout) :: this
+      integer :: n, nk, ik
+      integer(int64) :: bytes_needed
+      integer(int64), parameter :: max_cache_bytes = 512_int64*1024_int64*1024_int64
+
+      if (this%cache_hk) return
+      n = size(this%site_of)
+      nk = size(this%wk_local)
+      bytes_needed = 2_int64*int(nk, int64)*int(n, int64)*int(n, int64)*16_int64
+      if (bytes_needed > max_cache_bytes) return
+      allocate (this%hk_cache(n, n, nk), this%hmk_cache(n, n, nk))
+      do ik = 1, nk
+         call this%reciprocal%build_hamiltonian_at_kpoint(this%k_local(:, ik), this%hk_cache(:, :, ik))
+         call this%reciprocal%build_hamiltonian_at_kpoint(-this%k_local(:, ik), this%hmk_cache(:, :, ik))
+         call to_cubic(this%hk_cache(:, :, ik))
+         call to_cubic(this%hmk_cache(:, :, ik))
+      end do
+      this%cache_hk = .true.
+   end subroutine source_enable_hk_cache
+
+   !> @brief Normal-state electron count N_normal from n x n H(k) eigenvalues (eigenvalues only, MPI-summed).
+   real(rp) function source_normal_electrons(this, mu, kT) result(ntot)
+      class(bdg_reciprocal_source), intent(in) :: this
+      real(rp), intent(in) :: mu, kT
+      complex(rp), allocatable :: hk(:, :), work(:)
+      real(rp), allocatable :: evals(:), rwork(:)
+      complex(rp) :: wquery(1)
+      integer :: n, nk, ik, m, lwork, info
+      external :: zheev
+
+      n = size(this%site_of)
+      nk = size(this%wk_local)
+      allocate (hk(n, n), evals(n), rwork(max(1, 3*n - 2)))
+      call zheev('N', 'U', n, hk, n, evals, wquery, -1, rwork, info)
+      lwork = max(1, int(real(wquery(1), rp)))
+      allocate (work(lwork))
+      ntot = 0.0_rp
+      do ik = 1, nk
+         if (this%cache_hk) then
+            hk = this%hk_cache(:, :, ik)
+         else
+            call this%reciprocal%build_hamiltonian_at_kpoint(this%k_local(:, ik), hk)
+         end if
+         call zheev('N', 'U', n, hk, n, evals, work, lwork, rwork, info)
+         if (info /= 0) call g_logger%fatal('[bdg.source_normal_electrons]: zheev failed with info='//int2str(info), &
+                                            __FILE__, __LINE__)
+         do m = 1, n
+            ntot = ntot + this%wk_local(ik)*fermi_dirac_occupation(evals(m), mu, kT)
+         end do
+      end do
+#ifdef USE_MPI
+      if (numprocs > 1) call MPI_ALLREDUCE(MPI_IN_PLACE, ntot, 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
+   end function source_normal_electrons
 
    subroutine source_hk(this, ik, hk, hmk)
       class(bdg_reciprocal_source), intent(in) :: this
       integer, intent(in) :: ik
       complex(rp), intent(out) :: hk(:, :), hmk(:, :)
 
-      call this%reciprocal%build_hamiltonian_at_kpoint(this%k_local(:, ik), hk)
-      call this%reciprocal%build_hamiltonian_at_kpoint(-this%k_local(:, ik), hmk)
-      call to_cubic(hk)
-      call to_cubic(hmk)
+      if (this%cache_hk) then
+         hk = this%hk_cache(:, :, ik)
+         hmk = this%hmk_cache(:, :, ik)
+      else
+         call this%reciprocal%build_hamiltonian_at_kpoint(this%k_local(:, ik), hk)
+         call this%reciprocal%build_hamiltonian_at_kpoint(-this%k_local(:, ik), hmk)
+         call to_cubic(hk)
+         call to_cubic(hmk)
+      end if
    end subroutine source_hk
 
    !> @brief Converts H from complex harmonics to real cubic orbitals, one norb x norb block at a time.
@@ -437,10 +506,13 @@ contains
       integer, intent(in) :: site_of(:), type_of(:)
       real(rp), intent(inout) :: dos(:, :)
       integer :: m, a, t
-      real(rp) :: wt(size(dos, 2)), g(size(energies)), inv_norm
+      real(rp) :: wt(size(dos, 2)), g(size(energies)), inv_norm, e_lo, e_hi
 
       inv_norm = 1.0_rp/(sigma*sqrt(2.0_rp*pi))
+      e_lo = minval(energies) - 10.0_rp*sigma
+      e_hi = maxval(energies) + 10.0_rp*sigma
       do m = 1, size(evals)
+         if (evals(m) < e_lo .or. evals(m) > e_hi) cycle
          wt = 0.0_rp
          do a = 1, size(site_of)
             t = type_of(site_of(a))
@@ -478,12 +550,19 @@ contains
       complex(rp), intent(out) :: chi(:, :)
       real(rp), intent(out) :: nel(2), dmax
       integer, intent(out) :: niter
-      complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), delta_new(:, :)
-      real(rp), allocatable :: evals(:)
-      integer :: n, ik
+      complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), delta_new(:, :), work(:)
+      real(rp), allocatable :: evals(:), rwork(:)
+      complex(rp) :: wquery(1)
+      integer :: n, n2, ik, lwork, info
+      external :: zheev
 
       n = size(site_of)
-      allocate (hk(n, n), hmk(n, n), hbdg(2*n, 2*n), evals(2*n), delta_new(size(delta, 1), size(delta, 2)))
+      n2 = 2*n
+      allocate (hk(n, n), hmk(n, n), hbdg(n2, n2), evals(n2), delta_new(size(delta, 1), size(delta, 2)))
+      allocate (rwork(max(1, 3*n2 - 2)))
+      call zheev('V', 'U', n2, hbdg, n2, evals, wquery, -1, rwork, info)
+      lwork = max(1, int(real(wquery(1), rp)))
+      allocate (work(lwork))
       niter = 0
       dmax = 0.0_rp
       do
@@ -492,7 +571,9 @@ contains
          do ik = 1, size(wk)
             call src%hk(ik, hk, hmk)
             call bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, hbdg)
-            call hermitian_eigensystem(hbdg, evals)
+            call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
+            if (info /= 0) call g_logger%fatal('[bdg.bdg_iterate]: zheev failed with info='//int2str(info), &
+                                               __FILE__, __LINE__)
             call src%eigenpairs(ik, evals, hbdg)
             call bdg_accumulate(evals, hbdg, wk(ik), kT, site_of, orb_of, spin_of, chi, nel)
          end do
