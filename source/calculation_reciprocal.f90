@@ -612,7 +612,8 @@ contains
                                   lattice_obj%kk, lattice_obj%nmax, lattice_obj%ntype, energy_obj%fermi, kT, &
                                   bdg_input%kmat, rs_type_of, bdg_input%mix, bdg_input%tol, bdg_input%tol_rel, &
                                   bdg_input%anderson_m, bdg_input%max_iter, n_mom, bdg_input%cheb_kernel, &
-                                  bdg_input%cheb_scale, delta, chi, nel, n_normal_rs, niter, dmax, dos_energies, dos_out)
+                                  bdg_input%cheb_scale, delta, chi, nel, n_normal_rs, niter, dmax, dos_energies, dos_out, &
+                                  use_gpu=control_obj%gpu_plugin)
          if (bdg_input%max_iter > 0 .and. niter == bdg_input%max_iter .and. &
              .not. ((dmax < bdg_input%tol) .and. (dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) &
                     .or. maxval(abs(delta)) < bdg_input%tol))) then
@@ -627,7 +628,8 @@ contains
             call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
             call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
                              src%spin_of, bdg_input%mix, bdg_input%tol, bdg_input%max_iter, delta, chi, nel, niter, dmax, &
-                             anderson_m=bdg_input%anderson_m, tol_rel=bdg_input%tol_rel, paired=src%paired_local)
+                             anderson_m=bdg_input%anderson_m, tol_rel=bdg_input%tol_rel, paired=src%paired_local, &
+                             use_gpu=(reciprocal_obj%reciprocal_backend == 'cuda'))
             if (niter == bdg_input%max_iter .and. &
                 .not. ((dmax < bdg_input%tol) .and. (dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) &
                        .or. maxval(abs(delta)) < bdg_input%tol))) then
@@ -646,7 +648,8 @@ contains
          src%dos_sigma = bdg_input%dos_sigma
          src%dos_on = .true.
          call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
-                          src%spin_of, bdg_input%mix, bdg_input%tol, 0, delta, chi, nel, niter, dmax, paired=src%paired_local)
+                          src%spin_of, bdg_input%mix, bdg_input%tol, 0, delta, chi, nel, niter, dmax, paired=src%paired_local, &
+                          use_gpu=(reciprocal_obj%reciprocal_backend == 'cuda'))
          call src%dos_reduce()
          dos_out = src%dos
          if (bdg_input%max_iter == 0 .and. len_trim(bdg_input%delta_file) == 0 .and. all(delta == (0.0_rp, 0.0_rp))) then

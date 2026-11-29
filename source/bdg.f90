@@ -23,6 +23,7 @@ module bdg_mod
    use mpi_mod, only: rank, numprocs, ierr, g_parallel_context
    use lattice_mod, only: lattice
    use reciprocal_mod, only: reciprocal, fermi_dirac_occupation
+   use bdg_gpu_mod, only: bdg_gpu_context, bdg_gpu_init, bdg_gpu_solve_batch, bdg_gpu_destroy
    use logger_mod, only: g_logger
    use string_mod, only: int2str
 #ifdef USE_MPI
@@ -919,7 +920,7 @@ contains
    !>          Optional tol_rel > 0 requires max|dDelta| < tol_rel * max|Delta_new| (or decay max|Delta_new| < tol).
    !>          Optional paired(ik) = .true. indicates k_ik represents both k and -k (each with weight wk(ik)).
    subroutine bdg_iterate(src, wk, mu, kT, kmat, type_of, site_of, orb_of, spin_of, mix, tol, max_iter, &
-                          delta, chi, nel, niter, dmax, anderson_m, tol_rel, paired)
+                          delta, chi, nel, niter, dmax, anderson_m, tol_rel, paired, use_gpu)
       class(bdg_hamiltonian_source), intent(inout) :: src
       real(rp), intent(in) :: wk(:), mu, kT, kmat(:, :, :), mix, tol
       integer, intent(in) :: type_of(:), site_of(:), orb_of(:), spin_of(:), max_iter
@@ -930,13 +931,18 @@ contains
       integer, intent(in), optional :: anderson_m
       real(rp), intent(in), optional :: tol_rel
       logical, intent(in), optional :: paired(:)
+      logical, intent(in), optional :: use_gpu
+      integer, parameter :: gpu_chunk_max = 256
       complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), hred(:, :), delta_new(:, :), work(:), work_n(:)
-      real(rp), allocatable :: evals(:), evals_n(:), rwork(:), rwork_n(:), xvec(:), fvec(:), xnext(:), hist_x(:, :), hist_f(:, :)
+      complex(rp), allocatable :: h_batch(:, :, :), evecs_batch(:, :, :)
+      real(rp), allocatable :: evals(:), evals_n(:), evals_batch(:, :), rwork(:), rwork_n(:)
+      real(rp), allocatable :: xvec(:), fvec(:), xnext(:), hist_x(:, :), hist_f(:, :)
       integer, allocatable :: partner_of(:), up_idx(:), dn_idx(:)
+      type(bdg_gpu_context) :: gpu_ctx
       complex(rp) :: wquery(1)
       real(rp) :: trel, dnorm, spin_offdiag
-      integer :: n, n2, nh, nd, ik, a, j, l, lwork, lwork_n, info, m_and, n_hist
-      logical :: converged, is_pair, is_collinear
+      integer :: n, n2, nh, nd, ik, ik0, ib, chunk, a, j, l, lwork, lwork_n, info, m_and, n_hist
+      logical :: converged, is_pair, is_collinear, batch_mode
       external :: zheev
 
       n = size(site_of)
@@ -946,6 +952,9 @@ contains
       if (present(anderson_m)) m_and = max(0, anderson_m)
       trel = 0.0_rp
       if (present(tol_rel)) trel = max(0.0_rp, tol_rel)
+      batch_mode = .false.
+      if (present(use_gpu)) batch_mode = use_gpu
+      if (batch_mode) call bdg_gpu_init(gpu_ctx, .true.)
 
       allocate (partner_of(n))
       call build_partner_map(site_of, orb_of, spin_of, partner_of)
@@ -966,7 +975,10 @@ contains
       lwork = max(1, int(real(wquery(1), rp)))
       allocate (work(lwork))
 
-      if (2*nh == n) then
+      if (batch_mode) then
+         chunk = min(gpu_chunk_max, max(1, size(wk)))
+         allocate (h_batch(n2, n2, chunk), evals_batch(n2, chunk), evecs_batch(n2, n2, chunk))
+      else if (2*nh == n) then
          allocate (hred(n, n), evals_n(n), rwork_n(max(1, 3*n - 2)))
          call zheev('V', 'U', n, hred, n, evals_n, wquery, -1, rwork_n, info)
          lwork_n = max(1, int(real(wquery(1), rp)))
@@ -980,36 +992,57 @@ contains
       do
          chi = (0.0_rp, 0.0_rp)
          nel = 0.0_rp
-         do ik = 1, size(wk)
-            is_pair = .false.
-            if (present(paired)) is_pair = paired(ik)
-            call src%hk(ik, hk, hmk)
-            is_collinear = .false.
-            if (2*nh == n) then
-               spin_offdiag = 0.0_rp
-               do l = 1, nh
-                  do j = 1, nh
-                     spin_offdiag = max(spin_offdiag, abs(hk(up_idx(j), dn_idx(l))), abs(hmk(up_idx(j), dn_idx(l))))
-                  end do
+         if (batch_mode) then
+            do ik0 = 1, size(wk), gpu_chunk_max
+               chunk = min(gpu_chunk_max, size(wk) - ik0 + 1)
+               do ib = 1, chunk
+                  ik = ik0 + ib - 1
+                  call src%hk(ik, hk, hmk)
+                  call bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, h_batch(:, :, ib))
                end do
-               is_collinear = (spin_offdiag <= 1.0e-15_rp)
-            end if
-            if (is_collinear) then
-               call solve_collinear_block(src, ik, hk, hmk, mu, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
-                                          hred, evals_n, work_n, lwork_n, rwork_n, chi, nel)
-               if (is_pair) then
-                  call solve_collinear_block(src, ik, hmk, hk, mu, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
-                                             hred, evals_n, work_n, lwork_n, rwork_n, chi, nel)
+               call bdg_gpu_solve_batch(gpu_ctx, n2, chunk, h_batch(:, :, 1:chunk), &
+                                        evals_batch(:, 1:chunk), evecs_batch(:, :, 1:chunk))
+               do ib = 1, chunk
+                  ik = ik0 + ib - 1
+                  is_pair = .false.
+                  if (present(paired)) is_pair = paired(ik)
+                  call src%eigenpairs(ik, evals_batch(:, ib), evecs_batch(:, :, ib), ph_pair=is_pair)
+                  call bdg_accumulate(evals_batch(:, ib), evecs_batch(:, :, ib), wk(ik), kT, &
+                                      site_of, orb_of, spin_of, chi, nel, ph_pair=is_pair)
+               end do
+            end do
+         else
+            do ik = 1, size(wk)
+               is_pair = .false.
+               if (present(paired)) is_pair = paired(ik)
+               call src%hk(ik, hk, hmk)
+               is_collinear = .false.
+               if (2*nh == n) then
+                  spin_offdiag = 0.0_rp
+                  do l = 1, nh
+                     do j = 1, nh
+                        spin_offdiag = max(spin_offdiag, abs(hk(up_idx(j), dn_idx(l))), abs(hmk(up_idx(j), dn_idx(l))))
+                     end do
+                  end do
+                  is_collinear = (spin_offdiag <= 1.0e-15_rp)
                end if
-            else
-               call bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, hbdg)
-               call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
-               if (info /= 0) call g_logger%fatal('[bdg.bdg_iterate]: zheev failed with info='//int2str(info), &
-                                                  __FILE__, __LINE__)
-               call src%eigenpairs(ik, evals, hbdg, ph_pair=is_pair)
-               call bdg_accumulate(evals, hbdg, wk(ik), kT, site_of, orb_of, spin_of, chi, nel, ph_pair=is_pair)
-            end if
-         end do
+               if (is_collinear) then
+                  call solve_collinear_block(src, ik, hk, hmk, mu, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
+                                             hred, evals_n, work_n, lwork_n, rwork_n, chi, nel)
+                  if (is_pair) then
+                     call solve_collinear_block(src, ik, hmk, hk, mu, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
+                                                hred, evals_n, work_n, lwork_n, rwork_n, chi, nel)
+                  end if
+               else
+                  call bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, hbdg)
+                  call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
+                  if (info /= 0) call g_logger%fatal('[bdg.bdg_iterate]: zheev failed with info='//int2str(info), &
+                                                     __FILE__, __LINE__)
+                  call src%eigenpairs(ik, evals, hbdg, ph_pair=is_pair)
+                  call bdg_accumulate(evals, hbdg, wk(ik), kT, site_of, orb_of, spin_of, chi, nel, ph_pair=is_pair)
+               end if
+            end do
+         end if
          call src%reduce(chi, nel)
          if (max_iter == 0) exit
          call bdg_gap(kmat, type_of, chi, delta_new)
@@ -1034,6 +1067,7 @@ contains
          end if
          if (converged .or. niter >= max_iter) exit
       end do
+      if (batch_mode) call bdg_gpu_destroy(gpu_ctx)
    end subroutine bdg_iterate
 
 end module bdg_mod

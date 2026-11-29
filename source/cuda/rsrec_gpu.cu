@@ -365,9 +365,9 @@ extern "C" void rsrec_destroy(rsrec_ctx *c) {
 
 extern "C" rsrec_ctx *rsrec_create(int kk, int nb, int nnmax, int ntype,
                                    int nmax, int device) {
-    if (kk <= 0 || nb <= 0 || nb > 32 || nnmax <= 0 || ntype <= 0 ||
+    if (kk <= 0 || nb <= 0 || nb > 64 || nnmax <= 0 || ntype <= 0 ||
         nmax < 0 || nmax > kk) {
-        g_err = "rsrec_create: bad dimensions (need 0 < nb <= 32)";
+        g_err = "rsrec_create: bad dimensions (need 0 < nb <= 64)";
         return nullptr;
     }
     rsrec_ctx *c = new rsrec_ctx();

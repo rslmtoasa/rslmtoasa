@@ -9,6 +9,7 @@ module test_bdg_mod
    use precision_mod, only: rp
    use bdg_mod
    use bdg_chebyshev_mod
+   use bdg_gpu_mod, only: bdg_rs_build_nambu_blocks
    use math_mod, only: hermitian_eigensystem
    use reciprocal_mod, only: fermi_dirac_occupation
    implicit none
@@ -674,5 +675,68 @@ contains
       call report('cheb jackson ldos min neg', max(0.0_rp, -min_dos), 1.0e-14_rp)
       call finish()
    end subroutine test_bdg_cheb
+
+   !> Verifies Stage 4 batched GPU/OpenMP solver parity on O2x (with ph halving) and Nambu real-space block assembly.
+   subroutine test_bdg_gpu(dir)
+      character(len=*), intent(in) :: dir
+      character(len=512) :: mesh_rule, basis_rule, band_rule
+      integer :: nk, nh, norb, iu, niter_s, niter_g
+      real(rp) :: mu, g, nel_s(2), nel_g(2), dmax_s, dmax_g
+      real(rp) :: kt_a, h_a, delta_a, chi_a, n_up_a, n_dn_a, kt_b, h_b, delta_b, chi_b, n_up_b, n_dn_b
+      real(rp), allocatable :: e1(:), wk_half(:)
+      logical, allocatable :: pair_half(:)
+      complex(rp) :: delta_s(1, 1), delta_g(1, 1), chi_s(1, 1), chi_g(1, 1), h0(2, 2)
+      complex(rp) :: ee_c(4, 4, 1, 1), hall_c(4, 4, 1, 0), d_type(2, 1), d_loc(2, 1), h_ref(8, 8)
+      complex(rp), allocatable :: ee_nambu(:, :, :, :), hall_nambu(:, :, :, :)
+      type(model_source) :: src
+      namelist /o2_inputs/ nk, mu, mesh_rule, basis_rule, norb, g, band_rule
+      namelist /o2_reference/ kt_a, h_a, delta_a, chi_a, n_up_a, n_dn_a, kt_b, h_b, delta_b, chi_b, n_up_b, n_dn_b
+
+      call read_tolerances(dir)
+      call read_o1_band(dir, e1, mu, g)
+      open (newunit=iu, file=dir//'/o2_zeeman.nml', status='old', action='read')
+      read (iu, nml=o2_inputs)
+      read (iu, nml=o2_reference)
+      close (iu)
+      nh = nk/2
+      allocate (src%eps(nk, 2), wk_half(nh), pair_half(nh))
+      src%eps(:, 1) = e1
+      src%eps(:, 2) = e1
+      h0 = (0.0_rp, 0.0_rp)
+      h0(1, 2) = -h_b
+      h0(2, 1) = -h_b
+      src%h0 = h0
+      wk_half = 1.0_rp/nk
+      pair_half = .true.
+
+      delta_s = (0.003_rp, 0.0_rp)
+      delta_g = (0.003_rp, 0.0_rp)
+      call bdg_iterate(src, wk_half, mu, kt_b, reshape([g], [1, 1, 1]), [1], [1, 1], [1, 1], [1, 2], &
+                       1.0_rp, 1.0e-14_rp, max_iter_budget, delta_s, chi_s, nel_s, niter_s, dmax_s, paired=pair_half)
+      call bdg_iterate(src, wk_half, mu, kt_b, reshape([g], [1, 1, 1]), [1], [1, 1], [1, 1], [1, 2], &
+                       1.0_rp, 1.0e-14_rp, max_iter_budget, delta_g, chi_g, nel_g, niter_g, dmax_g, paired=pair_half, &
+                       use_gpu=.true.)
+
+      call report('gpu batch O2xb delta diff', abs(delta_g(1, 1) - delta_s(1, 1))/abs(delta_s(1, 1)), 1.0e-12_rp)
+      call report('gpu batch O2xb chi diff', abs(chi_g(1, 1) - chi_s(1, 1))/abs(chi_s(1, 1)), 1.0e-12_rp)
+      call report('gpu batch O2xb nel diff', maxval(abs(nel_g - nel_s)), 1.0e-12_rp)
+
+      ! Verify Nambu real-space GPU block builder matches bdg_assemble identically
+      ee_c = (0.0_rp, 0.0_rp)
+      ee_c(1, 1, 1, 1) = cmplx(-0.2_rp, 0.0_rp, rp)
+      ee_c(2, 2, 1, 1) = cmplx( 0.1_rp, 0.0_rp, rp)
+      ee_c(3, 3, 1, 1) = cmplx(-0.1_rp, 0.0_rp, rp)
+      ee_c(4, 4, 1, 1) = cmplx( 0.3_rp, 0.0_rp, rp)
+      ee_c(1, 4, 1, 1) = cmplx( 0.04_rp, 0.02_rp, rp)
+      ee_c(4, 1, 1, 1) = conjg(ee_c(1, 4, 1, 1))
+      d_type(:, 1) = [cmplx(0.05_rp, -0.02_rp, rp), cmplx(0.03_rp, 0.04_rp, rp)]
+      d_loc = d_type
+      call bdg_rs_build_nambu_blocks(4, 2, ee_c, hall_c, [1], 0, 0.07_rp, d_type, d_loc, ee_nambu, hall_nambu)
+      call bdg_assemble(ee_c(:, :, 1, 1), ee_c(:, :, 1, 1), 0.07_rp, d_type, [1, 1, 1, 1], [1, 2, 1, 2], [1, 1, 2, 2], h_ref)
+      call report('gpu nambu block vs assemble', maxval(abs(ee_nambu(:, :, 1, 1) - h_ref)), 1.0e-15_rp)
+      call report('gpu nambu block hermitian', &
+                  maxval(abs(ee_nambu(:, :, 1, 1) - conjg(transpose(ee_nambu(:, :, 1, 1))))), 1.0e-15_rp)
+      call finish()
+   end subroutine test_bdg_gpu
 
 end module test_bdg_mod
