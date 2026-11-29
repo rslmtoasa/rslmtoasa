@@ -22,7 +22,7 @@ module bdg_mod
    use basis_mod, only: lmax_basis, nb, norb, spin_off
    use mpi_mod, only: rank, numprocs, ierr, g_parallel_context
    use lattice_mod, only: lattice
-   use reciprocal_mod, only: reciprocal, fermi_dirac_occupation
+   use reciprocal_mod, only: reciprocal, fermi_dirac_occupation, kB_Ry_per_K
    use bdg_gpu_mod, only: bdg_gpu_context, bdg_gpu_init, bdg_gpu_solve_batch, bdg_gpu_destroy
    use logger_mod, only: g_logger
    use string_mod, only: int2str
@@ -35,6 +35,7 @@ module bdg_mod
    public :: bdg, bdg_kmat_from_lambda
    public :: bdg_reciprocal_source, bdg_hamiltonian_source, bdg_assemble, bdg_accumulate, bdg_gap, bdg_iterate
    public :: bdg_dos_accumulate, anderson_step
+   public :: bdg_grand_pot_term, bdg_grand_potential, bdg_solve_mu, bdg_find_tc
 
    !> @brief Supplies the normal-state Hamiltonian at k and -k for one k index.
    !> @details reduce (sum chi and nel over ranks, after each k sweep) and report (once per iteration after
@@ -43,6 +44,7 @@ module bdg_mod
    contains
       procedure(hk_interface), deferred :: hk
       procedure :: reduce => reduce_none
+      procedure :: reduce_scalar => reduce_scalar_none
       procedure :: report => report_none
       procedure :: eigenpairs => eigenpairs_none
    end type bdg_hamiltonian_source
@@ -69,6 +71,7 @@ module bdg_mod
       procedure :: normal_electrons => source_normal_electrons
       procedure :: hk => source_hk
       procedure :: reduce => source_reduce
+      procedure :: reduce_scalar => source_reduce_scalar
       procedure :: report => source_report
       procedure :: write_state_header => source_write_state_header
       procedure :: eigenpairs => source_eigenpairs
@@ -83,10 +86,12 @@ module bdg_mod
       real(rp), allocatable :: kmat(:, :, :)
       !> Ry
       real(rp) :: delta_seed, tol, dos_window, dos_sigma, fs_window, cheb_scale
+      real(rp) :: tc_min, tc_max, tc_tol
       character(len=256) :: delta_file
       character(len=16) :: solver, cheb_kernel
       real(rp) :: mix, tol_rel
-      integer :: max_iter, n_dos, anderson_m, fs_refine, cheb_moments
+      integer :: max_iter, n_dos, anderson_m, fs_refine, cheb_moments, scf_outer_iter
+      logical :: adjust_mu, write_triplet, find_tc
    contains
       procedure :: build_from_file
       procedure :: restore_to_default
@@ -112,6 +117,11 @@ contains
       complex(rp), intent(inout) :: chi(:, :)
       real(rp), intent(inout) :: nel(2)
    end subroutine reduce_none
+
+   subroutine reduce_scalar_none(this, val)
+      class(bdg_hamiltonian_source), intent(in) :: this
+      real(rp), intent(inout) :: val
+   end subroutine reduce_scalar_none
 
    subroutine report_none(this, iter, dmax, delta, chi, nel)
       class(bdg_hamiltonian_source), intent(in) :: this
@@ -477,6 +487,15 @@ contains
 #endif
    end subroutine source_reduce
 
+   subroutine source_reduce_scalar(this, val)
+      class(bdg_reciprocal_source), intent(in) :: this
+      real(rp), intent(inout) :: val
+
+#ifdef USE_MPI
+      if (numprocs > 1) call MPI_ALLREDUCE(MPI_IN_PLACE, val, 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
+   end subroutine source_reduce_scalar
+
    !> @brief Rank 0 creates/replaces bdg_state.dat with its column header.
    subroutine source_write_state_header(this)
       class(bdg_reciprocal_source), intent(in) :: this
@@ -585,17 +604,27 @@ contains
       this%cheb_moments = 0
       this%cheb_kernel = 'jackson'
       this%cheb_scale = 0.0_rp
+      this%adjust_mu = .false.
+      this%write_triplet = .false.
+      this%find_tc = .false.
+      this%tc_min = 0.1_rp
+      this%tc_max = 100.0_rp
+      this%tc_tol = 1.0e-3_rp
+      this%scf_outer_iter = 0
    end subroutine restore_to_default
 
    subroutine build_from_file(this)
       class(bdg), intent(inout) :: this
 
-      integer :: iostatus, funit, l1, l2, itype
+      integer :: iostatus, funit, l1, l2, itype, n_orb_blk
 
       include 'include_codes/namelists/bdg.f90'
 
+      n_orb_blk = (lmax_basis + 1)**2
       allocate (lambda(lmax_basis + 1, lmax_basis + 1, this%lattice%ntype))
+      allocate (k_orb_scale(n_orb_blk, this%lattice%ntype))
       lambda = 0.0_rp
+      k_orb_scale = 1.0_rp
       delta_seed = this%delta_seed*ry2ev
       delta_file = this%delta_file
       mix = this%mix
@@ -612,6 +641,13 @@ contains
       cheb_moments = this%cheb_moments
       cheb_kernel = this%cheb_kernel
       cheb_scale = this%cheb_scale
+      adjust_mu = this%adjust_mu
+      write_triplet = this%write_triplet
+      find_tc = this%find_tc
+      tc_min = this%tc_min
+      tc_max = this%tc_max
+      tc_tol = this%tc_tol
+      scf_outer_iter = this%scf_outer_iter
 
       open (newunit=funit, file=this%lattice%control%fname, action='read', iostat=iostatus, status='old')
       if (iostatus /= 0) then
@@ -625,10 +661,10 @@ contains
 
       if (mix <= 0.0_rp .or. tol <= 0.0_rp .or. tol_rel < 0.0_rp .or. anderson_m < 0 .or. max_iter < 0 .or. &
           n_dos < 1 .or. dos_window <= 0.0_rp .or. dos_sigma <= 0.0_rp .or. fs_refine < 1 .or. fs_window <= 0.0_rp .or. &
-          cheb_moments < 0 .or. cheb_scale < 0.0_rp) then
+          cheb_moments < 0 .or. cheb_scale < 0.0_rp .or. tc_min <= 0.0_rp .or. tc_max <= tc_min .or. tc_tol <= 0.0_rp .or. &
+          scf_outer_iter < 0) then
          call g_logger%fatal( &
-            'bdg needs mix > 0, tol > 0, tol_rel >= 0, anderson_m >= 0, max_iter >= 0, n_dos >= 1, dos_window > 0, dos_sigma > 0, fs_refine >= 1, fs_window > 0, cheb_moments >= 0, cheb_scale >= 0', &
-            __FILE__, __LINE__)
+            'bdg: invalid numeric parameter in &bdg namelist', __FILE__, __LINE__)
       end if
       if (trim(adjustl(solver)) /= 'kspace' .and. trim(adjustl(solver)) /= 'chebyshev') then
          call g_logger%fatal('bdg: solver must be "kspace" or "chebyshev", got "'//trim(solver)//'"', __FILE__, __LINE__)
@@ -669,8 +705,23 @@ contains
       this%cheb_moments = cheb_moments
       this%cheb_kernel = trim(adjustl(cheb_kernel))
       this%cheb_scale = cheb_scale
-      allocate (this%kmat((lmax_basis + 1)**2, (lmax_basis + 1)**2, size(lambda, 3)))
+      this%adjust_mu = adjust_mu
+      this%write_triplet = write_triplet
+      this%find_tc = find_tc
+      this%tc_min = tc_min
+      this%tc_max = tc_max
+      this%tc_tol = tc_tol
+      this%scf_outer_iter = scf_outer_iter
+      allocate (this%kmat(n_orb_blk, n_orb_blk, size(lambda, 3)))
       call bdg_kmat_from_lambda(lambda, this%kmat)
+      ! Apply optional per-orbital scaling s(L,t) * K(L,Lp,t) * s(Lp,t) (preserves symmetry)
+      do itype = 1, size(lambda, 3)
+         do l2 = 1, n_orb_blk
+            do l1 = 1, n_orb_blk
+               this%kmat(l1, l2, itype) = k_orb_scale(l1, itype)*this%kmat(l1, l2, itype)*k_orb_scale(l2, itype)
+            end do
+         end do
+      end do
    end subroutine build_from_file
 
    !> @brief Maps each spin-up state a to its spin-down partner (same site and orbital); 0 for spin-down states.
@@ -920,7 +971,7 @@ contains
    !>          Optional tol_rel > 0 requires max|dDelta| < tol_rel * max|Delta_new| (or decay max|Delta_new| < tol).
    !>          Optional paired(ik) = .true. indicates k_ik represents both k and -k (each with weight wk(ik)).
    subroutine bdg_iterate(src, wk, mu, kT, kmat, type_of, site_of, orb_of, spin_of, mix, tol, max_iter, &
-                          delta, chi, nel, niter, dmax, anderson_m, tol_rel, paired, use_gpu)
+                          delta, chi, nel, niter, dmax, anderson_m, tol_rel, paired, use_gpu, adjust_mu, n_target, mu_out)
       class(bdg_hamiltonian_source), intent(inout) :: src
       real(rp), intent(in) :: wk(:), mu, kT, kmat(:, :, :), mix, tol
       integer, intent(in) :: type_of(:), site_of(:), orb_of(:), spin_of(:), max_iter
@@ -932,6 +983,9 @@ contains
       real(rp), intent(in), optional :: tol_rel
       logical, intent(in), optional :: paired(:)
       logical, intent(in), optional :: use_gpu
+      logical, intent(in), optional :: adjust_mu
+      real(rp), intent(in), optional :: n_target
+      real(rp), intent(out), optional :: mu_out
       integer, parameter :: gpu_chunk_max = 256
       complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), hred(:, :), delta_new(:, :), work(:), work_n(:)
       complex(rp), allocatable :: h_batch(:, :, :), evecs_batch(:, :, :)
@@ -940,9 +994,9 @@ contains
       integer, allocatable :: partner_of(:), up_idx(:), dn_idx(:)
       type(bdg_gpu_context) :: gpu_ctx
       complex(rp) :: wquery(1)
-      real(rp) :: trel, dnorm, spin_offdiag
+      real(rp) :: trel, dnorm, spin_offdiag, mu_curr, n_tgt, nel_tmp(2)
       integer :: n, n2, nh, nd, ik, ik0, ib, chunk, a, j, l, lwork, lwork_n, info, m_and, n_hist
-      logical :: converged, is_pair, is_collinear, batch_mode
+      logical :: converged, is_pair, is_collinear, batch_mode, do_mu
       external :: zheev
 
       n = size(site_of)
@@ -955,6 +1009,12 @@ contains
       batch_mode = .false.
       if (present(use_gpu)) batch_mode = use_gpu
       if (batch_mode) call bdg_gpu_init(gpu_ctx, .true.)
+      mu_curr = mu
+      do_mu = .false.
+      if (present(adjust_mu) .and. present(n_target)) then
+         do_mu = adjust_mu
+         n_tgt = n_target
+      end if
 
       allocate (partner_of(n))
       call build_partner_map(site_of, orb_of, spin_of, partner_of)
@@ -998,7 +1058,7 @@ contains
                do ib = 1, chunk
                   ik = ik0 + ib - 1
                   call src%hk(ik, hk, hmk)
-                  call bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, h_batch(:, :, ib))
+                  call bdg_assemble(hk, hmk, mu_curr, delta, site_of, orb_of, spin_of, h_batch(:, :, ib))
                end do
                call bdg_gpu_solve_batch(gpu_ctx, n2, chunk, h_batch(:, :, 1:chunk), &
                                         evals_batch(:, 1:chunk), evecs_batch(:, :, 1:chunk))
@@ -1027,14 +1087,14 @@ contains
                   is_collinear = (spin_offdiag <= 1.0e-15_rp)
                end if
                if (is_collinear) then
-                  call solve_collinear_block(src, ik, hk, hmk, mu, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
+                  call solve_collinear_block(src, ik, hk, hmk, mu_curr, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
                                              hred, evals_n, work_n, lwork_n, rwork_n, chi, nel)
                   if (is_pair) then
-                     call solve_collinear_block(src, ik, hmk, hk, mu, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
+                     call solve_collinear_block(src, ik, hmk, hk, mu_curr, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
                                                 hred, evals_n, work_n, lwork_n, rwork_n, chi, nel)
                   end if
                else
-                  call bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, hbdg)
+                  call bdg_assemble(hk, hmk, mu_curr, delta, site_of, orb_of, spin_of, hbdg)
                   call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
                   if (info /= 0) call g_logger%fatal('[bdg.bdg_iterate]: zheev failed with info='//int2str(info), &
                                                      __FILE__, __LINE__)
@@ -1058,6 +1118,14 @@ contains
          else
             delta = delta + mix*(delta_new - delta)
          end if
+         if (do_mu) then
+            if (present(paired)) then
+               call bdg_solve_mu(src, wk, kT, site_of, orb_of, spin_of, delta, n_tgt, mu_curr, nel_tmp, paired=paired)
+            else
+               call bdg_solve_mu(src, wk, kT, site_of, orb_of, spin_of, delta, n_tgt, mu_curr, nel_tmp)
+            end if
+            nel = nel_tmp
+         end if
          niter = niter + 1
          call src%report(niter, dmax, delta, chi, nel)
          if (trel > 0.0_rp) then
@@ -1067,7 +1135,248 @@ contains
          end if
          if (converged .or. niter >= max_iter) exit
       end do
+      if (present(mu_out)) mu_out = mu_curr
       if (batch_mode) call bdg_gpu_destroy(gpu_ctx)
    end subroutine bdg_iterate
+
+   !> @brief Overflow-safe grand potential kernel g(E, kT) = -kT * ln(1 + exp(-E/kT)).
+   pure function bdg_grand_pot_term(e, kT) result(g)
+      real(rp), intent(in) :: e, kT
+      real(rp) :: g, x
+
+      if (kT <= 0.0_rp) then
+         g = min(0.0_rp, e)
+      else
+         x = e/kT
+         if (x > 50.0_rp) then
+            g = 0.0_rp
+         else if (x < -50.0_rp) then
+            g = e
+         else
+            g = -kT*log(1.0_rp + exp(-x))
+         end if
+      end if
+   end function bdg_grand_pot_term
+
+   !> @brief Exact BdG grand potential Omega = 1/2 Tr_e(H - mu) + 1/2 sum g(E_nu, kT) + sum Re(Delta^* chi).
+   subroutine bdg_grand_potential(src, wk, mu, kT, site_of, orb_of, spin_of, delta, chi, omega, paired)
+      class(bdg_hamiltonian_source), intent(inout) :: src
+      real(rp), intent(in) :: wk(:), mu, kT
+      integer, intent(in) :: site_of(:), orb_of(:), spin_of(:)
+      complex(rp), intent(in) :: delta(:, :), chi(:, :)
+      real(rp), intent(out) :: omega
+      logical, intent(in), optional :: paired(:)
+      complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), work(:)
+      real(rp), allocatable :: evals(:), rwork(:)
+      complex(rp) :: wquery(1)
+      real(rp) :: tr_e, qp_sum, om_dc
+      integer :: n, n2, ik, a, m, lwork, info
+      logical :: is_pair
+      external :: zheev
+
+      n = size(site_of)
+      n2 = 2*n
+      allocate (hk(n, n), hmk(n, n), hbdg(n2, n2), evals(n2), rwork(max(1, 3*n2 - 2)))
+      call zheev('N', 'U', n2, hbdg, n2, evals, wquery, -1, rwork, info)
+      lwork = max(1, int(real(wquery(1), rp)))
+      allocate (work(lwork))
+
+      qp_sum = 0.0_rp
+      do ik = 1, size(wk)
+         is_pair = .false.
+         if (present(paired)) is_pair = paired(ik)
+         call src%hk(ik, hk, hmk)
+         tr_e = 0.0_rp
+         do a = 1, n
+            tr_e = tr_e + real(hk(a, a), rp) - mu
+            if (is_pair) tr_e = tr_e + real(hmk(a, a), rp) - mu
+         end do
+         call bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, hbdg)
+         call zheev('N', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
+         if (info /= 0) call g_logger%fatal('[bdg.bdg_grand_potential]: zheev failed with info='//int2str(info), &
+                                            __FILE__, __LINE__)
+         qp_sum = qp_sum + 0.5_rp*wk(ik)*tr_e
+         do m = 1, n2
+            qp_sum = qp_sum + 0.5_rp*wk(ik)*bdg_grand_pot_term(evals(m), kT)
+            if (is_pair) qp_sum = qp_sum + 0.5_rp*wk(ik)*bdg_grand_pot_term(-evals(m), kT)
+         end do
+      end do
+      call src%reduce_scalar(qp_sum)
+      om_dc = sum(real(conjg(delta)*chi, rp))
+      omega = qp_sum + om_dc
+   end subroutine bdg_grand_potential
+
+   !> @brief Adjust chemical potential mu at fixed Delta so N(mu, Delta) = n_target via safeguarded bisection.
+   subroutine bdg_solve_mu(src, wk, kT, site_of, orb_of, spin_of, delta, n_target, mu, nel, paired)
+      class(bdg_hamiltonian_source), intent(inout) :: src
+      real(rp), intent(in) :: wk(:), kT, n_target
+      integer, intent(in) :: site_of(:), orb_of(:), spin_of(:)
+      complex(rp), intent(in) :: delta(:, :)
+      real(rp), intent(inout) :: mu
+      real(rp), intent(out) :: nel(2)
+      logical, intent(in), optional :: paired(:)
+      complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), work(:), chi_tmp(:, :)
+      real(rp), allocatable :: evals(:), rwork(:)
+      complex(rp) :: wquery(1)
+      real(rp) :: mu_lo, mu_hi, mu_mid, n_lo, n_hi, n_mid, step
+      integer :: n, n2, lwork, info, it
+      external :: zheev
+
+      n = size(site_of)
+      n2 = 2*n
+      allocate (hk(n, n), hmk(n, n), hbdg(n2, n2), evals(n2), rwork(max(1, 3*n2 - 2)))
+      allocate (chi_tmp(size(delta, 1), size(delta, 2)))
+      call zheev('V', 'U', n2, hbdg, n2, evals, wquery, -1, rwork, info)
+      lwork = max(1, int(real(wquery(1), rp)))
+      allocate (work(lwork))
+
+      n_mid = eval_n_at_mu(mu, nel)
+      if (abs(n_mid - n_target) <= 1.0e-10_rp) return
+
+      step = max(1.0e-4_rp, 2.0_rp*max(kT, maxval(abs(delta))))
+      if (n_mid < n_target) then
+         mu_lo = mu; n_lo = n_mid
+         mu_hi = mu + step; n_hi = eval_n_at_mu(mu_hi, nel)
+         do it = 1, 20
+            if (n_hi >= n_target) exit
+            step = 2.0_rp*step
+            mu_lo = mu_hi; n_lo = n_hi
+            mu_hi = mu_hi + step; n_hi = eval_n_at_mu(mu_hi, nel)
+         end do
+      else
+         mu_hi = mu; n_hi = n_mid
+         mu_lo = mu - step; n_lo = eval_n_at_mu(mu_lo, nel)
+         do it = 1, 20
+            if (n_lo <= n_target) exit
+            step = 2.0_rp*step
+            mu_hi = mu_lo; n_hi = n_lo
+            mu_lo = mu_lo - step; n_lo = eval_n_at_mu(mu_lo, nel)
+         end do
+      end if
+
+      if ((n_lo - n_target)*(n_hi - n_target) > 0.0_rp) return
+
+      do it = 1, 60
+         mu_mid = 0.5_rp*(mu_lo + mu_hi)
+         n_mid = eval_n_at_mu(mu_mid, nel)
+         if (abs(n_mid - n_target) <= 1.0e-10_rp .or. abs(mu_hi - mu_lo) <= 1.0e-13_rp) then
+            mu = mu_mid
+            return
+         end if
+         if (n_mid < n_target) then
+            mu_lo = mu_mid; n_lo = n_mid
+         else
+            mu_hi = mu_mid; n_hi = n_mid
+         end if
+      end do
+      mu = 0.5_rp*(mu_lo + mu_hi)
+
+   contains
+
+      real(rp) function eval_n_at_mu(mu_val, nel_out) result(ntot)
+         real(rp), intent(in) :: mu_val
+         real(rp), intent(out) :: nel_out(2)
+         integer :: ik
+         logical :: is_pair
+
+         chi_tmp = (0.0_rp, 0.0_rp)
+         nel_out = 0.0_rp
+         do ik = 1, size(wk)
+            is_pair = .false.
+            if (present(paired)) is_pair = paired(ik)
+            call src%hk(ik, hk, hmk)
+            call bdg_assemble(hk, hmk, mu_val, delta, site_of, orb_of, spin_of, hbdg)
+            call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
+            if (info /= 0) call g_logger%fatal('[bdg.bdg_solve_mu]: zheev failed with info='//int2str(info), &
+                                               __FILE__, __LINE__)
+            call bdg_accumulate(evals, hbdg, wk(ik), kT, site_of, orb_of, spin_of, chi_tmp, nel_out, ph_pair=is_pair)
+         end do
+         call src%reduce(chi_tmp, nel_out)
+         ntot = sum(nel_out)
+      end function eval_n_at_mu
+   end subroutine bdg_solve_mu
+
+   !> @brief Find critical temperature Tc in [t_min_k, t_max_k] (Kelvin) via linearized-gap spectral radius bisection.
+   subroutine bdg_find_tc(src, wk, mu, kmat, type_of, site_of, orb_of, spin_of, t_min_k, t_max_k, t_tol_k, tc_k, found, paired)
+      class(bdg_hamiltonian_source), intent(inout) :: src
+      real(rp), intent(in) :: wk(:), mu, kmat(:, :, :), t_min_k, t_max_k, t_tol_k
+      integer, intent(in) :: type_of(:), site_of(:), orb_of(:), spin_of(:)
+      real(rp), intent(out) :: tc_k
+      logical, intent(out) :: found
+      logical, intent(in), optional :: paired(:)
+      real(rp) :: t_lo, t_hi, t_mid, rho_lo, rho_hi, rho_mid
+      integer :: it
+
+      t_lo = t_min_k
+      t_hi = t_max_k
+      rho_lo = linearized_spectral_radius(t_lo)
+      rho_hi = linearized_spectral_radius(t_hi)
+      if (rho_lo <= 1.0_rp) then
+         tc_k = 0.0_rp
+         found = .false.
+         return
+      end if
+      if (rho_hi >= 1.0_rp) then
+         tc_k = t_hi
+         found = .false.
+         return
+      end if
+
+      found = .true.
+      do it = 1, 50
+         t_mid = 0.5_rp*(t_lo + t_hi)
+         if (t_hi - t_lo <= t_tol_k) exit
+         rho_mid = linearized_spectral_radius(t_mid)
+         if (rho_mid > 1.0_rp) then
+            t_lo = t_mid
+         else
+            t_hi = t_mid
+         end if
+      end do
+      tc_k = 0.5_rp*(t_lo + t_hi)
+
+   contains
+
+      real(rp) function linearized_spectral_radius(temp_k) result(rho)
+         real(rp), intent(in) :: temp_k
+         real(rp), parameter :: eps_lin = 1.0e-8_rp
+         complex(rp), allocatable :: d_cur(:, :), d_nxt(:, :), chi_lin(:, :)
+         real(rp) :: nel_lin(2), dmax_lin, nrm_cur, nrm_nxt, kt_val
+         integer :: niter_lin, ip, n_orb_d, n_site_d, i, L
+
+         kt_val = temp_k*kB_Ry_per_K
+         n_orb_d = size(kmat, 1)
+         n_site_d = size(type_of)
+         allocate (d_cur(n_orb_d, n_site_d), d_nxt(n_orb_d, n_site_d), chi_lin(n_orb_d, n_site_d))
+         d_cur = (0.0_rp, 0.0_rp)
+         do i = 1, n_site_d
+            do L = 1, n_orb_d
+               if (any(kmat(L, :, type_of(i)) /= 0.0_rp)) d_cur(L, i) = cmplx(1.0_rp, 0.0_rp, rp)
+            end do
+         end do
+         nrm_cur = sqrt(sum(abs(d_cur)**2))
+         if (nrm_cur == 0.0_rp) then
+            rho = 0.0_rp
+            return
+         end if
+         d_cur = (eps_lin/nrm_cur)*d_cur
+
+         rho = 0.0_rp
+         do ip = 1, 10
+            if (present(paired)) then
+               call bdg_iterate(src, wk, mu, kt_val, kmat, type_of, site_of, orb_of, spin_of, &
+                                1.0_rp, 1.0e-12_rp, 0, d_cur, chi_lin, nel_lin, niter_lin, dmax_lin, paired=paired)
+            else
+               call bdg_iterate(src, wk, mu, kt_val, kmat, type_of, site_of, orb_of, spin_of, &
+                                1.0_rp, 1.0e-12_rp, 0, d_cur, chi_lin, nel_lin, niter_lin, dmax_lin)
+            end if
+            call bdg_gap(kmat, type_of, chi_lin, d_nxt)
+            nrm_nxt = sqrt(sum(abs(d_nxt)**2))
+            rho = nrm_nxt/eps_lin
+            if (nrm_nxt <= 0.0_rp) exit
+            d_cur = (eps_lin/nrm_nxt)*d_nxt
+         end do
+      end function linearized_spectral_radius
+   end subroutine bdg_find_tc
 
 end module bdg_mod

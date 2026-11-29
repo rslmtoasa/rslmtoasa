@@ -123,7 +123,39 @@ Keys
    * - ``cheb_scale``
      - real
      - 0.0 (Ry)
-     - Explicit spectral half-width :math:`a` for ``solver = 'chebyshev'`` (0 selects the automatic Gershgorin bound).
+     - Explicit spectral half-width :math:`a` for ``solver = 'chebyshev'`` (0 selects the automatic Lanczos/Gershgorin bound).
+   * - ``adjust_mu``
+     - logical
+     - ``.false.``
+     - Adjust the chemical potential :math:`\mu` self-consistently during BdG iterations to conserve :math:`N(\mu, \Delta) = N_{\text{normal}}`.
+   * - ``write_triplet``
+     - logical
+     - ``.false.``
+     - Write equal-time inter-orbital spin-triplet norms and energy-resolved odd-frequency triplet anomalous spectral functions to ``bdg_triplet.dat``.
+   * - ``find_tc``
+     - logical
+     - ``.false.``
+     - Run the linearized-gap :math:`T_c` bisection driver over ``[tc_min, tc_max]`` and log the critical temperature.
+   * - ``tc_min``
+     - real
+     - 0.1 (K)
+     - Lower temperature bracket for ``find_tc``; must be above 0.
+   * - ``tc_max``
+     - real
+     - 100.0 (K)
+     - Upper temperature bracket for ``find_tc``; must be above ``tc_min``.
+   * - ``tc_tol``
+     - real
+     - 1.0e-3 (K)
+     - Temperature convergence tolerance for ``find_tc``; must be above 0.
+   * - ``k_orb_scale``
+     - real(norb, ntype)
+     - 1.0
+     - Optional per-orbital scaling factor :math:`s_{L,t}` applied as :math:`K_{LL',t} \leftarrow s_{L,t}\, K_{LL',t}\, s_{L',t}` to lift shell degeneracy (e.g. :math:`t_{2g}` vs :math:`e_g`).
+   * - ``scf_outer_iter``
+     - integer
+     - 0
+     - Number of outer LMTO charge / potential-parameter SCF updates coupled to the BdG normal-state density (0 = frozen normal-state Hamiltonian).
 
 Pairing kernel
 ==============

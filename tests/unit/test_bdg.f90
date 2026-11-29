@@ -11,7 +11,7 @@ module test_bdg_mod
    use bdg_chebyshev_mod
    use bdg_gpu_mod, only: bdg_rs_build_nambu_blocks
    use math_mod, only: hermitian_eigensystem
-   use reciprocal_mod, only: fermi_dirac_occupation
+   use reciprocal_mod, only: fermi_dirac_occupation, kB_Ry_per_K
    implicit none
 
    integer, parameter :: nmax = 4096, max_iter_budget = 3000
@@ -738,5 +738,75 @@ contains
                   maxval(abs(ee_nambu(:, :, 1, 1) - conjg(transpose(ee_nambu(:, :, 1, 1))))), 1.0e-15_rp)
       call finish()
    end subroutine test_bdg_gpu
+
+   !> Verifies Stage 5.1 (adjust_mu) and Stage 6.3 (grand potential condensation energy, stationarity, and linearized Tc finder).
+   subroutine test_bdg_thermo(dir)
+      character(len=*), intent(in) :: dir
+      character(len=512) :: mesh_rule, basis_rule, band_rule
+      integer :: nk, norb, iu, niter, site_of(2), orb_of(2), spin_of(2)
+      real(rp) :: mu, t, g, k(nmax), eps(nmax), nel(2), dmax, om_s, om_n, om_p, om_m, d_eps, tc_k, tc_ref, mu_adj, n_norm
+      real(rp) :: ktc, kt_t0, delta_t0, chi_t0, nel_t0, nel_normal_t0, kt_t05, delta_t05, chi_t05, nel_t05, nel_normal_t05
+      real(rp) :: kt_t09, delta_t09, chi_t09, nel_t09, nel_normal_t09, kt_t11, delta_t11, lin_rate_t11
+      complex(rp) :: delta(1, 1), chi(1, 1), d_pert(1, 1), chi_pert(1, 1)
+      type(model_source) :: src
+      logical :: found
+      namelist /o1_inputs/ nk, mu, mesh_rule, basis_rule, norb, t, g, band_rule, k, eps
+      namelist /o1_reference/ ktc, kt_t0, delta_t0, chi_t0, nel_t0, nel_normal_t0, kt_t05, delta_t05, chi_t05, nel_t05, &
+         nel_normal_t05, kt_t09, delta_t09, chi_t09, nel_t09, nel_normal_t09, kt_t11, delta_t11, lin_rate_t11
+
+      call read_tolerances(dir)
+      open (newunit=iu, file=dir//'/o1_single_band.nml', status='old', action='read')
+      read (iu, nml=o1_inputs)
+      read (iu, nml=o1_reference)
+      close (iu)
+      allocate (src%eps(nk, 2))
+      src%eps(:, 1) = eps(1:nk)
+      src%eps(:, 2) = eps(1:nk)
+      site_of = 1
+      orb_of = 1
+      spin_of = [1, 2]
+
+      ! (1) Grand potential condensation energy dOmega = Omega_S - Omega_N < 0 and stationarity dOmega/dDelta = 0
+      delta = (0.003_rp, 0.0_rp)
+      call bdg_iterate(src, spread(1.0_rp/nk, 1, nk), mu, kt_t05, reshape([g], [1, 1, 1]), [1], site_of, orb_of, &
+                       spin_of, 0.5_rp, 1.0e-14_rp, 200, delta, chi, nel, niter, dmax, anderson_m=5)
+      call bdg_grand_potential(src, spread(1.0_rp/nk, 1, nk), mu, kt_t05, site_of, orb_of, spin_of, delta, chi, om_s)
+      call bdg_grand_potential(src, spread(1.0_rp/nk, 1, nk), mu, kt_t05, site_of, orb_of, spin_of, &
+                               delta*0.0_rp, chi*0.0_rp, om_n)
+      call report('thermo dOmega < 0', merge(0.0_rp, 1.0_rp, om_s < om_n), 0.5_rp)
+
+      ! Stationarity: perturb Delta by +-d_eps with chi_pert = d_pert / g (exact double-counting |Delta|^2 / K)
+      d_eps = 1.0e-5_rp
+      d_pert = delta + cmplx(d_eps, 0.0_rp, rp)
+      chi_pert = d_pert/g
+      call bdg_grand_potential(src, spread(1.0_rp/nk, 1, nk), mu, kt_t05, site_of, orb_of, spin_of, d_pert, chi_pert, om_p)
+      d_pert = delta - cmplx(d_eps, 0.0_rp, rp)
+      chi_pert = d_pert/g
+      call bdg_grand_potential(src, spread(1.0_rp/nk, 1, nk), mu, kt_t05, site_of, orb_of, spin_of, d_pert, chi_pert, om_m)
+      call report('thermo |dOmega/dDelta|', abs(om_p - om_m)/(2.0_rp*d_eps), 1.0e-7_rp)
+      call report('thermo minimum', merge(0.0_rp, 1.0_rp, om_p > om_s .and. om_m > om_s), 0.5_rp)
+
+      ! (2) Linearized-gap Tc finder against exact O1 ktc
+      tc_ref = ktc/kB_Ry_per_K
+      call bdg_find_tc(src, spread(1.0_rp/nk, 1, nk), mu, reshape([g], [1, 1, 1]), [1], site_of, orb_of, spin_of, &
+                       0.2_rp*tc_ref, 2.0_rp*tc_ref, 1.0e-4_rp*tc_ref, tc_k, found)
+      call report('thermo Tc found', merge(0.0_rp, 1.0_rp, found), 0.5_rp)
+      call report('thermo Tc rel err', rel(tc_k, tc_ref), 2.0e-4_rp)
+
+      ! (3) Self-consistent adjust_mu on a particle-hole asymmetric band conserves N to < 1e-9
+      src%eps(:, 1) = eps(1:nk) + 0.4_rp*eps(1:nk)**2
+      src%eps(:, 2) = src%eps(:, 1)
+      delta = (0.0_rp, 0.0_rp)
+      call bdg_iterate(src, spread(1.0_rp/nk, 1, nk), mu, kt_t05, reshape([g], [1, 1, 1]), [1], site_of, orb_of, &
+                       spin_of, 1.0_rp, 1.0e-12_rp, 0, delta, chi, nel, niter, dmax)
+      n_norm = sum(nel)
+      delta = (0.05_rp, 0.0_rp)
+      call bdg_iterate(src, spread(1.0_rp/nk, 1, nk), mu, kt_t05, reshape([g], [1, 1, 1]), [1], site_of, orb_of, &
+                       spin_of, 0.5_rp, 1.0e-12_rp, 60, delta, chi, nel, niter, dmax, anderson_m=5, &
+                       adjust_mu=.true., n_target=n_norm, mu_out=mu_adj)
+      call report('thermo adjust_mu |N-N0|', abs(sum(nel) - n_norm), 1.0e-9_rp)
+      call report('thermo adjust_mu shifted', merge(0.0_rp, 1.0_rp, abs(mu_adj - mu) > 1.0e-6_rp), 0.5_rp)
+      call finish()
+   end subroutine test_bdg_thermo
 
 end module test_bdg_mod

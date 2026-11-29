@@ -3,7 +3,7 @@ submodule(calculation_mod) calculation_reciprocal
    use alsda_radial_mod, only: alsda_kernel
    use gbt_kspace_mod, only: grand_potential
    use pair_list_mod, only: generate_exchange_pairs
-   use bdg_mod, only: bdg, bdg_reciprocal_source, bdg_iterate
+   use bdg_mod, only: bdg, bdg_reciprocal_source, bdg_iterate, bdg_grand_potential, bdg_find_tc
    use bdg_chebyshev_mod, only: bdg_rs_to_cubic_blocks, bdg_rs_cheb_iterate
 
 contains
@@ -479,13 +479,13 @@ contains
       type(bdg_reciprocal_source) :: src
       complex(rp), allocatable :: delta(:, :), chi(:, :), ee_c(:, :, :, :), hall_c(:, :, :, :), hall_empty(:, :, :, :)
       complex(rp), allocatable :: lsham_empty(:, :, :)
-      real(rp) :: nel(2), dmax, kT, n_normal_rs
+      real(rp) :: nel(2), dmax, kT, n_normal_rs, mu_curr, omega_s, omega_n, tc_val
       real(rp), allocatable :: dos_energies(:), dos_out(:, :)
       integer, allocatable :: rs_type_of(:)
       integer :: i, L, niter, funit, ios, site, orb, n_mom
       real(rp) :: re_im(4)
       character(len=512) :: line
-      logical :: has_lsham
+      logical :: has_lsham, tc_found
 
       control_obj = control(this%fname)
       lattice_obj = lattice(control_obj)
@@ -496,6 +496,7 @@ contains
       charge_obj = charge(lattice_obj)
       call charge_obj%bulkmat()
       energy_obj = energy(lattice_obj)
+      mu_curr = energy_obj%fermi
       hamiltonian_obj = hamiltonian(charge_obj)
       do i = 1, lattice_obj%nrec
          call lattice_obj%symbolic_atoms(i)%build_pot()
@@ -629,7 +630,12 @@ contains
             call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
                              src%spin_of, bdg_input%mix, bdg_input%tol, bdg_input%max_iter, delta, chi, nel, niter, dmax, &
                              anderson_m=bdg_input%anderson_m, tol_rel=bdg_input%tol_rel, paired=src%paired_local, &
-                             use_gpu=(reciprocal_obj%reciprocal_backend == 'cuda'))
+                             use_gpu=(reciprocal_obj%reciprocal_backend == 'cuda'), &
+                             adjust_mu=bdg_input%adjust_mu, n_target=src%n_normal, mu_out=mu_curr)
+            if (bdg_input%adjust_mu .and. rank == 0) then
+               call g_logger%info('bdg: adjusted mu = '//real2str(mu_curr, '(ES16.8)')//' Ry (dmu = '// &
+                                  real2str(mu_curr - energy_obj%fermi, '(ES12.4)')//' Ry)', __FILE__, __LINE__)
+            end if
             if (niter == bdg_input%max_iter .and. &
                 .not. ((dmax < bdg_input%tol) .and. (dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) &
                        .or. maxval(abs(delta)) < bdg_input%tol))) then
@@ -647,7 +653,7 @@ contains
          src%dos = 0.0_rp
          src%dos_sigma = bdg_input%dos_sigma
          src%dos_on = .true.
-         call bdg_iterate(src, src%wk_local, energy_obj%fermi, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
+         call bdg_iterate(src, src%wk_local, mu_curr, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
                           src%spin_of, bdg_input%mix, bdg_input%tol, 0, delta, chi, nel, niter, dmax, paired=src%paired_local, &
                           use_gpu=(reciprocal_obj%reciprocal_backend == 'cuda'))
          call src%dos_reduce()
@@ -655,6 +661,26 @@ contains
          if (bdg_input%max_iter == 0 .and. len_trim(bdg_input%delta_file) == 0 .and. all(delta == (0.0_rp, 0.0_rp))) then
             src%n_normal = sum(nel)
             call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
+         end if
+         if (maxval(abs(delta)) > 0.0_rp) then
+            call bdg_grand_potential(src, src%wk_local, mu_curr, kT, src%site_of, src%orb_of, src%spin_of, &
+                                     delta, chi, omega_s, paired=src%paired_local)
+            call bdg_grand_potential(src, src%wk_local, mu_curr, kT, src%site_of, src%orb_of, src%spin_of, &
+                                     delta*0.0_rp, chi*0.0_rp, omega_n, paired=src%paired_local)
+            if (rank == 0) call g_logger%info('bdg: Omega_S = '//real2str(omega_s, '(ES16.8)')//' Ry, dOmega = '// &
+                                              real2str(omega_s - omega_n, '(ES12.4)')//' Ry', __FILE__, __LINE__)
+         end if
+         if (bdg_input%find_tc) then
+            call bdg_find_tc(src, src%wk_local, mu_curr, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, src%spin_of, &
+                             bdg_input%tc_min, bdg_input%tc_max, bdg_input%tc_tol, tc_val, tc_found, paired=src%paired_local)
+            if (rank == 0) then
+               if (tc_found) then
+                  call g_logger%info('bdg: Tc = '//real2str(tc_val, '(F12.4)')//' K', __FILE__, __LINE__)
+               else
+                  call g_logger%warning('bdg: Tc not bracketed in ['//real2str(bdg_input%tc_min, '(F10.3)')//','// &
+                                        real2str(bdg_input%tc_max, '(F10.3)')//'] K', __FILE__, __LINE__)
+               end if
+            end if
          end if
       end if
 

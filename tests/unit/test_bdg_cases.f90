@@ -5,9 +5,9 @@ program test_bdg_cases
    use test_bdg_mod
    implicit none
 
-   character(len=4), parameter :: cases(13) = [character(len=4) :: 'o1', 'o1b', 'o2', 'o2x', 'o3', 'o4', 'kmat', 'dos', 'part', 'mix', 'ph', 'cheb', 'gpu']
-   logical, parameter :: expect_fatal(13) = [.false., .false., .false., .false., .false., .false., .false., .false., .true., .false., .false., .false., .false.]
-   character(len=1), parameter :: workdirs(13) = [character(len=1) :: '', '', '', '', '', '', '', '', '', '', '', '', '']
+   character(len=6), parameter :: cases(14) = [character(len=6) :: 'o1', 'o1b', 'o2', 'o2x', 'o3', 'o4', 'kmat', 'dos', 'part', 'mix', 'ph', 'cheb', 'gpu', 'thermo']
+   logical, parameter :: expect_fatal(14) = [.false., .false., .false., .false., .false., .false., .false., .false., .true., .false., .false., .false., .false., .false.]
+   character(len=1), parameter :: workdirs(14) = [character(len=1) :: '', '', '', '', '', '', '', '', '', '', '', '', '', '']
    character(len=64) :: which
    character(len=512) :: dir
 
@@ -44,6 +44,8 @@ program test_bdg_cases
          call test_bdg_cheb()
       case ('gpu')
          call test_bdg_gpu(trim(dir))
+      case ('thermo')
+         call test_bdg_thermo(trim(dir))
       case default
          write (*, '(a,a)') 'unknown sub-case ', trim(which)
          error stop 2
