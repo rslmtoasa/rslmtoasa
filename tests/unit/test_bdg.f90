@@ -504,4 +504,44 @@ contains
       call finish()
    end subroutine test_bdg_mix
 
+   !> Catches: wrong particle-hole conjugate sign/weights in (k,-k) halving for non-collinear (2n x 2n) H(k).
+   subroutine test_bdg_ph(dir)
+      character(len=*), intent(in) :: dir
+      character(len=512) :: mesh_rule, basis_rule, band_rule
+      integer :: nk, nh, norb, iu, niter
+      real(rp) :: mu, g, nel(2), dmax
+      real(rp) :: kt_a, h_a, delta_a, chi_a, n_up_a, n_dn_a, kt_b, h_b, delta_b, chi_b, n_up_b, n_dn_b
+      real(rp), allocatable :: e1(:), wk_half(:)
+      logical, allocatable :: pair_half(:)
+      complex(rp) :: delta(1, 1), chi(1, 1), h0(2, 2)
+      type(model_source) :: src
+      namelist /o2_inputs/ nk, mu, mesh_rule, basis_rule, norb, g, band_rule
+      namelist /o2_reference/ kt_a, h_a, delta_a, chi_a, n_up_a, n_dn_a, kt_b, h_b, delta_b, chi_b, n_up_b, n_dn_b
+
+      call read_tolerances(dir)
+      call read_o1_band(dir, e1, mu, g)
+      open (newunit=iu, file=dir//'/o2_zeeman.nml', status='old', action='read')
+      read (iu, nml=o2_inputs)
+      read (iu, nml=o2_reference)
+      close (iu)
+      nh = nk/2
+      allocate (src%eps(nk, 2), wk_half(nh), pair_half(nh))
+      src%eps(:, 1) = e1
+      src%eps(:, 2) = e1
+      h0 = (0.0_rp, 0.0_rp)
+      h0(1, 2) = -h_b
+      h0(2, 1) = -h_b
+      src%h0 = h0
+      wk_half = 1.0_rp/nk
+      pair_half = .true.
+      delta = (0.003_rp, 0.0_rp)
+      call bdg_iterate(src, wk_half, mu, kt_b, reshape([g], [1, 1, 1]), [1], [1, 1], [1, 1], [1, 2], &
+                       1.0_rp, 1.0e-15_rp, max_iter_budget, delta, chi, nel, niter, dmax, paired=pair_half)
+      call report('ph O2xb delta', rel(real(delta(1, 1), rp), delta_b), delta_rel)
+      call report('ph O2xb chi', rel(real(chi(1, 1), rp), chi_b), chi_rel)
+      call report('ph O2xb N_up+N_dn', abs(sum(nel) - n_up_b - n_dn_b), nel_abs)
+      call report('ph O2xb |Im delta|', abs(aimag(delta(1, 1))), delta_imag_abs)
+      call finish()
+   end subroutine test_bdg_ph
+
 end module test_bdg_mod

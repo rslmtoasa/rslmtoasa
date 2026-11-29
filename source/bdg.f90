@@ -49,9 +49,10 @@ module bdg_mod
    !> @brief Production source: H(k) and H(-k) from the reciprocal object on the share of this rank of its k mesh.
    type, extends(bdg_hamiltonian_source) :: bdg_reciprocal_source
       class(reciprocal), pointer :: reciprocal => null()
-      !> Fractional k points and weights owned by this rank.
+      !> Fractional k points, single-k weights, and (k, -k) pairing flag owned by this rank.
       real(rp), allocatable :: k_local(:, :), wk_local(:)
-      integer, allocatable :: type_of(:), site_of(:), orb_of(:), spin_of(:)
+      logical, allocatable :: paired_local(:)
+      integer, allocatable :: type_of(:), site_of(:), orb_of(:), spin_of(:), site_of_up(:)
       !> Optional cached H(+-k) in real cubic orbitals.
       logical :: cache_hk = .false.
       complex(rp), allocatable :: hk_cache(:, :, :), hmk_cache(:, :, :)
@@ -116,21 +117,33 @@ contains
       complex(rp), intent(in) :: delta(:, :), chi(:, :)
    end subroutine report_none
 
-   subroutine eigenpairs_none(this, ik, evals, evecs)
+   subroutine eigenpairs_none(this, ik, evals, evecs, ph_pair)
       class(bdg_hamiltonian_source), intent(inout) :: this
       integer, intent(in) :: ik
       real(rp), intent(in) :: evals(:)
       complex(rp), intent(in) :: evecs(:, :)
+      logical, intent(in), optional :: ph_pair
    end subroutine eigenpairs_none
 
-   subroutine source_eigenpairs(this, ik, evals, evecs)
+   subroutine source_eigenpairs(this, ik, evals, evecs, ph_pair)
       class(bdg_reciprocal_source), intent(inout) :: this
       integer, intent(in) :: ik
       real(rp), intent(in) :: evals(:)
       complex(rp), intent(in) :: evecs(:, :)
+      logical, intent(in), optional :: ph_pair
+      logical :: pair
 
-      if (this%dos_on) call bdg_dos_accumulate(evals, evecs, this%wk_local(ik), this%dos_energies, this%dos_sigma, &
-                                               this%site_of, this%type_of, this%dos)
+      if (.not. this%dos_on) return
+      pair = .false.
+      if (present(ph_pair)) pair = ph_pair
+      if (size(evals) == size(this%site_of)) then
+         ! Collinear n x n reduced Nambu block: u = spin-up (k), v = spin-down (-k).
+         call bdg_dos_accumulate(evals, evecs, this%wk_local(ik), this%dos_energies, this%dos_sigma, &
+                                 this%site_of_up, this%type_of, this%dos, ph_pair=.true.)
+      else
+         call bdg_dos_accumulate(evals, evecs, this%wk_local(ik), this%dos_energies, this%dos_sigma, &
+                                 this%site_of, this%type_of, this%dos, ph_pair=pair)
+      end if
    end subroutine source_eigenpairs
 
    !> @brief Sums the DOS over ranks.
@@ -143,15 +156,21 @@ contains
 #endif
    end subroutine source_dos_reduce
 
-   !> @brief Index maps a = (i-1)*nb + L + (sigma-1)*spin_off and the slice of this rank of the reciprocal k mesh.
+   !> @brief Index maps a = (i-1)*nb + L + (sigma-1)*spin_off and the (k, -k)-paired slice of this rank.
    subroutine source_init(this, recip)
       class(bdg_reciprocal_source), intent(inout) :: this
       class(reciprocal), target, intent(inout) :: recip
-      integer :: i, L, a, first, last, count
+      integer :: i, L, a, first, last, count, ik, nk_full, nk_uniq, j, idx_up
+      real(rp) :: kf(3), wsum
+      real(rp), allocatable :: k_uniq(:, :), wk_uniq(:)
+      logical, allocatable :: pair_uniq(:)
+      logical :: is_trim, keep
 
       this%reciprocal => recip
       allocate (this%site_of(nb*recip%lattice%nrec), this%orb_of(nb*recip%lattice%nrec), this%spin_of(nb*recip%lattice%nrec))
+      allocate (this%site_of_up(norb*recip%lattice%nrec))
       allocate (this%type_of(recip%lattice%nrec))
+      idx_up = 0
       do i = 1, recip%lattice%nrec
          this%type_of(i) = recip%lattice%ib(i)
          do L = 1, norb
@@ -159,14 +178,51 @@ contains
             this%site_of(a) = i
             this%orb_of(a) = L
             this%spin_of(a) = 1
+            idx_up = idx_up + 1
+            this%site_of_up(idx_up) = i
             this%site_of(a + spin_off) = i
             this%orb_of(a + spin_off) = L
             this%spin_of(a + spin_off) = 2
          end do
       end do
-      call g_parallel_context%split_range(recip%k_workset%nk_global, first, last, count)
-      this%k_local = recip%k_workset%points(:, first:last)
-      this%wk_local = recip%k_workset%weights(first:last)
+
+      ! Pair (k, -k) on the inversion-closed full BZ mesh (TRIM points stay unpaired).
+      nk_full = recip%k_workset%nk_global
+      allocate (k_uniq(3, nk_full), wk_uniq(nk_full), pair_uniq(nk_full))
+      nk_uniq = 0
+      wsum = 0.0_rp
+      do ik = 1, nk_full
+         kf = recip%k_workset%points(:, ik) - floor(recip%k_workset%points(:, ik) + 0.5_rp)
+         is_trim = .true.
+         keep = .true.
+         do j = 1, 3
+            if (abs(2.0_rp*kf(j) - nint(2.0_rp*kf(j))) > 1.0e-8_rp) then
+               is_trim = .false.
+               keep = (kf(j) > 0.0_rp)
+               exit
+            end if
+         end do
+         if (keep) then
+            nk_uniq = nk_uniq + 1
+            k_uniq(:, nk_uniq) = recip%k_workset%points(:, ik)
+            wk_uniq(nk_uniq) = recip%k_workset%weights(ik)
+            pair_uniq(nk_uniq) = .not. is_trim
+            wsum = wsum + merge(2.0_rp, 1.0_rp, pair_uniq(nk_uniq))*wk_uniq(nk_uniq)
+         end if
+      end do
+      if (abs(wsum - 1.0_rp) > 1.0e-10_rp) then
+         ! Mesh not cleanly paired (fallback to full list).
+         call g_parallel_context%split_range(nk_full, first, last, count)
+         this%k_local = recip%k_workset%points(:, first:last)
+         this%wk_local = recip%k_workset%weights(first:last)
+         allocate (this%paired_local(count))
+         this%paired_local = .false.
+      else
+         call g_parallel_context%split_range(nk_uniq, first, last, count)
+         this%k_local = k_uniq(:, first:last)
+         this%wk_local = wk_uniq(first:last)
+         this%paired_local = pair_uniq(first:last)
+      end if
       this%cache_hk = .false.
    end subroutine source_init
 
@@ -221,6 +277,19 @@ contains
          do m = 1, n
             ntot = ntot + this%wk_local(ik)*fermi_dirac_occupation(evals(m), mu, kT)
          end do
+         if (this%paired_local(ik)) then
+            if (this%cache_hk) then
+               hk = this%hmk_cache(:, :, ik)
+            else
+               call this%reciprocal%build_hamiltonian_at_kpoint(-this%k_local(:, ik), hk)
+            end if
+            call zheev('N', 'U', n, hk, n, evals, work, lwork, rwork, info)
+            if (info /= 0) call g_logger%fatal('[bdg.source_normal_electrons]: zheev failed with info='//int2str(info), &
+                                               __FILE__, __LINE__)
+            do m = 1, n
+               ntot = ntot + this%wk_local(ik)*fermi_dirac_occupation(evals(m), mu, kT)
+            end do
+         end if
       end do
 #ifdef USE_MPI
       if (numprocs > 1) call MPI_ALLREDUCE(MPI_IN_PLACE, ntot, 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
@@ -482,54 +551,84 @@ contains
    end subroutine bdg_assemble
 
    !> @brief Adds one k point (weight wk) to chi(norb, nsite) and to the electron counts nel(2) = (up, dn).
-   subroutine bdg_accumulate(evals, evecs, wk, kT, site_of, orb_of, spin_of, chi, nel)
+   !> @details When ph_pair is .true., also adds the particle-hole conjugate -k contribution (same weight wk).
+   subroutine bdg_accumulate(evals, evecs, wk, kT, site_of, orb_of, spin_of, chi, nel, ph_pair)
       real(rp), intent(in) :: evals(:), wk, kT
       complex(rp), intent(in) :: evecs(:, :)
       integer, intent(in) :: site_of(:), orb_of(:), spin_of(:)
       complex(rp), intent(inout) :: chi(:, :)
       real(rp), intent(inout) :: nel(2)
+      logical, intent(in), optional :: ph_pair
       integer :: n, a, b, m, partner_of(size(site_of))
       real(rp) :: f
+      logical :: pair
 
+      pair = .false.
+      if (present(ph_pair)) pair = ph_pair
       n = size(site_of)
       call build_partner_map(site_of, orb_of, spin_of, partner_of)
       do m = 1, size(evals)
          f = fermi_dirac_occupation(evals(m), 0.0_rp, kT)
          do a = 1, n
             nel(spin_of(a)) = nel(spin_of(a)) + wk*f*abs(evecs(a, m))**2
+            if (pair) nel(spin_of(a)) = nel(spin_of(a)) + wk*(1.0_rp - f)*abs(evecs(n + a, m))**2
             b = partner_of(a)
             if (b == 0) cycle
-            chi(orb_of(a), site_of(a)) = chi(orb_of(a), site_of(a)) &
-                                         + wk*evecs(a, m)*conjg(evecs(n + b, m))*(1.0_rp - f)
+            if (pair) then
+               chi(orb_of(a), site_of(a)) = chi(orb_of(a), site_of(a)) &
+                                            + wk*(evecs(a, m)*conjg(evecs(n + b, m)) &
+                                                  - evecs(b, m)*conjg(evecs(n + a, m)))*(1.0_rp - f)
+            else
+               chi(orb_of(a), site_of(a)) = chi(orb_of(a), site_of(a)) &
+                                            + wk*evecs(a, m)*conjg(evecs(n + b, m))*(1.0_rp - f)
+            end if
          end do
       end do
    end subroutine bdg_accumulate
 
    !> @brief Adds one k point (weight wk) to the DOS per type: dos(ie, t) += wk sum_n sum_{a in t} |u_{a,n}|^2 g(energies(ie) - E_n).
    !> @details u = evecs(1:nmat, :) is the electron part, g the normalized Gaussian of width sigma. evals and energies
-   !>          are measured from mu, in the same units as sigma.
-   subroutine bdg_dos_accumulate(evals, evecs, wk, energies, sigma, site_of, type_of, dos)
+   !>          are measured from mu, in the same units as sigma. When ph_pair is .true., also adds the hole-conjugate
+   !>          contribution |v_{a,n}|^2 g(energies(ie) + E_n).
+   subroutine bdg_dos_accumulate(evals, evecs, wk, energies, sigma, site_of, type_of, dos, ph_pair)
       real(rp), intent(in) :: evals(:), wk, energies(:), sigma
       complex(rp), intent(in) :: evecs(:, :)
       integer, intent(in) :: site_of(:), type_of(:)
       real(rp), intent(inout) :: dos(:, :)
-      integer :: m, a, t
+      logical, intent(in), optional :: ph_pair
+      integer :: m, a, t, ne_blk
       real(rp) :: wt(size(dos, 2)), g(size(energies)), inv_norm, e_lo, e_hi
+      logical :: pair
 
+      pair = .false.
+      if (present(ph_pair)) pair = ph_pair
+      ne_blk = size(site_of)
       inv_norm = 1.0_rp/(sigma*sqrt(2.0_rp*pi))
       e_lo = minval(energies) - 10.0_rp*sigma
       e_hi = maxval(energies) + 10.0_rp*sigma
       do m = 1, size(evals)
-         if (evals(m) < e_lo .or. evals(m) > e_hi) cycle
-         wt = 0.0_rp
-         do a = 1, size(site_of)
-            t = type_of(site_of(a))
-            wt(t) = wt(t) + abs(evecs(a, m))**2
-         end do
-         g = exp(-0.5_rp*((energies - evals(m))/sigma)**2)*inv_norm
-         do t = 1, size(dos, 2)
-            dos(:, t) = dos(:, t) + wk*wt(t)*g
-         end do
+         if (evals(m) >= e_lo .and. evals(m) <= e_hi) then
+            wt = 0.0_rp
+            do a = 1, ne_blk
+               t = type_of(site_of(a))
+               wt(t) = wt(t) + abs(evecs(a, m))**2
+            end do
+            g = exp(-0.5_rp*((energies - evals(m))/sigma)**2)*inv_norm
+            do t = 1, size(dos, 2)
+               dos(:, t) = dos(:, t) + wk*wt(t)*g
+            end do
+         end if
+         if (pair .and. -evals(m) >= e_lo .and. -evals(m) <= e_hi) then
+            wt = 0.0_rp
+            do a = 1, ne_blk
+               t = type_of(site_of(a))
+               wt(t) = wt(t) + abs(evecs(ne_blk + a, m))**2
+            end do
+            g = exp(-0.5_rp*((energies + evals(m))/sigma)**2)*inv_norm
+            do t = 1, size(dos, 2)
+               dos(:, t) = dos(:, t) + wk*wt(t)*g
+            end do
+         end if
       end do
    end subroutine bdg_dos_accumulate
 
@@ -600,13 +699,59 @@ contains
       hist_f(:, 1) = f
    end subroutine anderson_step
 
+   !> @brief Solves the reduced n x n collinear Nambu block (c_{k,up}, c^dag_{-k,dn}) and accumulates chi, nel, and eigenpairs.
+   subroutine solve_collinear_block(src, ik, hk, hmk, mu, kT, wk, delta, site_of, orb_of, up_idx, dn_idx, &
+                                    hred, evals_n, work_n, lwork_n, rwork_n, chi, nel)
+      class(bdg_hamiltonian_source), intent(inout) :: src
+      integer, intent(in) :: ik, site_of(:), orb_of(:), up_idx(:), dn_idx(:), lwork_n
+      complex(rp), intent(in) :: hk(:, :), hmk(:, :), delta(:, :)
+      real(rp), intent(in) :: mu, kT, wk
+      complex(rp), intent(inout) :: hred(:, :), work_n(:), chi(:, :)
+      real(rp), intent(inout) :: evals_n(:), rwork_n(:), nel(2)
+      integer :: nh, n, j, l, m, a, info
+      real(rp) :: f
+      external :: zheev
+
+      nh = size(up_idx)
+      n = 2*nh
+      hred = (0.0_rp, 0.0_rp)
+      do l = 1, nh
+         do j = 1, nh
+            hred(j, l) = hk(up_idx(j), up_idx(l))
+            hred(nh + j, nh + l) = -conjg(hmk(dn_idx(j), dn_idx(l)))
+         end do
+      end do
+      do j = 1, nh
+         a = up_idx(j)
+         hred(j, j) = hred(j, j) - mu
+         hred(nh + j, nh + j) = hred(nh + j, nh + j) + mu
+         hred(j, nh + j) = delta(orb_of(a), site_of(a))
+         hred(nh + j, j) = conjg(delta(orb_of(a), site_of(a)))
+      end do
+      call zheev('V', 'U', n, hred, n, evals_n, work_n, lwork_n, rwork_n, info)
+      if (info /= 0) call g_logger%fatal('[bdg.solve_collinear_block]: zheev failed with info='//int2str(info), &
+                                         __FILE__, __LINE__)
+      call src%eigenpairs(ik, evals_n, hred, ph_pair=.true.)
+      do m = 1, n
+         f = fermi_dirac_occupation(evals_n(m), 0.0_rp, kT)
+         do j = 1, nh
+            a = up_idx(j)
+            nel(1) = nel(1) + wk*f*abs(hred(j, m))**2
+            nel(2) = nel(2) + wk*(1.0_rp - f)*abs(hred(nh + j, m))**2
+            chi(orb_of(a), site_of(a)) = chi(orb_of(a), site_of(a)) &
+                                         + wk*hred(j, m)*conjg(hred(nh + j, m))*(1.0_rp - f)
+         end do
+      end do
+   end subroutine solve_collinear_block
+
    !> @brief Self-consistent loop in Delta: pass over all k, gap equation, linear or Anderson mixing.
    !> @details max_iter = 0 does one pass at the given delta and leaves delta unchanged. chi and nel are those of
    !>          the last pass; dmax is max|delta_new - delta_old| of the last iteration.
    !>          Optional anderson_m > 0 enables Anderson acceleration (default 0 = linear).
    !>          Optional tol_rel > 0 requires max|dDelta| < tol_rel * max|Delta_new| (or decay max|Delta_new| < tol).
+   !>          Optional paired(ik) = .true. indicates k_ik represents both k and -k (each with weight wk(ik)).
    subroutine bdg_iterate(src, wk, mu, kT, kmat, type_of, site_of, orb_of, spin_of, mix, tol, max_iter, &
-                          delta, chi, nel, niter, dmax, anderson_m, tol_rel)
+                          delta, chi, nel, niter, dmax, anderson_m, tol_rel, paired)
       class(bdg_hamiltonian_source), intent(inout) :: src
       real(rp), intent(in) :: wk(:), mu, kT, kmat(:, :, :), mix, tol
       integer, intent(in) :: type_of(:), site_of(:), orb_of(:), spin_of(:), max_iter
@@ -616,12 +761,14 @@ contains
       integer, intent(out) :: niter
       integer, intent(in), optional :: anderson_m
       real(rp), intent(in), optional :: tol_rel
-      complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), delta_new(:, :), work(:)
-      real(rp), allocatable :: evals(:), rwork(:), xvec(:), fvec(:), xnext(:), hist_x(:, :), hist_f(:, :)
+      logical, intent(in), optional :: paired(:)
+      complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), hred(:, :), delta_new(:, :), work(:), work_n(:)
+      real(rp), allocatable :: evals(:), evals_n(:), rwork(:), rwork_n(:), xvec(:), fvec(:), xnext(:), hist_x(:, :), hist_f(:, :)
+      integer, allocatable :: partner_of(:), up_idx(:), dn_idx(:)
       complex(rp) :: wquery(1)
-      real(rp) :: trel, dnorm
-      integer :: n, n2, nd, ik, lwork, info, m_and, n_hist
-      logical :: converged
+      real(rp) :: trel, dnorm, spin_offdiag
+      integer :: n, n2, nh, nd, ik, a, j, l, lwork, lwork_n, info, m_and, n_hist
+      logical :: converged, is_pair, is_collinear
       external :: zheev
 
       n = size(site_of)
@@ -631,12 +778,34 @@ contains
       if (present(anderson_m)) m_and = max(0, anderson_m)
       trel = 0.0_rp
       if (present(tol_rel)) trel = max(0.0_rp, tol_rel)
+
+      allocate (partner_of(n))
+      call build_partner_map(site_of, orb_of, spin_of, partner_of)
+      nh = count(partner_of > 0)
+      allocate (up_idx(nh), dn_idx(nh))
+      j = 0
+      do a = 1, n
+         if (partner_of(a) > 0) then
+            j = j + 1
+            up_idx(j) = a
+            dn_idx(j) = partner_of(a)
+         end if
+      end do
+
       allocate (hk(n, n), hmk(n, n), hbdg(n2, n2), evals(n2), delta_new(size(delta, 1), size(delta, 2)))
       allocate (rwork(max(1, 3*n2 - 2)))
-      if (m_and > 0) allocate (xvec(2*nd), fvec(2*nd), xnext(2*nd), hist_x(2*nd, m_and), hist_f(2*nd, m_and))
       call zheev('V', 'U', n2, hbdg, n2, evals, wquery, -1, rwork, info)
       lwork = max(1, int(real(wquery(1), rp)))
       allocate (work(lwork))
+
+      if (2*nh == n) then
+         allocate (hred(n, n), evals_n(n), rwork_n(max(1, 3*n - 2)))
+         call zheev('V', 'U', n, hred, n, evals_n, wquery, -1, rwork_n, info)
+         lwork_n = max(1, int(real(wquery(1), rp)))
+         allocate (work_n(lwork_n))
+      end if
+
+      if (m_and > 0) allocate (xvec(2*nd), fvec(2*nd), xnext(2*nd), hist_x(2*nd, m_and), hist_f(2*nd, m_and))
       niter = 0
       n_hist = 0
       dmax = 0.0_rp
@@ -644,13 +813,34 @@ contains
          chi = (0.0_rp, 0.0_rp)
          nel = 0.0_rp
          do ik = 1, size(wk)
+            is_pair = .false.
+            if (present(paired)) is_pair = paired(ik)
             call src%hk(ik, hk, hmk)
-            call bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, hbdg)
-            call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
-            if (info /= 0) call g_logger%fatal('[bdg.bdg_iterate]: zheev failed with info='//int2str(info), &
-                                               __FILE__, __LINE__)
-            call src%eigenpairs(ik, evals, hbdg)
-            call bdg_accumulate(evals, hbdg, wk(ik), kT, site_of, orb_of, spin_of, chi, nel)
+            is_collinear = .false.
+            if (2*nh == n) then
+               spin_offdiag = 0.0_rp
+               do l = 1, nh
+                  do j = 1, nh
+                     spin_offdiag = max(spin_offdiag, abs(hk(up_idx(j), dn_idx(l))), abs(hmk(up_idx(j), dn_idx(l))))
+                  end do
+               end do
+               is_collinear = (spin_offdiag <= 1.0e-15_rp)
+            end if
+            if (is_collinear) then
+               call solve_collinear_block(src, ik, hk, hmk, mu, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
+                                          hred, evals_n, work_n, lwork_n, rwork_n, chi, nel)
+               if (is_pair) then
+                  call solve_collinear_block(src, ik, hmk, hk, mu, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
+                                             hred, evals_n, work_n, lwork_n, rwork_n, chi, nel)
+               end if
+            else
+               call bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, hbdg)
+               call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
+               if (info /= 0) call g_logger%fatal('[bdg.bdg_iterate]: zheev failed with info='//int2str(info), &
+                                                  __FILE__, __LINE__)
+               call src%eigenpairs(ik, evals, hbdg, ph_pair=is_pair)
+               call bdg_accumulate(evals, hbdg, wk(ik), kT, site_of, orb_of, spin_of, chi, nel, ph_pair=is_pair)
+            end if
          end do
          call src%reduce(chi, nel)
          if (max_iter == 0) exit
