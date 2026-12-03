@@ -1039,6 +1039,8 @@ extern "C" int rsrec_set_grid(rsrec_ctx *c, const int *coords,
                               int use_structured) {
     if (!c->have_h) FAIL("set_grid: call set_hamiltonian first");
     if (!use_structured) { c->use_struct = false; return 0; }
+    /* struct_apply launches nb*nb threads per block (limit 1024). */
+    if (c->nb > 32) FAIL("set_grid: structured backend needs nb <= 32");
     const int kk = c->kk, nb = c->nb;
     const size_t bb = (size_t)nb * nb;
 
