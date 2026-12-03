@@ -548,18 +548,87 @@ contains
       call finish()
    end subroutine test_bdg_ph
 
-   !> Exact finite-cluster oracle for real-space Chebyshev BdG: 4-site chain with hopping, Zeeman, SOC, and inhomogeneous complex Delta.
+   !> Real-space BdG matrix written independently of bdg_assemble. Site s holds nb_c = 2*norb orbitals (spin up
+   !> 1:norb, spin down norb+1:2*norb). H_BdG = [[H - mu, D], [D^H, mu - H^*]] with D(up L s, dn L s) = Delta(L, s)
+   !> and D(dn L s, up L s) = -Delta(L, s).
+   subroutine ed_bdg_matrix(h_full, mu, delta_site, nb_c, h_bdg)
+      complex(rp), intent(in) :: h_full(:, :), delta_site(:, :)
+      real(rp), intent(in) :: mu
+      integer, intent(in) :: nb_c
+      complex(rp), intent(out) :: h_bdg(:, :)
+      integer :: n_tot, norb, s, L, p, q
+
+      n_tot = size(h_full, 1)
+      norb = nb_c/2
+      h_bdg = (0.0_rp, 0.0_rp)
+      h_bdg(1:n_tot, 1:n_tot) = h_full
+      h_bdg(n_tot + 1:, n_tot + 1:) = -conjg(h_full)
+      do p = 1, n_tot
+         h_bdg(p, p) = h_bdg(p, p) - mu
+         h_bdg(n_tot + p, n_tot + p) = h_bdg(n_tot + p, n_tot + p) + mu
+      end do
+      do s = 1, size(delta_site, 2)
+         do L = 1, norb
+            p = (s - 1)*nb_c + L
+            q = (s - 1)*nb_c + norb + L
+            h_bdg(p, n_tot + q) = delta_site(L, s)
+            h_bdg(q, n_tot + p) = -delta_site(L, s)
+            h_bdg(n_tot + q, p) = conjg(delta_site(L, s))
+            h_bdg(n_tot + p, q) = -conjg(delta_site(L, s))
+         end do
+      end do
+   end subroutine ed_bdg_matrix
+
+   !> Full-cluster BdG reference for the real-space Chebyshev checks: ed_bdg_matrix diagonalized with LAPACK and
+   !> occupied with an explicit Fermi function (no BdG kernel or fermi_dirac_occupation).
+   !> chi(L, s) = sum_m u_up(m) v_dn(m)^* (1 - f(E_m)), nel(:, s) = sum_m f(E_m) |u_(up, dn)(m)|^2.
+   subroutine ed_bdg_reference(h_full, mu, kT, delta_site, nb_c, chi, nel, min_abs_eval)
+      complex(rp), intent(in) :: h_full(:, :), delta_site(:, :)
+      real(rp), intent(in) :: mu, kT
+      integer, intent(in) :: nb_c
+      complex(rp), intent(out) :: chi(:, :)
+      real(rp), intent(out) :: nel(:, :)
+      real(rp), intent(out), optional :: min_abs_eval
+      complex(rp), allocatable :: h_bdg(:, :)
+      real(rp), allocatable :: evals(:)
+      integer :: n_tot, norb, s, L, p, q, m
+      real(rp) :: f
+
+      n_tot = size(h_full, 1)
+      norb = nb_c/2
+      allocate (h_bdg(2*n_tot, 2*n_tot), evals(2*n_tot))
+      call ed_bdg_matrix(h_full, mu, delta_site, nb_c, h_bdg)
+      call hermitian_eigensystem(h_bdg, evals)
+      if (present(min_abs_eval)) min_abs_eval = minval(abs(evals))
+      chi = (0.0_rp, 0.0_rp)
+      nel = 0.0_rp
+      do m = 1, 2*n_tot
+         f = 1.0_rp/(1.0_rp + exp(evals(m)/kT))
+         do s = 1, size(delta_site, 2)
+            do L = 1, norb
+               p = (s - 1)*nb_c + L
+               q = (s - 1)*nb_c + norb + L
+               nel(1, s) = nel(1, s) + f*abs(h_bdg(p, m))**2
+               nel(2, s) = nel(2, s) + f*abs(h_bdg(q, m))**2
+               chi(L, s) = chi(L, s) + h_bdg(p, m)*conjg(h_bdg(n_tot + q, m))*(1.0_rp - f)
+            end do
+         end do
+      end do
+   end subroutine ed_bdg_reference
+
+   !> Finite-cluster reference for real-space Chebyshev BdG: 4-site chain with hopping, Zeeman, SOC, and inhomogeneous complex Delta.
+   !> Reference: ed_bdg_reference (full-cluster diagonalization written in this file, independent of the BdG kernels).
    subroutine test_bdg_cheb()
       integer, parameter :: kk = 4, norb_c = 2, nb_c = 4, n_tot = kk*nb_c, n_mom = 200, n_mom_j = 400, ne_dos = 101
       complex(rp) :: hall_c(nb_c, nb_c, 3, kk), ee_c(nb_c, nb_c, 1, 1)
-      complex(rp) :: delta_site(norb_c, kk), h_full(n_tot, n_tot), h_bdg(2*n_tot, 2*n_tot)
-      complex(rp) :: evecs(2*n_tot, 2*n_tot), mu_mom(2*nb_c, 2*nb_c, n_mom), mu_mom_j(2*nb_c, 2*nb_c, n_mom_j)
-      complex(rp) :: chi_exact(norb_c, kk), chi_cheb(norb_c, kk), chi_jack(norb_c, kk)
-      real(rp) :: evals(2*n_tot), coeffs(n_mom), coeffs_j(n_mom_j), nel_exact(2, kk), nel_cheb(2, kk), nel_jack(2, kk)
+      complex(rp) :: delta_site(norb_c, kk), h_full(n_tot, n_tot)
+      complex(rp) :: mu_mom(2*nb_c, 2*nb_c, n_mom), mu_mom_j(2*nb_c, 2*nb_c, n_mom_j)
+      complex(rp) :: chi_ed(norb_c, kk), chi_cheb(norb_c, kk), chi_jack(norb_c, kk)
+      real(rp) :: coeffs(n_mom), coeffs_j(n_mom_j), nel_ed(2, kk), nel_cheb(2, kk), nel_jack(2, kk)
       real(rp) :: energies(ne_dos), dos_i(ne_dos)
-      integer :: nn(kk, 3), iz(kk), site_of(n_tot), orb_of(n_tot), spin_of(n_tot)
-      integer :: s, p, q, L, m, idx, ie
-      real(rp) :: mu, kT, a, f, err_chi, err_nel, err_chi_j, min_dos, scale_chi
+      integer :: nn(kk, 3), iz(kk)
+      integer :: s, m, idx, ie
+      real(rp) :: mu, kT, a, err_chi, err_nel, err_chi_j, min_dos, scale_chi
       complex(rp) :: hop(nb_c, nb_c)
 
       mu = 0.08_rp
@@ -610,7 +679,7 @@ contains
       delta_site(2, :) = [cmplx(0.03_rp, -0.01_rp, rp), cmplx(0.07_rp, 0.02_rp, rp), &
                           cmplx(0.05_rp, -0.02_rp, rp), cmplx(0.01_rp, 0.04_rp, rp)]
 
-      ! Assemble full exact N_tot x N_tot normal Hamiltonian and 2*N_tot BdG matrix
+      ! Full N_tot x N_tot normal Hamiltonian and 2*N_tot BdG matrix
       h_full = (0.0_rp, 0.0_rp)
       do s = 1, kk
          h_full((s - 1)*nb_c + 1:s*nb_c, (s - 1)*nb_c + 1:s*nb_c) = hall_c(:, :, 1, s)
@@ -619,37 +688,9 @@ contains
             h_full((s - 1)*nb_c + 1:s*nb_c, (idx - 1)*nb_c + 1:idx*nb_c) = hall_c(:, :, m, s)
          end do
       end do
-      idx = 0
-      do s = 1, kk
-         do q = 1, 2
-            do L = 1, norb_c
-               idx = idx + 1
-               site_of(idx) = s
-               orb_of(idx) = L
-               spin_of(idx) = q
-            end do
-         end do
-      end do
-      call bdg_assemble(h_full, h_full, mu, delta_site, site_of, orb_of, spin_of, h_bdg)
-      evecs = h_bdg
-      call hermitian_eigensystem(evecs, evals)
+      call ed_bdg_reference(h_full, mu, kT, delta_site, nb_c, chi_ed, nel_ed)
 
-      chi_exact = (0.0_rp, 0.0_rp)
-      nel_exact = 0.0_rp
-      do m = 1, 2*n_tot
-         f = fermi_dirac_occupation(evals(m), 0.0_rp, kT)
-         do s = 1, kk
-            do L = 1, norb_c
-               p = (s - 1)*nb_c + L
-               q = (s - 1)*nb_c + norb_c + L
-               nel_exact(1, s) = nel_exact(1, s) + f*abs(evecs(p, m))**2
-               nel_exact(2, s) = nel_exact(2, s) + f*abs(evecs(q, m))**2
-               chi_exact(L, s) = chi_exact(L, s) + evecs(p, m)*conjg(evecs(n_tot + q, m))*(1.0_rp - f)
-            end do
-         end do
-      end do
-
-      ! Real-space Chebyshev: undamped (exponentially exact for smooth kT = 0.05 Ry) + Jackson (positive LDOS)
+      ! Real-space Chebyshev: undamped (converges exponentially for smooth kT = 0.05 Ry) + Jackson (positive LDOS)
       a = bdg_rs_gershgorin_scale(ee_c, hall_c, nn, iz, kk, kk, mu, delta_site)
       call bdg_cheb_fermi_coeffs(a, kT, n_mom, 'none', coeffs)
       call bdg_cheb_fermi_coeffs(a, kT, n_mom_j, 'jackson', coeffs_j)
@@ -666,10 +707,10 @@ contains
          min_dos = min(min_dos, minval(dos_i))
       end do
 
-      scale_chi = maxval(abs(chi_exact))
-      err_chi = maxval(abs(chi_cheb - chi_exact))/scale_chi
-      err_nel = maxval(abs(nel_cheb - nel_exact))
-      err_chi_j = maxval(abs(chi_jack - chi_exact))/scale_chi
+      scale_chi = maxval(abs(chi_ed))
+      err_chi = maxval(abs(chi_cheb - chi_ed))/scale_chi
+      err_nel = maxval(abs(nel_cheb - nel_ed))
+      err_chi_j = maxval(abs(chi_jack - chi_ed))/scale_chi
       call report('cheb undamped chi rel', err_chi, 1.0e-11_rp)
       call report('cheb undamped nel abs', err_nel, 1.0e-11_rp)
       call report('cheb jackson chi rel', err_chi_j, 2.0e-3_rp)
@@ -677,16 +718,16 @@ contains
       call finish()
    end subroutine test_bdg_cheb
 
-   !> Verifies Stage 4 batched GPU/OpenMP solver parity on O2x (with ph halving) and Nambu real-space block assembly.
+   !> Stage 4: use_gpu k-space loop on O2xb (with ph halving) against the O2 oracle, and the Nambu real-space block builder.
    subroutine test_bdg_gpu(dir)
       character(len=*), intent(in) :: dir
       character(len=512) :: mesh_rule, basis_rule, band_rule
-      integer :: nk, nh, norb, iu, niter_s, niter_g
-      real(rp) :: mu, g, nel_s(2), nel_g(2), dmax_s, dmax_g
+      integer :: nk, nh, norb, iu, niter_g
+      real(rp) :: mu, g, nel_g(2), dmax_g
       real(rp) :: kt_a, h_a, delta_a, chi_a, n_up_a, n_dn_a, kt_b, h_b, delta_b, chi_b, n_up_b, n_dn_b
       real(rp), allocatable :: e1(:), wk_half(:)
       logical, allocatable :: pair_half(:)
-      complex(rp) :: delta_s(1, 1), delta_g(1, 1), chi_s(1, 1), chi_g(1, 1), h0(2, 2)
+      complex(rp) :: delta_g(1, 1), chi_g(1, 1), h0(2, 2)
       complex(rp) :: ee_c(4, 4, 1, 1), hall_c(4, 4, 1, 0), d_type(2, 1), d_loc(2, 1), h_ref(8, 8)
       complex(rp), allocatable :: ee_nambu(:, :, :, :), hall_nambu(:, :, :, :)
       type(model_source) :: src
@@ -710,20 +751,17 @@ contains
       wk_half = 1.0_rp/nk
       pair_half = .true.
 
-      delta_s = (0.003_rp, 0.0_rp)
+      ! use_gpu = .true. on (k, -k)-halved O2xb against the O2 oracle values (cuSOLVER when a device is present,
+      ! otherwise the CPU path). Catches a batched solve or chunking error that shifts Delta, chi or N.
       delta_g = (0.003_rp, 0.0_rp)
-      call bdg_iterate(src, wk_half, mu, kt_b, reshape([g], [1, 1, 1]), [1], [1, 1], [1, 1], [1, 2], &
-                       0.5_rp, 1.0e-14_rp, max_iter_budget, delta_s, chi_s, nel_s, niter_s, dmax_s, &
-                       anderson_m=5, paired=pair_half)
       call bdg_iterate(src, wk_half, mu, kt_b, reshape([g], [1, 1, 1]), [1], [1, 1], [1, 1], [1, 2], &
                        0.5_rp, 1.0e-14_rp, max_iter_budget, delta_g, chi_g, nel_g, niter_g, dmax_g, &
                        anderson_m=5, paired=pair_half, use_gpu=.true.)
+      call report('gpu O2xb delta', rel(real(delta_g(1, 1), rp), delta_b), delta_rel)
+      call report('gpu O2xb chi', rel(real(chi_g(1, 1), rp), chi_b), chi_rel)
+      call report('gpu O2xb N_up + N_dn', abs(sum(nel_g) - n_up_b - n_dn_b), nel_abs)
 
-      call report('gpu batch O2xb delta diff', abs(delta_g(1, 1) - delta_s(1, 1))/abs(delta_s(1, 1)), 1.0e-12_rp)
-      call report('gpu batch O2xb chi diff', abs(chi_g(1, 1) - chi_s(1, 1))/abs(chi_s(1, 1)), 1.0e-12_rp)
-      call report('gpu batch O2xb nel diff', maxval(abs(nel_g - nel_s)), 1.0e-12_rp)
-
-      ! Verify Nambu real-space GPU block builder matches bdg_assemble identically
+      ! Nambu real-space block builder against the independent ed_bdg_matrix
       ee_c = (0.0_rp, 0.0_rp)
       ee_c(1, 1, 1, 1) = cmplx(-0.2_rp, 0.0_rp, rp)
       ee_c(2, 2, 1, 1) = cmplx( 0.1_rp, 0.0_rp, rp)
@@ -734,8 +772,8 @@ contains
       d_type(:, 1) = [cmplx(0.05_rp, -0.02_rp, rp), cmplx(0.03_rp, 0.04_rp, rp)]
       d_loc = d_type
       call bdg_rs_build_nambu_blocks(4, 2, ee_c, hall_c, [1], 0, 0.07_rp, d_type, d_loc, ee_nambu, hall_nambu)
-      call bdg_assemble(ee_c(:, :, 1, 1), ee_c(:, :, 1, 1), 0.07_rp, d_type, [1, 1, 1, 1], [1, 2, 1, 2], [1, 1, 2, 2], h_ref)
-      call report('gpu nambu block vs assemble', maxval(abs(ee_nambu(:, :, 1, 1) - h_ref)), 1.0e-15_rp)
+      call ed_bdg_matrix(ee_c(:, :, 1, 1), 0.07_rp, d_type, 4, h_ref)
+      call report('gpu nambu block vs ed_bdg_matrix', maxval(abs(ee_nambu(:, :, 1, 1) - h_ref)), 1.0e-15_rp)
       call report('gpu nambu block hermitian', &
                   maxval(abs(ee_nambu(:, :, 1, 1) - conjg(transpose(ee_nambu(:, :, 1, 1))))), 1.0e-15_rp)
       call finish()
@@ -797,7 +835,7 @@ contains
                                site_of, orb_of, spin_of, d_pert*0.0_rp, om_m)
       call report('thermo dOmega(T>Tc) > 0', merge(0.0_rp, 1.0_rp, (om_p - om_m) > 1.0e-8_rp), 0.5_rp)
 
-      ! (2) Linearized-gap Tc finder against exact O1 ktc
+      ! (2) Linearized-gap Tc finder against the O1 ktc reference
       tc_ref = ktc/kB_Ry_per_K
       call bdg_find_tc(src, spread(1.0_rp/nk, 1, nk), mu, reshape([g], [1, 1, 1]), [1], site_of, orb_of, spin_of, &
                        0.2_rp*tc_ref, 2.0_rp*tc_ref, 1.0e-4_rp*tc_ref, tc_k, found)
@@ -835,7 +873,7 @@ contains
       call finish()
    end subroutine test_bdg_thermo
 
-   !> Stage 6.1 oracle: odd-frequency triplet spectral function symmetry (F_0 odd in E; F_z, F_uu, F_dd even in E).
+   !> Stage 6.1 check: odd-frequency triplet spectral function symmetry (F_0 odd in E; F_z, F_uu, F_dd even in E).
    subroutine test_bdg_trip()
       integer, parameter :: ne = 41
       real(rp) :: energies(ne), evals(4), sigma, odd_err, even_err_z, even_err_u
@@ -891,16 +929,16 @@ contains
       call finish()
    end subroutine test_bdg_trip
 
-   !> Stage 6.2 oracle: Real-space Chebyshev BdG Yu-Shiba-Rusinov magnetic impurity in a 7-site superconducting host.
+   !> Stage 6.2 check: Real-space Chebyshev BdG Yu-Shiba-Rusinov magnetic impurity in a 7-site superconducting host.
    subroutine test_bdg_ysr()
       integer, parameter :: kk = 7, norb_c = 1, nb_c = 2, n_tot = kk*nb_c, n_mom = 400, ne_dos = 101
       complex(rp) :: hall_c(nb_c, nb_c, 3, kk), ee_c(nb_c, nb_c, 1, 1), delta_site(norb_c, kk)
-      complex(rp) :: h_full(n_tot, n_tot), h_bdg(2*n_tot, 2*n_tot), evecs(2*n_tot, 2*n_tot)
-      complex(rp) :: mu_mom(2*nb_c, 2*nb_c, n_mom), chi_exact(norb_c, kk), chi_cheb(norb_c, kk)
-      real(rp) :: evals(2*n_tot), coeffs(n_mom), nel_cheb(2, kk), energies(ne_dos), dos_imp(ne_dos), dos_host(ne_dos)
-      integer :: nn(kk, 3), iz(kk), site_of(n_tot), orb_of(n_tot), spin_of(n_tot)
-      integer :: s, p, q, m, idx, ie
-      real(rp) :: mu, kT, a, f, d0, j_imp, err_chi, min_eval
+      complex(rp) :: h_full(n_tot, n_tot), mu_mom(2*nb_c, 2*nb_c, n_mom), chi_ed(norb_c, kk), chi_cheb(norb_c, kk)
+      complex(rp) :: chi_host(norb_c)
+      real(rp) :: coeffs(n_mom), nel_cheb(2, kk), nel_ed(2, kk), nel_host(2), energies(ne_dos), dos_imp(ne_dos), dos_host(ne_dos)
+      integer :: nn(kk, 3), iz(kk)
+      integer :: s, m, idx, ie
+      real(rp) :: mu, kT, a, d0, j_imp, err_chi, min_eval
 
       mu = 0.0_rp
       kT = 0.02_rp
@@ -928,7 +966,7 @@ contains
       hall_c(2, 2, 1, 4) = cmplx( j_imp, 0.0_rp, rp)
       delta_site = cmplx(d0, 0.0_rp, rp)
 
-      ! Exact diagonalization reference
+      ! Full-cluster diagonalization reference
       h_full = (0.0_rp, 0.0_rp)
       do s = 1, kk
          h_full((s - 1)*nb_c + 1:s*nb_c, (s - 1)*nb_c + 1:s*nb_c) = hall_c(:, :, 1, s)
@@ -937,24 +975,7 @@ contains
             h_full((s - 1)*nb_c + 1:s*nb_c, (idx - 1)*nb_c + 1:idx*nb_c) = hall_c(:, :, m, s)
          end do
       end do
-      idx = 0
-      do s = 1, kk
-         do q = 1, 2
-            idx = idx + 1; site_of(idx) = s; orb_of(idx) = 1; spin_of(idx) = q
-         end do
-      end do
-      call bdg_assemble(h_full, h_full, mu, delta_site, site_of, orb_of, spin_of, h_bdg)
-      evecs = h_bdg
-      call hermitian_eigensystem(evecs, evals)
-      min_eval = minval(abs(evals))
-      chi_exact = (0.0_rp, 0.0_rp)
-      do m = 1, 2*n_tot
-         f = fermi_dirac_occupation(evals(m), 0.0_rp, kT)
-         do s = 1, kk
-            p = (s - 1)*nb_c + 1; q = (s - 1)*nb_c + 2
-            chi_exact(1, s) = chi_exact(1, s) + evecs(p, m)*conjg(evecs(n_tot + q, m))*(1.0_rp - f)
-         end do
-      end do
+      call ed_bdg_reference(h_full, mu, kT, delta_site, nb_c, chi_ed, nel_ed, min_eval)
 
       ! Real-space Chebyshev BdG across all 7 sites
       a = bdg_rs_gershgorin_scale(ee_c, hall_c, nn, iz, kk, kk, mu, delta_site)
@@ -970,14 +991,14 @@ contains
             call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, 'none', norb_c, chi_cheb(:, s), nel_cheb(:, s))
          end if
       end do
-      err_chi = maxval(abs(chi_cheb - chi_exact))/maxval(abs(chi_exact))
+      err_chi = maxval(abs(chi_cheb - chi_ed))/maxval(abs(chi_ed))
       ! Clean host (J_imp = 0) LDOS at the same center site 4
       hall_c(1, 1, 1, 4) = (0.0_rp, 0.0_rp)
       hall_c(2, 2, 1, 4) = (0.0_rp, 0.0_rp)
       call bdg_rs_cheb_site_moments(4, nb_c, norb_c, ee_c, hall_c, nn, iz, kk, kk, mu, delta_site, a, n_mom, mu_mom)
-      call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, 'jackson', norb_c, chi_exact(:, 4), nel_cheb(:, 4), energies, dos_host)
+      call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, 'jackson', norb_c, chi_host, nel_host, energies, dos_host)
 
-      call report('ysr cheb vs exact chi', err_chi, 1.0e-10_rp)
+      call report('ysr cheb vs ED chi', err_chi, 1.0e-10_rp)
       call report('ysr impurity chi suppressed', merge(0.0_rp, 1.0_rp, abs(chi_cheb(1, 4)) < abs(chi_cheb(1, 1))), 0.5_rp)
       call report('ysr in-gap bound state', merge(0.0_rp, 1.0_rp, min_eval < d0), 0.5_rp)
       call report('ysr imp in-gap LDOS > host', &
