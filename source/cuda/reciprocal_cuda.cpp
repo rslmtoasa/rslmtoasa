@@ -388,6 +388,12 @@ extern "C" int rslmto_reciprocal_cuda_set_solver_strategy(
         set_error("rslmto_reciprocal_cuda_set_solver_strategy: unknown strategy");
         return 1;
     }
+#ifndef RSLMTO_HAVE_XSYEV_BATCHED
+    if (strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEV_BATCHED) {
+        set_error("rslmto_reciprocal_cuda_set_solver_strategy: cusolverDnXsyevBatched not in this CUDA toolkit");
+        return 1;
+    }
+#endif
     context->solver_strategy = strategy;
     return 0;
 }
@@ -426,6 +432,7 @@ static int query_lwork(rslmto_reciprocal_cuda_context *context, int strategy, in
         status = cusolverDnZheevjBatched_bufferSize(
             context->solver, jobz, CUBLAS_FILL_MODE_UPPER, n, context->device_hamiltonians, n,
             context->device_eigenvalues, lwork, context->jacobi_params, batch_size);
+#ifdef RSLMTO_HAVE_XSYEV_BATCHED
     } else if (strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEV_BATCHED) {
         name = "cusolverDnXsyevBatched_bufferSize";
         status = CUSOLVER_STATUS_SUCCESS;
@@ -439,6 +446,7 @@ static int query_lwork(rslmto_reciprocal_cuda_context *context, int strategy, in
         *lwork = static_cast<int>(std::max<std::size_t>(1, (device_bytes + sizeof(cuDoubleComplex) - 1) /
                                                                sizeof(cuDoubleComplex)));
         context->host_work.resize(host_bytes);
+#endif
     } else {
         name = "cusolverDnZheevd_bufferSize";
         status = cusolverDnZheevd_bufferSize(
@@ -624,6 +632,7 @@ extern "C" int rslmto_reciprocal_cuda_solve_zheevd_batch(
             CUBLAS_FILL_MODE_UPPER, n, device_matrices, n,
             context->device_eigenvalues, context->device_work, context->workspace_lwork,
             context->device_info, context->jacobi_params, batch_size);
+#ifdef RSLMTO_HAVE_XSYEV_BATCHED
     } else if (strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEV_BATCHED) {
         solver_status = cusolverDnXsyevBatched(
             context->solver, context->xsyev_params,
@@ -633,6 +642,7 @@ extern "C" int rslmto_reciprocal_cuda_solve_zheevd_batch(
             static_cast<std::size_t>(context->workspace_lwork) * sizeof(cuDoubleComplex),
             context->host_work.empty() ? nullptr : context->host_work.data(), context->host_work.size(),
             context->device_info, batch_size);
+#endif
     } else {
         for (int ibatch = 0; ibatch < batch_size; ++ibatch) {
             solver_status = cusolverDnZheevd(

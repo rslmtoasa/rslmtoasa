@@ -168,6 +168,16 @@ if(ENABLE_CUDA_RECIPROCAL)
     )
     target_compile_features(rslmto_reciprocal_cuda PUBLIC cxx_std_11)
     target_link_libraries(rslmto_reciprocal_cuda PUBLIC CUDA::cudart CUDA::cusolver)
+    # cusolverDnXsyevBatched is missing from older toolkits; without it the
+    # batched any-n strategy is refused and callers fall back to Zheevd.
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_REQUIRED_INCLUDES ${CUDAToolkit_INCLUDE_DIRS})
+    check_cxx_source_compiles("#include <cusolverDn.h>
+int main() { return (int)(sizeof(&cusolverDnXsyevBatched) == 0); }" RSLMTO_HAVE_XSYEV_BATCHED)
+    unset(CMAKE_REQUIRED_INCLUDES)
+    if(RSLMTO_HAVE_XSYEV_BATCHED)
+        target_compile_definitions(rslmto_reciprocal_cuda PRIVATE RSLMTO_HAVE_XSYEV_BATCHED)
+    endif()
     target_compile_definitions(${PROJECT_NAME} PRIVATE USE_CUDA_RECIPROCAL)
     target_link_libraries(${PROJECT_NAME} PRIVATE rslmto_reciprocal_cuda)
 endif()

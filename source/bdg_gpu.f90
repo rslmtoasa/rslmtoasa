@@ -188,6 +188,8 @@ contains
             rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheevj_batched)
          else if (nbatch > 1) then
             rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheev_batched)
+            ! Older CUDA toolkits lack XsyevBatched: use the serial Zheevd loop.
+            if (rc /= 0_c_int) rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheevd_serial)
          else
             rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheevd_serial)
          end if
