@@ -244,26 +244,48 @@ if (abs(soc_nbdg - soc_nref) > TOL_N or soc_scale < 1.0e-6 or soc_mpi_diff > TOL
         or nc_n_diff > 1.0e-10 or nc_rot_diff > 1.0e-10 or swap_err > 1.0e-10 or aniso < 1.0e-4):
     failures.append("i")
 
-# (j) real-space Chebyshev BdG (solver = 'chebyshev') end-to-end on bccFe:
-#     cross-solver N_normal parity vs converged 12^3 k-space at T = 3000 K (smooth Fermi function, tol 5e-3 e)
-#     plus 1-rank vs 2-rank MPI parity, finite gap, and non-negative Jackson LDOS.
-cheb_base = re.sub(r"^rc\s*=\s*\d+", "rc = 25", text, flags=re.M)
-cheb_n_kdeck = re.sub(r"nk([123])\s*=\s*\d+", r"nk\1 = 12", cheb_base)
-cheb_n_kdeck = re.sub(r"temperature\s*=\s*\S+", "temperature = 3000.0", cheb_n_kdeck) + BDG.format(lam=0.0, iters=0)
-cheb_n_krun = run("cheb_kref", cheb_n_kdeck)
-if cheb_n_krun.returncode:
-    sys.exit("route.py: (j) k-space reference run failed, see " + scratch + "/cheb_kref.log")
-cheb_n_kref = float(re.search(r"bdg: N_normal =\s*(\S+) electrons", cheb_n_krun.stdout).group(1))
-cheb_n_cdeck = re.sub(r"temperature\s*=\s*\S+", "temperature = 3000.0", cheb_base) + BDG.format(lam=0.0, iters=0).replace(
-    "max_iter = 0", "max_iter = 0\nsolver = 'chebyshev'\ncheb_moments = 160\ncheb_kernel = 'none'")
-cheb_n_crun = run("cheb_nref", cheb_n_cdeck)
-if cheb_n_crun.returncode:
-    sys.exit("route.py: (j) chebyshev N_normal parity run failed, see " + scratch + "/cheb_nref.log")
-cheb_n_val = float(re.search(r"bdg: N_normal =\s*(\S+) electrons", cheb_n_crun.stdout).group(1))
-cheb_n_diff = abs(cheb_n_val - cheb_n_kref)
+# (j) real-space Chebyshev BdG (solver = 'chebyshev') on a periodic 8x8x8 bccFe supercell (512 sites, no truncated
+#     edge) at 3000 K with the automatic moment count M_req and cheb_kernel = 'none', against k-space on the commensurate
+#     Gamma-centred 8^3 mesh at the same T (same Hamiltonian, so no k-mesh error). Tolerance: M_req puts the first
+#     neglected Fermi coefficient at |c_M| ~ (4 kT/a) eps, the tail is a geometric series with ratio exp(-pi kT/a), so
+#     sum_{m>=M} |c_m| <= (4/pi) eps with eps = 1e-6; every moment element has |mu_m(p,q)| <= 1, so a chi element differs
+#     by at most (4/pi) eps and N (18 electron diagonal elements) by 18 (4/pi) eps. k-space round-off: N is printed to
+#     1e-10, chi comes from LAPACK eigenpairs (1e-12). Also 1-rank vs 2-rank parity, finite Delta and non-negative Jackson
+#     LDOS on the periodic cell, and the two stops: an open rc = 25 cluster (5 hops) too small for M_req, and an
+#     explicit cheb_moments below M_req.
+EPS_CHEB = 1.0e-6
+TOL_CHEB_CHI = 4.0 / 3.141592653589793 * EPS_CHEB + 1.0e-12
+TOL_CHEB_N = 18 * 4.0 / 3.141592653589793 * EPS_CHEB + 1.0e-10
+t3000 = re.sub(r"temperature\s*=\s*\S+", "temperature = 3000.0", text)
+cheb_kdeck = re.sub(r"nk([123])\s*=\s*\d+", r"nk\1 = 8", t3000)
+cheb_pdeck = t3000.replace("&lattice\n", "&lattice\npbc = .true.\nb1 = .true.\nb2 = .true.\nb3 = .true.\n"
+                           "n1 = 8\nn2 = 8\nn3 = 8\n")
+if cheb_pdeck == t3000:
+    sys.exit("route.py: (j) &lattice not found in " + deck + "/input.nml")
 
-cheb_deck = cheb_base + BDG.format(lam=2.0, iters=2).replace(
-    "max_iter = 2", "max_iter = 2\nsolver = 'chebyshev'\ncheb_moments = 80\ncheb_kernel = 'jackson'")
+
+def cheb_keys(lam, iters, extra):
+    return BDG.format(lam=lam, iters=iters).replace(f"max_iter = {iters}", f"max_iter = {iters}\nsolver = 'chebyshev'\n" + extra)
+
+
+def n_normal(result, name):
+    if result.returncode:
+        sys.exit("route.py: (j) " + name + " failed, see " + scratch + "/" + name + ".log")
+    return float(re.search(r"bdg: N_normal =\s*(\S+) electrons", result.stdout).group(1))
+
+
+cheb_nk = n_normal(run("cheb_kn", cheb_kdeck + BDG.format(lam=0.0, iters=0)), "cheb_kn")
+cheb_nc = n_normal(run("cheb_cn", cheb_pdeck + cheb_keys(0.0, 0, "cheb_kernel = 'none'\n")), "cheb_cn")
+if run("cheb_kchi", cheb_kdeck + BDG.format(lam=2.0, iters=0)).returncode:
+    sys.exit("route.py: (j) cheb_kchi failed, see " + scratch + "/cheb_kchi.log")
+chi_k = delta_file(slice(4, 6))
+if run("cheb_cchi", cheb_pdeck + cheb_keys(2.0, 0, "cheb_kernel = 'none'\n")).returncode:
+    sys.exit("route.py: (j) cheb_cchi failed, see " + scratch + "/cheb_cchi.log")
+chi_c = delta_file(slice(4, 6))
+cheb_n_diff = abs(cheb_nc - cheb_nk)
+cheb_chi_diff = max(abs(x - y) for x, y in zip(chi_c, chi_k))
+
+cheb_deck = cheb_pdeck + cheb_keys(2.0, 2, "cheb_kernel = 'jackson'\n")
 cheb_r1 = run("cheb_r1", cheb_deck)
 if cheb_r1.returncode:
     sys.exit("route.py: (j) chebyshev 1-rank failed, see " + scratch + "/cheb_r1.log")
@@ -276,10 +298,18 @@ if cheb_r2.returncode:
 cheb_d2 = delta_file()
 cheb_scale = max(abs(x) for x in cheb_d1)
 cheb_mpi_diff = max(abs(x - y) for x, y in zip(cheb_d1, cheb_d2)) / cheb_scale
-print(f"(j) chebyshev RS: N(3000K) cheb {cheb_n_val:.6f} vs k12 {cheb_n_kref:.6f} (|diff| {cheb_n_diff:.2e}, tol 5e-3)"
-      f"  max|Delta| {cheb_scale:.6e} Ry  MPI diff {cheb_mpi_diff:.2e}  DOS rows {len(cheb_dos_rows)}  min DOS {cheb_min_dos:.2e}")
-if (cheb_n_diff > 5.0e-3 or cheb_scale < 1.0e-6 or cheb_mpi_diff > TOL_RANK
-        or len(cheb_dos_rows) != N_DOS or cheb_min_dos < -1.0e-12):
+
+open_deck = re.sub(r"^rc\s*=\s*\d+", "rc = 25", t3000, flags=re.M) + cheb_keys(0.0, 0, "cheb_kernel = 'none'\n")
+stop_edge = run("cheb_stop_edge", open_deck)
+edge_ok = stop_edge.returncode != 0 and "the cluster supports" in stop_edge.stdout
+stop_mreq = run("cheb_stop_mreq", cheb_pdeck + cheb_keys(0.0, 0, "cheb_kernel = 'none'\ncheb_moments = 100\n"))
+mreq_ok = stop_mreq.returncode != 0 and "is below M_req" in stop_mreq.stdout
+print(f"(j) chebyshev periodic 8^3 vs k-space 8^3 (3000 K): |N diff| {cheb_n_diff:.2e} tol {TOL_CHEB_N:.2e}"
+      f"  max|chi diff| {cheb_chi_diff:.2e} tol {TOL_CHEB_CHI:.2e} (max|chi| {max(abs(x) for x in chi_k):.3e})"
+      f"  max|Delta| {cheb_scale:.6e} Ry  MPI diff {cheb_mpi_diff:.2e}  DOS rows {len(cheb_dos_rows)}"
+      f"  min DOS {cheb_min_dos:.2e}  stop edge {edge_ok}  stop M_req {mreq_ok}")
+if (cheb_n_diff > TOL_CHEB_N or cheb_chi_diff > TOL_CHEB_CHI or cheb_scale < 1.0e-6 or cheb_mpi_diff > TOL_RANK
+        or len(cheb_dos_rows) != N_DOS or cheb_min_dos < -1.0e-12 or not edge_ok or not mreq_ok):
     failures.append("j")
 
 # (k) Stage 5.1 + 6.1 + 6.3 end-to-end: adjust_mu + write_triplet + negative condensation energy dOmega on nsp=2 SOC bccFe
