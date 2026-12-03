@@ -25,7 +25,7 @@ module bdg_mod
    use reciprocal_mod, only: reciprocal, fermi_dirac_occupation, kB_Ry_per_K
    use bdg_gpu_mod, only: bdg_gpu_context, bdg_gpu_init, bdg_gpu_solve_batch, bdg_gpu_destroy
    use logger_mod, only: g_logger
-   use string_mod, only: int2str
+   use string_mod, only: int2str, real2str
 #ifdef USE_MPI
    use mpi
 #endif
@@ -35,7 +35,7 @@ module bdg_mod
    public :: bdg, bdg_kmat_from_lambda
    public :: bdg_reciprocal_source, bdg_hamiltonian_source, bdg_assemble, bdg_accumulate, bdg_gap, bdg_iterate
    public :: bdg_dos_accumulate, bdg_triplet_accumulate, anderson_step
-   public :: bdg_grand_pot_term, bdg_grand_potential, bdg_solve_mu, bdg_find_tc
+   public :: bdg_grand_pot_term, bdg_grand_potential, bdg_solve_mu, bdg_find_tc, bdg_converged, bdg_report_convergence
 
    !> @brief Supplies the normal-state Hamiltonian at k and -k for one k index.
    !> @details reduce (sum chi and nel over ranks, after each k sweep) and report (once per iteration after
@@ -976,10 +976,11 @@ contains
    !> @details max_iter = 0 does one pass at the given delta and leaves delta unchanged. chi and nel are those of
    !>          the last pass; dmax is max|delta_new - delta_old| of the last iteration.
    !>          Optional anderson_m > 0 enables Anderson acceleration (default 0 = linear).
-   !>          Optional tol_rel > 0 requires max|dDelta| < tol_rel * max|Delta_new| (or decay max|Delta_new| < tol).
+   !>          Stopping rule: bdg_converged; optional converged returns it for the last iteration.
    !>          Optional paired(ik) = .true. indicates k_ik represents both k and -k (each with weight wk(ik)).
    subroutine bdg_iterate(src, wk, mu, kT, kmat, type_of, site_of, orb_of, spin_of, mix, tol, max_iter, &
-                          delta, chi, nel, niter, dmax, anderson_m, tol_rel, paired, use_gpu, adjust_mu, n_target, mu_out)
+                          delta, chi, nel, niter, dmax, anderson_m, tol_rel, paired, use_gpu, adjust_mu, n_target, mu_out, &
+                          converged)
       class(bdg_hamiltonian_source), intent(inout) :: src
       real(rp), intent(in) :: wk(:), mu, kT, kmat(:, :, :), mix, tol
       integer, intent(in) :: type_of(:), site_of(:), orb_of(:), spin_of(:), max_iter
@@ -994,6 +995,7 @@ contains
       logical, intent(in), optional :: adjust_mu
       real(rp), intent(in), optional :: n_target
       real(rp), intent(out), optional :: mu_out
+      logical, intent(out), optional :: converged
       integer, parameter :: gpu_chunk_max = 256
       complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), hred(:, :), delta_new(:, :), work(:), work_n(:)
       complex(rp), allocatable :: h_batch(:, :, :), evecs_batch(:, :, :)
@@ -1004,7 +1006,7 @@ contains
       complex(rp) :: wquery(1)
       real(rp) :: trel, dnorm, spin_offdiag, mu_curr, n_tgt, nel_tmp(2)
       integer :: n, n2, nh, nd, ik, ik0, ib, chunk, a, j, l, lwork, lwork_n, info, m_and, n_hist
-      logical :: converged, is_pair, is_collinear, batch_mode, do_mu
+      logical :: conv, is_pair, is_collinear, batch_mode, do_mu
       external :: zheev
 
       n = size(site_of)
@@ -1018,6 +1020,7 @@ contains
       if (present(use_gpu)) batch_mode = use_gpu
       if (batch_mode) call bdg_gpu_init(gpu_ctx, .true.)
       mu_curr = mu
+      conv = .false.
       do_mu = .false.
       if (present(adjust_mu) .and. present(n_target)) then
          do_mu = adjust_mu
@@ -1136,16 +1139,40 @@ contains
          end if
          niter = niter + 1
          call src%report(niter, dmax, delta, chi, nel)
-         if (trel > 0.0_rp) then
-            converged = (dmax < tol) .and. (dmax < trel*max(dnorm, tol) .or. dnorm < tol)
-         else
-            converged = (dmax < tol)
-         end if
-         if (converged .or. niter >= max_iter) exit
+         conv = bdg_converged(dmax, dnorm, tol, trel)
+         if (conv .or. niter >= max_iter) exit
       end do
       if (present(mu_out)) mu_out = mu_curr
+      if (present(converged)) converged = conv
       if (batch_mode) call bdg_gpu_destroy(gpu_ctx)
    end subroutine bdg_iterate
+
+   !> @brief SCF stopping rule shared by the k-space and Chebyshev solvers.
+   !> @details dmax = max|Delta_new - Delta_old|, dnorm = max|Delta_new| (before mixing). Requires dmax < tol and,
+   !>          when tol_rel > 0 and dnorm >= tol, also dmax < tol_rel*dnorm.
+   pure logical function bdg_converged(dmax, dnorm, tol, tol_rel)
+      real(rp), intent(in) :: dmax, dnorm, tol, tol_rel
+
+      bdg_converged = dmax < tol
+      if (tol_rel > 0.0_rp .and. dnorm >= tol) bdg_converged = bdg_converged .and. dmax < tol_rel*dnorm
+   end function bdg_converged
+
+   !> @brief Warns when the SCF loop stopped unconverged, or converged with Delta decayed below tol (normal state).
+   subroutine bdg_report_convergence(converged, niter, dmax, delta, tol)
+      logical, intent(in) :: converged
+      integer, intent(in) :: niter
+      real(rp), intent(in) :: dmax, tol
+      complex(rp), intent(in) :: delta(:, :)
+
+      if (rank /= 0) return
+      if (.not. converged) then
+         call g_logger%warning('bdg: not converged after '//int2str(niter)//' iterations, max|dDelta| = '// &
+                               real2str(dmax, '(ES12.4)')//' Ry', __FILE__, __LINE__)
+      else if (maxval(abs(delta)) < tol) then
+         call g_logger%warning('bdg: Delta decayed to max|Delta| = '//real2str(maxval(abs(delta)), '(ES12.4)')// &
+                               ' Ry < tol; the converged state is normal', __FILE__, __LINE__)
+      end if
+   end subroutine bdg_report_convergence
 
    !> @brief Overflow-safe grand potential kernel g(E, kT) = -kT * ln(1 + exp(-E/kT)).
    pure function bdg_grand_pot_term(e, kT) result(g)

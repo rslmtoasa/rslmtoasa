@@ -12,7 +12,7 @@ module bdg_chebyshev_mod
    use basis_mod, only: lmax_basis, norb, nb
    use math_mod, only: pi, hcpx, jackson_kernel, lorentz_kernel
    use mpi_mod, only: rank, numprocs, ierr, g_parallel_context
-   use bdg_mod, only: bdg_gap, anderson_step
+   use bdg_mod, only: bdg_gap, anderson_step, bdg_converged
    use bdg_gpu_mod, only: bdg_gpu_context, bdg_rs_gpu_open, bdg_rs_gpu_close, bdg_rs_gpu_set_hamiltonian, &
                           bdg_rs_build_nambu_blocks, bdg_rs_gpu_cheb_moments
    use logger_mod, only: g_logger
@@ -653,7 +653,7 @@ contains
    !> @brief Self-consistent real-space Chebyshev BdG driver with MPI parallelization over nrec sites.
    subroutine bdg_rs_cheb_iterate(ee_c, hall_c, nn, iz, irec, kk, nmax, ntype, mu, kT, kmat, type_of, &
                                   mix, tol, tol_rel, anderson_m, max_iter, n_mom, kernel_name, scale_in, &
-                                  delta, chi, nel, n_normal, niter, dmax, dos_energies, dos, use_gpu, gpu_fp64)
+                                  delta, chi, nel, n_normal, niter, dmax, dos_energies, dos, converged, use_gpu, gpu_fp64)
       complex(rp), intent(in) :: ee_c(:, :, :, :), hall_c(:, :, :, :)
       integer, intent(in) :: nn(:, :), iz(:), irec(:), kk, nmax, ntype, type_of(:)
       real(rp), intent(in) :: mu, kT, kmat(:, :, :), mix, tol, tol_rel, scale_in
@@ -665,13 +665,14 @@ contains
       integer, intent(out) :: niter
       real(rp), intent(in) :: dos_energies(:)
       real(rp), intent(out) :: dos(:, :)
+      logical, intent(out) :: converged
       logical, intent(in), optional :: use_gpu, gpu_fp64
       integer :: nrec, first, last, cnt, i, iter, nv, n_hist, m_eff, t
-      real(rp) :: a, nel_i(2), dnorm, thresh
+      real(rp) :: a, nel_i(2), dnorm
       complex(rp), allocatable :: delta_site(:, :), delta_new(:, :), mu_mom(:, :, :)
       complex(rp), allocatable :: delta_type(:, :), ee_nambu(:, :, :, :), hall_nambu(:, :, :, :)
       real(rp), allocatable :: coeffs(:), x_cur(:), f_cur(:), x_nxt(:), hist_x(:, :), hist_f(:, :), dos_i(:)
-      logical :: converged, gpu_ready
+      logical :: gpu_ready
       type(bdg_gpu_context) :: gpu_ctx
 
       nrec = size(irec)
@@ -714,6 +715,7 @@ contains
       n_normal = 0.0_rp
       niter = 0
       dmax = 0.0_rp
+      converged = .false.
 
       if (max_iter > 0) then
          ! Normal-state reference electron count (Delta = 0)
@@ -755,6 +757,7 @@ contains
 #endif
             call bdg_gap(kmat, type_of, chi, delta_new)
             dmax = maxval(abs(delta_new - delta))
+            dnorm = maxval(abs(delta_new))
             if (m_eff > 0) then
                x_cur = [real(reshape(delta, [size(delta)]), rp), aimag(reshape(delta, [size(delta)]))]
                f_cur = [real(reshape(delta_new - delta, [size(delta)]), rp), &
@@ -766,15 +769,7 @@ contains
             end if
             niter = iter
             call write_rs_state_row(iter, dmax, n_normal, nel, delta, chi, type_of, ntype)
-
-            dnorm = maxval(abs(delta))
-            if (dnorm < tol) then
-               converged = (dmax < tol)
-            else
-               thresh = tol
-               if (tol_rel > 0.0_rp) thresh = min(tol, tol_rel*dnorm)
-               converged = (dmax < thresh)
-            end if
+            converged = bdg_converged(dmax, dnorm, tol, tol_rel)
             if (converged) exit
          end do
       else

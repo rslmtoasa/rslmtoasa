@@ -3,7 +3,7 @@ submodule(calculation_mod) calculation_reciprocal
    use alsda_radial_mod, only: alsda_kernel
    use gbt_kspace_mod, only: grand_potential
    use pair_list_mod, only: generate_exchange_pairs
-   use bdg_mod, only: bdg, bdg_reciprocal_source, bdg_iterate, bdg_grand_potential, bdg_find_tc
+   use bdg_mod, only: bdg, bdg_reciprocal_source, bdg_iterate, bdg_grand_potential, bdg_find_tc, bdg_report_convergence
    use bdg_chebyshev_mod, only: bdg_rs_to_cubic_blocks, bdg_rs_cheb_iterate
 
 contains
@@ -485,7 +485,7 @@ contains
       integer :: i, L, niter, funit, ios, site, orb, n_mom
       real(rp) :: re_im(4)
       character(len=512) :: line
-      logical :: has_lsham, tc_found
+      logical :: has_lsham, tc_found, bdg_converged_flag
 
       control_obj = control(this%fname)
       lattice_obj = lattice(control_obj)
@@ -621,15 +621,8 @@ contains
                                   bdg_input%kmat, rs_type_of, bdg_input%mix, bdg_input%tol, bdg_input%tol_rel, &
                                   bdg_input%anderson_m, bdg_input%max_iter, n_mom, bdg_input%cheb_kernel, &
                                   bdg_input%cheb_scale, delta, chi, nel, n_normal_rs, niter, dmax, dos_energies, dos_out, &
-                                  use_gpu=control_obj%gpu_plugin, gpu_fp64=(trim(control_obj%gpu_precision) == 'fp64'))
-         if (bdg_input%max_iter > 0 .and. niter == bdg_input%max_iter .and. &
-             .not. ((dmax < bdg_input%tol) .and. (bdg_input%tol_rel <= 0.0_rp .or. &
-                    dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) .or. &
-                    maxval(abs(delta)) < bdg_input%tol))) then
-            call g_logger%warning( &
-               'bdg: not converged after '//int2str(niter)//' iterations, max|dDelta| = '//real2str(dmax, '(ES12.4)')//' Ry', &
-               __FILE__, __LINE__)
-         end if
+                                  bdg_converged_flag, use_gpu=control_obj%gpu_plugin, gpu_fp64=(trim(control_obj%gpu_precision) == 'fp64'))
+         if (bdg_input%max_iter > 0) call bdg_report_convergence(bdg_converged_flag, niter, dmax, delta, bdg_input%tol)
       else
          if (bdg_input%max_iter > 0) then
             call src%enable_hk_cache()
@@ -639,19 +632,13 @@ contains
                              src%spin_of, bdg_input%mix, bdg_input%tol, bdg_input%max_iter, delta, chi, nel, niter, dmax, &
                              anderson_m=bdg_input%anderson_m, tol_rel=bdg_input%tol_rel, paired=src%paired_local, &
                              use_gpu=(reciprocal_obj%reciprocal_backend == 'cuda'), &
-                             adjust_mu=bdg_input%adjust_mu, n_target=src%n_normal, mu_out=mu_curr)
+                             adjust_mu=bdg_input%adjust_mu, n_target=src%n_normal, mu_out=mu_curr, &
+                             converged=bdg_converged_flag)
             if (bdg_input%adjust_mu .and. rank == 0) then
                call g_logger%info('bdg: adjusted mu = '//real2str(mu_curr, '(ES16.8)')//' Ry (dmu = '// &
                                   real2str(mu_curr - energy_obj%fermi, '(ES12.4)')//' Ry)', __FILE__, __LINE__)
             end if
-            if (niter == bdg_input%max_iter .and. &
-                .not. ((dmax < bdg_input%tol) .and. (bdg_input%tol_rel <= 0.0_rp .or. &
-                       dmax < bdg_input%tol_rel*max(maxval(abs(delta)), bdg_input%tol) .or. &
-                       maxval(abs(delta)) < bdg_input%tol))) then
-               call g_logger%warning( &
-                  'bdg: not converged after '//int2str(niter)//' iterations, max|dDelta| = '//real2str(dmax, '(ES12.4)')//' Ry', &
-                  __FILE__, __LINE__)
-            end if
+            call bdg_report_convergence(bdg_converged_flag, niter, dmax, delta, bdg_input%tol)
          else
             call src%write_state_header()
          end if
