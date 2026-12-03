@@ -9,11 +9,12 @@
 !------------------------------------------------------------------------------
 module bdg_chebyshev_mod
    use precision_mod, only: rp
-   use basis_mod, only: lmax_basis, norb, nb
-   use math_mod, only: pi, hcpx, jackson_kernel, lorentz_kernel
+   use basis_mod, only: norb, nb
+   use math_mod, only: pi, jackson_kernel, lorentz_kernel
    use mpi_mod, only: rank, numprocs, ierr, g_parallel_context
-   use bdg_mod, only: bdg_gap, anderson_step, bdg_converged
-   use bdg_gpu_mod, only: bdg_rs_build_nambu_blocks
+   use bdg_mod, only: bdg_gap, anderson_step, bdg_converged, bdg_assemble, bdg_to_cubic, bdg_write_state_header, &
+                      bdg_write_state_row
+   use reciprocal_mod, only: fermi_dirac_occupation
    use rsrec_cuda_plugin_mod, only: rsrec_cuda_backend
    use logger_mod, only: g_logger
    use string_mod, only: int2str, real2str
@@ -30,32 +31,9 @@ module bdg_chebyshev_mod
    public :: bdg_rs_cheb_site_moments
    public :: bdg_rs_cheb_reconstruct
    public :: bdg_rs_cheb_iterate
+   public :: bdg_rs_build_nambu_blocks
 
 contains
-
-   pure function fermi_occ(e, kT) result(f)
-      real(rp), intent(in) :: e, kT
-      real(rp) :: f, x
-
-      if (kT <= 0.0_rp) then
-         if (e < 0.0_rp) then
-            f = 1.0_rp
-         else if (e > 0.0_rp) then
-            f = 0.0_rp
-         else
-            f = 0.5_rp
-         end if
-      else
-         x = e/kT
-         if (x > 50.0_rp) then
-            f = 0.0_rp
-         else if (x < -50.0_rp) then
-            f = 1.0_rp
-         else
-            f = 1.0_rp/(1.0_rp + exp(x))
-         end if
-      end if
-   end function fermi_occ
 
    !> @brief Compute Chebyshev damping kernel weights g(1:n_mom).
    subroutine bdg_cheb_kernel(n_mom, kernel_name, g)
@@ -99,7 +77,7 @@ contains
       inv_nq = 1.0_rp/real(nq, rp)
       do j = 1, nq
          theta(j) = pi*(real(j, rp) - 0.5_rp)*inv_nq
-         fval(j) = fermi_occ(a*cos(theta(j)), kT)
+         fval(j) = fermi_dirac_occupation(a*cos(theta(j)), 0.0_rp, kT)
       end do
 
       coeffs = 0.0_rp
@@ -114,18 +92,6 @@ contains
       end do
       !$omp end parallel do
    end subroutine bdg_cheb_fermi_coeffs
-
-   !> @brief Transform a single nb x nb block from complex spherical harmonics to real cubic orbitals.
-   subroutine block_to_cubic(blk)
-      complex(rp), intent(inout) :: blk(:, :)
-      integer :: p, q
-
-      do q = 0, size(blk, 2) - norb, norb
-         do p = 0, size(blk, 1) - norb, norb
-            call hcpx(blk(p + 1:p + norb, q + 1:q + norb), 'sph2cart')
-         end do
-      end do
-   end subroutine block_to_cubic
 
    !> @brief Fold lsham into on-site slots and convert ee/hall blocks to the real cubic basis once.
    subroutine bdg_rs_to_cubic_blocks(ee, hall, lsham, iz, nmax, has_lsham, ee_c, hall_c)
@@ -142,7 +108,7 @@ contains
       do it = 1, size(ee_c, 4)
          if (has_lsham) ee_c(:, :, 1, it) = ee_c(:, :, 1, it) + lsham(:, :, it)
          do ineigh = 1, size(ee_c, 3)
-            call block_to_cubic(ee_c(:, :, ineigh, it))
+            call bdg_to_cubic(ee_c(:, :, ineigh, it))
          end do
       end do
 
@@ -152,7 +118,7 @@ contains
          do isite = 1, nmax
             if (has_lsham) hall_c(:, :, 1, isite) = hall_c(:, :, 1, isite) + lsham(:, :, iz(isite))
             do ineigh = 1, size(hall_c, 3)
-               call block_to_cubic(hall_c(:, :, ineigh, isite))
+               call bdg_to_cubic(hall_c(:, :, ineigh, isite))
             end do
          end do
       else
@@ -592,63 +558,47 @@ contains
       end do
    end subroutine map_delta_to_cluster
 
-   subroutine write_rs_state_header(ntype)
-      integer, intent(in) :: ntype
-      integer :: funit, t, l, nl
-      character(len=32) :: tag
-      character(len=:), allocatable :: header
+   !> @brief Explicit (2 nb x 2 nb) Nambu real-space blocks for the GPU path: on-site blocks from bdg_assemble
+   !>        (per type from delta_type; per site s <= nmax from delta_local), hopping blocks diag(h, -h^*).
+   subroutine bdg_rs_build_nambu_blocks(nb_in, norb_in, ee_c, hall_c, nmax, mu, delta_type, delta_local, &
+                                        ee_nambu, hall_nambu)
+      integer, intent(in) :: nb_in, norb_in, nmax
+      complex(rp), intent(in) :: ee_c(:, :, :, :), hall_c(:, :, :, :)
+      real(rp), intent(in) :: mu
+      complex(rp), intent(in) :: delta_type(:, :), delta_local(:, :)
+      complex(rp), allocatable, intent(out) :: ee_nambu(:, :, :, :), hall_nambu(:, :, :, :)
 
-      if (rank /= 0) return
-      nl = lmax_basis + 1
-      header = '# iter max_dDelta[Ry] N-N_normal[e]'
-      do t = 1, ntype
-         do l = 0, nl - 1
-            write (tag, '(a,i0,a,i0)') ' |Delta|[Ry]_t', t, '_l', l
-            header = header//trim(tag)
-            write (tag, '(a,i0,a,i0)') ' |chi|_t', t, '_l', l
-            header = header//trim(tag)
+      call blocks(ee_c, delta_type, ee_nambu)
+      if (nmax > 0 .and. size(hall_c, 4) >= nmax) then
+         call blocks(hall_c(:, :, :, 1:nmax), delta_local, hall_nambu)
+      else
+         allocate (hall_nambu(2*nb_in, 2*nb_in, 1, 0))
+      end if
+
+   contains
+
+      subroutine blocks(h, d, h_nambu)
+         complex(rp), intent(in) :: h(:, :, :, :), d(:, :)
+         complex(rp), allocatable, intent(out) :: h_nambu(:, :, :, :)
+         integer :: it, ineigh, L, site_of(nb_in), orb_of(nb_in), spin_of(nb_in)
+
+         do L = 1, nb_in
+            site_of(L) = 1
+            orb_of(L) = mod(L - 1, norb_in) + 1
+            spin_of(L) = merge(1, 2, L <= norb_in)
          end do
-      end do
-      open (newunit=funit, file='bdg_state.dat', action='write', status='replace')
-      write (funit, '(a)') header
-      close (funit)
-   end subroutine write_rs_state_header
-
-   subroutine write_rs_state_row(iter, dmax, n_normal, nel, delta, chi, type_of, ntype)
-      integer, intent(in) :: iter, type_of(:), ntype
-      real(rp), intent(in) :: dmax, n_normal, nel(2)
-      complex(rp), intent(in) :: delta(:, :), chi(:, :)
-      integer :: funit, t, l, i, L1, nl, cnt
-      real(rp) :: dsum, csum
-
-      if (rank /= 0) return
-      nl = lmax_basis + 1
-      if (iter == 1) call write_rs_state_header(ntype)
-      open (newunit=funit, file='bdg_state.dat', action='write', status='old', position='append')
-      write (funit, '(i6,2es24.16)', advance='no') iter, dmax, sum(nel) - n_normal
-      do t = 1, ntype
-         do l = 0, nl - 1
-            dsum = 0.0_rp
-            csum = 0.0_rp
-            cnt = 0
-            do i = 1, size(type_of)
-               if (type_of(i) /= t) cycle
-               do L1 = l**2 + 1, (l + 1)**2
-                  dsum = dsum + abs(delta(L1, i))
-                  csum = csum + abs(chi(L1, i))
-                  cnt = cnt + 1
-               end do
+         allocate (h_nambu(2*nb_in, 2*nb_in, size(h, 3), size(h, 4)))
+         h_nambu = (0.0_rp, 0.0_rp)
+         do it = 1, size(h, 4)
+            call bdg_assemble(h(:, :, 1, it), h(:, :, 1, it), mu, d(:, it:it), site_of, orb_of, spin_of, &
+                              h_nambu(:, :, 1, it))
+            do ineigh = 2, size(h, 3)
+               h_nambu(1:nb_in, 1:nb_in, ineigh, it) = h(:, :, ineigh, it)
+               h_nambu(nb_in + 1:, nb_in + 1:, ineigh, it) = -conjg(h(:, :, ineigh, it))
             end do
-            if (cnt > 0) then
-               write (funit, '(2es24.16)', advance='no') dsum/cnt, csum/cnt
-            else
-               write (funit, '(2es24.16)', advance='no') 0.0_rp, 0.0_rp
-            end if
          end do
-      end do
-      write (funit, *)
-      close (funit)
-   end subroutine write_rs_state_row
+      end subroutine blocks
+   end subroutine bdg_rs_build_nambu_blocks
 
    !> @brief Self-consistent real-space Chebyshev BdG driver with MPI parallelization over nrec sites.
    subroutine bdg_rs_cheb_iterate(ee_c, hall_c, nn, iz, irec, kk, nmax, ntype, mu, kT, kmat, type_of, &
@@ -765,12 +715,12 @@ contains
                delta = (1.0_rp - mix)*delta + mix*delta_new
             end if
             niter = iter
-            call write_rs_state_row(iter, dmax, n_normal, nel, delta, chi, type_of, ntype)
+            call bdg_write_state_row(iter, dmax, sum(nel) - n_normal, delta, chi, type_of, ntype)
             converged = bdg_converged(dmax, dnorm, tol, tol_rel)
             if (converged) exit
          end do
       else
-         call write_rs_state_header(ntype)
+         call bdg_write_state_header(ntype)
       end if
 
       ! Final pass at converged/given delta: populate final chi, nel, and electron-projected LDOS
@@ -818,7 +768,7 @@ contains
                end if
             end if
          end do
-         call bdg_rs_build_nambu_blocks(nb, norb, ee_c, hall_c, iz, nmax, mu, delta_type, d_site, ee_nambu, hall_nambu)
+         call bdg_rs_build_nambu_blocks(nb, norb, ee_c, hall_c, nmax, mu, delta_type, d_site, ee_nambu, hall_nambu)
          if (nmax > 0) then
             call gpu%set_hamiltonian(ee_nambu, hall=hall_nambu, nn=nn, iz=iz, nmax=nmax)
          else

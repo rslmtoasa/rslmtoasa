@@ -9,7 +9,6 @@ module test_bdg_mod
    use precision_mod, only: rp
    use bdg_mod
    use bdg_chebyshev_mod
-   use bdg_gpu_mod, only: bdg_rs_build_nambu_blocks
    use math_mod, only: hermitian_eigensystem
    use reciprocal_mod, only: fermi_dirac_occupation, kB_Ry_per_K
    implicit none
@@ -771,7 +770,7 @@ contains
       ee_c(4, 1, 1, 1) = conjg(ee_c(1, 4, 1, 1))
       d_type(:, 1) = [cmplx(0.05_rp, -0.02_rp, rp), cmplx(0.03_rp, 0.04_rp, rp)]
       d_loc = d_type
-      call bdg_rs_build_nambu_blocks(4, 2, ee_c, hall_c, [1], 0, 0.07_rp, d_type, d_loc, ee_nambu, hall_nambu)
+      call bdg_rs_build_nambu_blocks(4, 2, ee_c, hall_c, 0, 0.07_rp, d_type, d_loc, ee_nambu, hall_nambu)
       call ed_bdg_matrix(ee_c(:, :, 1, 1), 0.07_rp, d_type, 4, h_ref)
       call report('gpu nambu block vs ed_bdg_matrix', maxval(abs(ee_nambu(:, :, 1, 1) - h_ref)), 1.0e-15_rp)
       call report('gpu nambu block hermitian', &

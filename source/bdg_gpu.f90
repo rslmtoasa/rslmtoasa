@@ -4,10 +4,9 @@
 !
 ! MODULE: bdg_gpu_mod
 !
-!> Stage 4 GPU bridge: batched cuSOLVER eigensolves for the k-space BdG loop,
-!> and the Nambu block builder for the real-space Chebyshev GPU path (which
-!> runs on rsrec_cuda_backend). Without CUDA or a device, ctx%active stays
-!> .false. and bdg_iterate uses its CPU path.
+!> Stage 4 GPU bridge: batched cuSOLVER eigensolves for the k-space BdG loop.
+!> Without CUDA or a device, ctx%active stays .false. and bdg_iterate uses its
+!> CPU path. The real-space Chebyshev GPU path runs on rsrec_cuda_backend.
 !------------------------------------------------------------------------------
 module bdg_gpu_mod
    use iso_c_binding, only: c_ptr, c_null_ptr, c_associated, c_int, c_double, c_loc
@@ -22,7 +21,6 @@ module bdg_gpu_mod
    public :: bdg_gpu_init
    public :: bdg_gpu_solve_batch
    public :: bdg_gpu_destroy
-   public :: bdg_rs_build_nambu_blocks
 
    type :: bdg_gpu_context
       type(c_ptr) :: handle = c_null_ptr
@@ -170,65 +168,5 @@ contains
       ctx%active = .false.
       ctx%device = -1
    end subroutine bdg_gpu_destroy
-
-   !> @brief Build explicit (2*nb x 2*nb) Nambu real-space blocks for GPU rsrec_cuda_set_hamiltonian.
-   subroutine bdg_rs_build_nambu_blocks(nb_in, norb_in, ee_c, hall_c, iz, nmax, mu, delta_type, delta_local, &
-                                        ee_nambu, hall_nambu)
-      integer, intent(in) :: nb_in, norb_in, iz(:), nmax
-      complex(rp), intent(in) :: ee_c(:, :, :, :), hall_c(:, :, :, :)
-      real(rp), intent(in) :: mu
-      complex(rp), intent(in) :: delta_type(:, :), delta_local(:, :)
-      complex(rp), allocatable, intent(out) :: ee_nambu(:, :, :, :), hall_nambu(:, :, :, :)
-      integer :: n2, ntype, nnmax_e, nnmax_h, it, s, ineigh, L, p
-      complex(rp) :: dval
-
-      n2 = 2*nb_in
-      nnmax_e = size(ee_c, 3)
-      ntype = size(ee_c, 4)
-      allocate (ee_nambu(n2, n2, nnmax_e, ntype))
-      ee_nambu = (0.0_rp, 0.0_rp)
-      do it = 1, ntype
-         do ineigh = 1, nnmax_e
-            ee_nambu(1:nb_in, 1:nb_in, ineigh, it) = ee_c(:, :, ineigh, it)
-            ee_nambu(nb_in + 1:n2, nb_in + 1:n2, ineigh, it) = -conjg(ee_c(:, :, ineigh, it))
-         end do
-         do p = 1, nb_in
-            ee_nambu(p, p, 1, it) = ee_nambu(p, p, 1, it) - cmplx(mu, 0.0_rp, rp)
-            ee_nambu(nb_in + p, nb_in + p, 1, it) = ee_nambu(nb_in + p, nb_in + p, 1, it) + cmplx(mu, 0.0_rp, rp)
-         end do
-         do L = 1, norb_in
-            dval = delta_type(L, it)
-            ee_nambu(L, nb_in + norb_in + L, 1, it) = dval
-            ee_nambu(norb_in + L, nb_in + L, 1, it) = -dval
-            ee_nambu(nb_in + L, norb_in + L, 1, it) = -conjg(dval)
-            ee_nambu(nb_in + norb_in + L, L, 1, it) = conjg(dval)
-         end do
-      end do
-
-      if (nmax > 0 .and. size(hall_c, 4) >= nmax) then
-         nnmax_h = size(hall_c, 3)
-         allocate (hall_nambu(n2, n2, nnmax_h, nmax))
-         hall_nambu = (0.0_rp, 0.0_rp)
-         do s = 1, nmax
-            do ineigh = 1, nnmax_h
-               hall_nambu(1:nb_in, 1:nb_in, ineigh, s) = hall_c(:, :, ineigh, s)
-               hall_nambu(nb_in + 1:n2, nb_in + 1:n2, ineigh, s) = -conjg(hall_c(:, :, ineigh, s))
-            end do
-            do p = 1, nb_in
-               hall_nambu(p, p, 1, s) = hall_nambu(p, p, 1, s) - cmplx(mu, 0.0_rp, rp)
-               hall_nambu(nb_in + p, nb_in + p, 1, s) = hall_nambu(nb_in + p, nb_in + p, 1, s) + cmplx(mu, 0.0_rp, rp)
-            end do
-            do L = 1, norb_in
-               dval = delta_local(L, s)
-               hall_nambu(L, nb_in + norb_in + L, 1, s) = dval
-               hall_nambu(norb_in + L, nb_in + L, 1, s) = -dval
-               hall_nambu(nb_in + L, norb_in + L, 1, s) = -conjg(dval)
-               hall_nambu(nb_in + norb_in + L, L, 1, s) = conjg(dval)
-            end do
-         end do
-      else
-         allocate (hall_nambu(n2, n2, 1, 0))
-      end if
-   end subroutine bdg_rs_build_nambu_blocks
 
 end module bdg_gpu_mod

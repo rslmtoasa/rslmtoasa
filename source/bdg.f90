@@ -36,6 +36,7 @@ module bdg_mod
    public :: bdg_reciprocal_source, bdg_hamiltonian_source, bdg_assemble, bdg_accumulate, bdg_gap, bdg_iterate
    public :: bdg_dos_accumulate, bdg_triplet_accumulate, anderson_step
    public :: bdg_grand_pot_term, bdg_grand_potential, bdg_solve_mu, bdg_find_tc, bdg_converged, bdg_report_convergence
+   public :: bdg_to_cubic, bdg_write_state_header, bdg_write_state_row
 
    !> @brief Supplies the normal-state Hamiltonian at k and -k for one k index.
    !> @details reduce (sum chi and nel over ranks, after each k sweep) and report (once per iteration after
@@ -403,8 +404,8 @@ contains
       do ik = 1, nk
          call this%reciprocal%build_hamiltonian_at_kpoint(this%k_local(:, ik), this%hk_cache(:, :, ik))
          call this%reciprocal%build_hamiltonian_at_kpoint(-this%k_local(:, ik), this%hmk_cache(:, :, ik))
-         call to_cubic(this%hk_cache(:, :, ik))
-         call to_cubic(this%hmk_cache(:, :, ik))
+         call bdg_to_cubic(this%hk_cache(:, :, ik))
+         call bdg_to_cubic(this%hmk_cache(:, :, ik))
       end do
       this%cache_hk = .true.
    end subroutine source_enable_hk_cache
@@ -468,13 +469,13 @@ contains
       else
          call this%reciprocal%build_hamiltonian_at_kpoint(this%k_local(:, ik), hk)
          call this%reciprocal%build_hamiltonian_at_kpoint(-this%k_local(:, ik), hmk)
-         call to_cubic(hk)
-         call to_cubic(hmk)
+         call bdg_to_cubic(hk)
+         call bdg_to_cubic(hmk)
       end if
    end subroutine source_hk
 
    !> @brief Converts H from complex harmonics to real cubic orbitals, one norb x norb block at a time.
-   subroutine to_cubic(h)
+   subroutine bdg_to_cubic(h)
       complex(rp), intent(inout) :: h(:, :)
       integer :: p, q
 
@@ -483,7 +484,7 @@ contains
             call hcpx(h(p + 1:p + norb, q + 1:q + norb), 'sph2cart')
          end do
       end do
-   end subroutine to_cubic
+   end subroutine bdg_to_cubic
 
    subroutine source_reduce(this, chi, nel)
       class(bdg_reciprocal_source), intent(in) :: this
@@ -507,18 +508,33 @@ contains
 #endif
    end subroutine source_reduce_scalar
 
-   !> @brief Rank 0 creates/replaces bdg_state.dat with its column header.
    subroutine source_write_state_header(this)
       class(bdg_reciprocal_source), intent(in) :: this
-      integer :: funit, t, l, nt, nl
+
+      call bdg_write_state_header(this%reciprocal%lattice%ntype)
+   end subroutine source_write_state_header
+
+   subroutine source_report(this, iter, dmax, delta, chi, nel)
+      class(bdg_reciprocal_source), intent(in) :: this
+      integer, intent(in) :: iter
+      real(rp), intent(in) :: dmax, nel(2)
+      complex(rp), intent(in) :: delta(:, :), chi(:, :)
+
+      call bdg_write_state_row(iter, dmax, sum(nel) - this%n_normal, delta, chi, this%type_of, &
+                               this%reciprocal%lattice%ntype)
+   end subroutine source_report
+
+   !> @brief Rank 0 creates/replaces bdg_state.dat with its column header.
+   subroutine bdg_write_state_header(ntype)
+      integer, intent(in) :: ntype
+      integer :: funit, t, l, nl
       character(len=32) :: tag
       character(len=:), allocatable :: header
 
       if (rank /= 0) return
-      nt = this%reciprocal%lattice%ntype
       nl = lmax_basis + 1
       header = '# iter max_dDelta[Ry] N-N_normal[e]'
-      do t = 1, nt
+      do t = 1, ntype
          do l = 0, nl - 1
             write (tag, '(a,i0,a,i0)') ' |Delta|[Ry]_t', t, '_l', l
             header = header//trim(tag)
@@ -529,30 +545,29 @@ contains
       open (newunit=funit, file='bdg_state.dat', action='write', status='replace')
       write (funit, '(a)') header
       close (funit)
-   end subroutine source_write_state_header
+   end subroutine bdg_write_state_header
 
-   !> @brief Rank 0 appends: iteration, max|dDelta|, N - N_normal, then |Delta_l| and |chi_l| per type and l (orbital and site average).
-   subroutine source_report(this, iter, dmax, delta, chi, nel)
-      class(bdg_reciprocal_source), intent(in) :: this
-      integer, intent(in) :: iter
-      real(rp), intent(in) :: dmax, nel(2)
+   !> @brief Rank 0 appends: iteration, max|dDelta|, N - N_normal, then |Delta_l| and |chi_l| per type and l
+   !>        (orbital and site average; n/a for a type without sites). Iteration 1 rewrites the header.
+   subroutine bdg_write_state_row(iter, dmax, dn, delta, chi, type_of, ntype)
+      integer, intent(in) :: iter, type_of(:), ntype
+      real(rp), intent(in) :: dmax, dn
       complex(rp), intent(in) :: delta(:, :), chi(:, :)
-      integer :: funit, t, l, i, L1, nt, nl, count
+      integer :: funit, t, l, i, L1, nl, count
       real(rp) :: dsum, csum
 
       if (rank /= 0) return
-      nt = this%reciprocal%lattice%ntype
       nl = lmax_basis + 1
-      if (iter == 1) call this%write_state_header()
+      if (iter == 1) call bdg_write_state_header(ntype)
       open (newunit=funit, file='bdg_state.dat', action='write', status='old', position='append')
-      write (funit, '(i6,2es24.16)', advance='no') iter, dmax, sum(nel) - this%n_normal
-      do t = 1, nt
+      write (funit, '(i6,2es24.16)', advance='no') iter, dmax, dn
+      do t = 1, ntype
          do l = 0, nl - 1
             dsum = 0.0_rp
             csum = 0.0_rp
             count = 0
-            do i = 1, size(this%type_of)
-               if (this%type_of(i) /= t) cycle
+            do i = 1, size(type_of)
+               if (type_of(i) /= t) cycle
                do L1 = l*l + 1, (l + 1)**2
                   dsum = dsum + abs(delta(L1, i))
                   csum = csum + abs(chi(L1, i))
@@ -568,7 +583,7 @@ contains
       end do
       write (funit, '(a)') ''
       close (funit)
-   end subroutine source_report
+   end subroutine bdg_write_state_row
 
    !> @brief K(L, Lp, t) = lambda(l(L)+1, l(Lp)+1, t)/ry2ev, with L in the order s, p (3), d (5), f (7).
    subroutine bdg_kmat_from_lambda(lambda, kmat)
