@@ -661,8 +661,8 @@ contains
       real(rp), intent(out) :: dos(:, :)
       logical, intent(out) :: converged
       logical, intent(in), optional :: use_gpu
-      integer :: nrec, first, last, cnt, i, iter, nv, n_hist, m_eff, t, n_mom, m_req, hops
-      real(rp) :: a, nel_i(2), dnorm
+      integer :: nrec, first, last, cnt, i, iter, nv, n_hist, m_eff, t, n_mom, m_req, hops, ios
+      real(rp) :: a, nel_i(2), dnorm, gb_mom
       complex(rp), allocatable :: delta_site(:, :), delta_new(:, :), mu_mom(:, :, :)
       complex(rp), allocatable :: delta_type(:, :), ee_nambu(:, :, :, :), hall_nambu(:, :, :, :)
       real(rp), allocatable :: coeffs(:), x_cur(:), f_cur(:), x_nxt(:), hist_x(:, :), hist_f(:, :), dos_i(:)
@@ -708,13 +708,17 @@ contains
       if (n_mom/2 > hops) call g_logger%fatal('bdg(chebyshev): '//int2str(n_mom)//' moments need '// &
          int2str(n_mom/2)//' hops from the recursion sites; the cluster supports '//int2str(hops)// &
          ' before its truncated edge; increase rc or the temperature', __FILE__, __LINE__)
-      allocate (mu_mom(2*nb, 2*nb, n_mom), coeffs(n_mom))
+      gb_mom = 16.0_rp*real(2*nb, rp)**2*real(n_mom, rp)/1.0e9_rp
+      allocate (mu_mom(2*nb, 2*nb, n_mom), coeffs(n_mom), stat=ios)
+      if (ios /= 0) call g_logger%fatal('bdg(chebyshev): cannot allocate '//int2str(n_mom)//' moments ('// &
+         real2str(gb_mom, '(ES10.3)')//' GB per rank); raise the temperature', __FILE__, __LINE__)
       call bdg_cheb_fermi_coeffs(a, kT, n_mom, kernel_name, coeffs)
       hops_str = 'none (periodic)'
       if (hops < huge(1)) hops_str = int2str(hops)
       if (rank == 0) call g_logger%info('bdg(chebyshev): n_mom='//int2str(n_mom)//' (M_req='//int2str(m_req)// &
                                         ') kernel='//trim(kernel_name)//' scale='//real2str(a, '(F10.5)')// &
-                                        ' Ry, cluster edge hops='//hops_str, __FILE__, __LINE__)
+                                        ' Ry, cluster edge hops='//hops_str//', moments '// &
+                                        real2str(gb_mom, '(ES10.3)')//' GB per rank', __FILE__, __LINE__)
 
       n_normal = 0.0_rp
       niter = 0
