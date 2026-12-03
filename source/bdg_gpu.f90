@@ -4,15 +4,15 @@
 !
 ! MODULE: bdg_gpu_mod
 !
-!> Stage 4 GPU acceleration bridge for k-space (batched cuSOLVER) and
-!> real-space Chebyshev (rsrec CUDA plugin) Bogoliubov-de Gennes solvers.
-!> Automatically falls back to OpenMP-parallel CPU execution when built
-!> without CUDA or when no CUDA device is available at runtime.
+!> Stage 4 GPU bridge: batched cuSOLVER eigensolves for the k-space BdG loop,
+!> and the Nambu block builder for the real-space Chebyshev GPU path (which
+!> runs on rsrec_cuda_backend). Without CUDA or a device, ctx%active stays
+!> .false. and bdg_iterate uses its CPU path.
 !------------------------------------------------------------------------------
 module bdg_gpu_mod
    use iso_c_binding, only: c_ptr, c_null_ptr, c_associated, c_int, c_double, c_loc
    use precision_mod, only: rp
-   use mpi_mod, only: rank, g_parallel_context
+   use mpi_mod, only: rank, g_parallel_context, get_cuda_device_override
    use logger_mod, only: g_logger
    use string_mod, only: int2str
    implicit none
@@ -22,11 +22,7 @@ module bdg_gpu_mod
    public :: bdg_gpu_init
    public :: bdg_gpu_solve_batch
    public :: bdg_gpu_destroy
-   public :: bdg_rs_gpu_open
-   public :: bdg_rs_gpu_close
-   public :: bdg_rs_gpu_set_hamiltonian
    public :: bdg_rs_build_nambu_blocks
-   public :: bdg_rs_gpu_cheb_moments
 
    type :: bdg_gpu_context
       type(c_ptr) :: handle = c_null_ptr
@@ -76,59 +72,17 @@ module bdg_gpu_mod
    end interface
 #endif
 
-#ifdef USE_CUDA_PLUGIN
-   interface
-      function rsrec_cuda_device_count(count) bind(C, name='rsrec_cuda_device_count')
-         import :: c_int
-         integer(c_int), intent(out) :: count
-         integer(c_int) :: rsrec_cuda_device_count
-      end function rsrec_cuda_device_count
-
-      function rsrec_cuda_create(kk, nb, nnmax, ntype, nmax, device) bind(C, name='rsrec_cuda_create')
-         import :: c_int, c_ptr
-         integer(c_int), value :: kk, nb, nnmax, ntype, nmax, device
-         type(c_ptr) :: rsrec_cuda_create
-      end function rsrec_cuda_create
-
-      subroutine rsrec_cuda_destroy(ctx) bind(C, name='rsrec_cuda_destroy')
-         import :: c_ptr
-         type(c_ptr), value :: ctx
-      end subroutine rsrec_cuda_destroy
-
-      function rsrec_cuda_set_hamiltonian(ctx, ee, hall, lsham, nn, iz, eeo, hallo, enim, eecc, hallcc) &
-         bind(C, name='rsrec_cuda_set_hamiltonian')
-         import :: c_ptr, c_int
-         type(c_ptr), value :: ctx, ee, hall, lsham, nn, iz, eeo, hallo, enim, eecc, hallcc
-         integer(c_int) :: rsrec_cuda_set_hamiltonian
-      end function rsrec_cuda_set_hamiltonian
-
-      function rsrec_cuda_chebyshev_moments(ctx, psi0, lld, a, b, mu_out) bind(C, name='rsrec_cuda_chebyshev_moments')
-         import :: c_ptr, c_int, c_double
-         type(c_ptr), value :: ctx, psi0, mu_out
-         integer(c_int), value :: lld
-         real(c_double), value :: a, b
-         integer(c_int) :: rsrec_cuda_chebyshev_moments
-      end function rsrec_cuda_chebyshev_moments
-
-      function rsrec_cuda_set_precision(ctx, prec) bind(C, name='rsrec_cuda_set_precision')
-         import :: c_ptr, c_int
-         type(c_ptr), value :: ctx
-         integer(c_int), value :: prec
-         integer(c_int) :: rsrec_cuda_set_precision
-      end function rsrec_cuda_set_precision
-   end interface
-#endif
-
 contains
 
-   !> @brief Initialize k-space CUDA eigensolver context if requested and available.
+   !> @brief Open the k-space cuSOLVER context if requested. Device choice follows the reciprocal CUDA backend:
+   !>        MPI local rank, or RSLMTO_CUDA_DEVICE; ctx%active stays .false. (CPU path) when no device can be used.
    subroutine bdg_gpu_init(ctx, requested)
       type(bdg_gpu_context), intent(inout) :: ctx
       logical, intent(in) :: requested
 #ifdef USE_CUDA_RECIPROCAL
       integer(c_int) :: ndev, rc
-      integer :: sel_dev
-      logical :: valid
+      integer :: sel_dev, override_dev
+      logical :: valid, override_set, override_valid
 #endif
 
       ctx%handle = c_null_ptr
@@ -140,16 +94,28 @@ contains
       ndev = 0_c_int
       rc = rslmto_reciprocal_cuda_device_count(ndev)
       if (rc /= 0_c_int .or. ndev <= 0_c_int) then
-         if (rank == 0) call g_logger%warning('bdg(gpu): no CUDA device found; falling back to CPU batched solver', &
-                                              __FILE__, __LINE__)
+         call g_logger%warning('bdg(gpu): no CUDA device found; using the CPU path', __FILE__, __LINE__)
          return
       end if
-      call g_parallel_context%device_index(int(ndev), sel_dev, valid)
-      if (.not. valid) sel_dev = mod(max(rank, 0), int(ndev))
+      call get_cuda_device_override(override_dev, override_set, override_valid)
+      if (override_set .and. .not. override_valid) then
+         call g_logger%error('bdg(gpu): RSLMTO_CUDA_DEVICE must be a non-negative integer; using the CPU path', &
+                             __FILE__, __LINE__)
+         return
+      end if
+      if (override_set) then
+         call g_parallel_context%device_index(int(ndev), sel_dev, valid, override_dev)
+      else
+         call g_parallel_context%device_index(int(ndev), sel_dev, valid)
+      end if
+      if (.not. valid) then
+         call g_logger%error('bdg(gpu): MPI local-rank/device mapping is invalid (set RSLMTO_CUDA_DEVICE only for '// &
+                             'intentional sharing); using the CPU path', __FILE__, __LINE__)
+         return
+      end if
       ctx%handle = rslmto_reciprocal_cuda_create(int(sel_dev, c_int))
       if (.not. c_associated(ctx%handle)) then
-         if (rank == 0) call g_logger%warning('bdg(gpu): CUDA context creation failed; falling back to CPU batched solver', &
-                                              __FILE__, __LINE__)
+         call g_logger%warning('bdg(gpu): CUDA context creation failed; using the CPU path', __FILE__, __LINE__)
          return
       end if
       ctx%device = sel_dev
@@ -157,75 +123,40 @@ contains
       if (rank == 0) call g_logger%info('bdg(gpu): k-space batched cuSOLVER active on device '//int2str(sel_dev), &
                                         __FILE__, __LINE__)
 #else
-      if (rank == 0) call g_logger%warning( &
-         'bdg(gpu): executable built without CUDA reciprocal support; falling back to CPU batched solver', &
-         __FILE__, __LINE__)
+      call g_logger%warning('bdg(gpu): executable built without CUDA reciprocal support; using the CPU path', &
+                            __FILE__, __LINE__)
 #endif
    end subroutine bdg_gpu_init
 
-   !> @brief Solve a batch of nbatch Hermitian nmat x nmat eigenproblems on GPU (cuSOLVER) or CPU (OpenMP zheev).
+   !> @brief Solve nbatch Hermitian nmat x nmat eigenproblems with cuSOLVER on an active context (fatal on failure).
    subroutine bdg_gpu_solve_batch(ctx, nmat, nbatch, h_batch, evals_batch, evecs_batch)
       type(bdg_gpu_context), intent(in) :: ctx
       integer, intent(in) :: nmat, nbatch
       complex(rp), target, intent(in) :: h_batch(nmat, nmat, nbatch)
       real(rp), target, intent(out) :: evals_batch(nmat, nbatch)
       complex(rp), target, intent(out) :: evecs_batch(nmat, nmat, nbatch)
-      integer :: ib, lwork, info, err_info
-      complex(rp) :: wquery(1)
-      complex(rp), allocatable :: work(:)
-      real(rp), allocatable :: rwork(:)
-      external :: zheev
 #ifdef USE_CUDA_RECIPROCAL
       integer(c_int) :: rc
-#endif
 
       if (nbatch <= 0) return
-
-#ifdef USE_CUDA_RECIPROCAL
-      if (ctx%active .and. c_associated(ctx%handle)) then
-         ! cuSOLVER ZheevjBatched accepts n <= 32 only; XsyevBatched takes any n.
-         if (nmat <= 32 .and. nbatch > 1) then
-            rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheevj_batched)
-         else if (nbatch > 1) then
-            rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheev_batched)
-            ! Older CUDA toolkits lack XsyevBatched: use the serial Zheevd loop.
-            if (rc /= 0_c_int) rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheevd_serial)
-         else
-            rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheevd_serial)
-         end if
-         rc = rslmto_reciprocal_cuda_solve_zheevd_batch(ctx%handle, int(nmat, c_int), int(nbatch, c_int), &
-                                                        c_loc(h_batch(1, 1, 1)), evals_batch(1, 1), &
-                                                        c_loc(evecs_batch(1, 1, 1)), 1_c_int)
-         if (rc == 0_c_int) return
-         if (rank == 0) call g_logger%warning('bdg(gpu): cuSOLVER batch failed (rc='//int2str(int(rc))//'); falling back to CPU', &
-                                              __FILE__, __LINE__)
+      ! cuSOLVER ZheevjBatched accepts n <= 32 only; XsyevBatched takes any n.
+      if (nmat <= 32 .and. nbatch > 1) then
+         rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheevj_batched)
+      else if (nbatch > 1) then
+         rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheev_batched)
+         ! Older CUDA toolkits lack XsyevBatched: use the serial Zheevd loop.
+         if (rc /= 0_c_int) rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheevd_serial)
+      else
+         rc = rslmto_reciprocal_cuda_set_solver_strategy(ctx%handle, zheevd_serial)
       end if
-#endif
-
-      ! CPU batched fallback (OpenMP-parallel over batch entries)
-      evecs_batch = h_batch
-      allocate (rwork(max(1, 3*nmat - 2)))
-      call zheev('V', 'U', nmat, evecs_batch(1, 1, 1), nmat, evals_batch(1, 1), wquery, -1, rwork, info)
-      lwork = max(1, int(real(wquery(1), rp)))
-      deallocate (rwork)
-
-      err_info = 0
-      !$omp parallel default(shared) private(ib, work, rwork, info)
-      allocate (work(lwork), rwork(max(1, 3*nmat - 2)))
-      !$omp do schedule(static)
-      do ib = 1, nbatch
-         call zheev('V', 'U', nmat, evecs_batch(1, 1, ib), nmat, evals_batch(1, ib), work, lwork, rwork, info)
-         if (info /= 0) then
-            !$omp critical(bdg_gpu_err)
-            if (err_info == 0) err_info = info
-            !$omp end critical(bdg_gpu_err)
-         end if
-      end do
-      !$omp end do
-      deallocate (work, rwork)
-      !$omp end parallel
-      if (err_info /= 0) call g_logger%fatal('[bdg_gpu.bdg_gpu_solve_batch]: zheev failed with info='//int2str(err_info), &
+      rc = rslmto_reciprocal_cuda_solve_zheevd_batch(ctx%handle, int(nmat, c_int), int(nbatch, c_int), &
+                                                     c_loc(h_batch(1, 1, 1)), evals_batch(1, 1), &
+                                                     c_loc(evecs_batch(1, 1, 1)), 1_c_int)
+      if (rc /= 0_c_int) call g_logger%fatal('bdg(gpu): cuSOLVER batch solve failed (rc='//int2str(int(rc))//')', &
                                              __FILE__, __LINE__)
+#else
+      call g_logger%fatal('bdg(gpu): bdg_gpu_solve_batch called without CUDA reciprocal support', __FILE__, __LINE__)
+#endif
    end subroutine bdg_gpu_solve_batch
 
    subroutine bdg_gpu_destroy(ctx)
@@ -239,47 +170,6 @@ contains
       ctx%active = .false.
       ctx%device = -1
    end subroutine bdg_gpu_destroy
-
-   !> @brief Open one rsrec CUDA context in fp64 (BdG ignores control%gpu_precision; ctx%active = .false. if unavailable).
-   subroutine bdg_rs_gpu_open(ctx, kk, nb_in, nnmax, ntype, nmax)
-      type(bdg_gpu_context), intent(out) :: ctx
-      integer, intent(in) :: kk, nb_in, nnmax, ntype, nmax
-#ifdef USE_CUDA_PLUGIN
-      integer(c_int) :: ndev, rc
-      integer :: sel_dev
-      logical :: valid
-
-      ! Shared memory per block in rsrec_gpu.cu stays within the 48 KB default limit up to nb = 36 (spd Nambu).
-      if (2*nb_in > 36) return
-      ndev = 0_c_int
-      rc = rsrec_cuda_device_count(ndev)
-      if (rc /= 0_c_int .or. ndev <= 0_c_int) return
-      call g_parallel_context%device_index(int(ndev), sel_dev, valid)
-      if (.not. valid) sel_dev = mod(max(rank, 0), int(ndev))
-      ctx%handle = rsrec_cuda_create(int(kk, c_int), int(2*nb_in, c_int), int(nnmax, c_int), &
-                                     int(ntype, c_int), int(nmax, c_int), int(sel_dev, c_int))
-      if (.not. c_associated(ctx%handle)) return
-      rc = rsrec_cuda_set_precision(ctx%handle, 1_c_int)
-      if (rc /= 0_c_int) then
-         call rsrec_cuda_destroy(ctx%handle)
-         ctx%handle = c_null_ptr
-         return
-      end if
-      ctx%device = sel_dev
-      ctx%active = .true.
-#endif
-   end subroutine bdg_rs_gpu_open
-
-   !> @brief Release the rsrec CUDA context opened by bdg_rs_gpu_open.
-   subroutine bdg_rs_gpu_close(ctx)
-      type(bdg_gpu_context), intent(inout) :: ctx
-#ifdef USE_CUDA_PLUGIN
-      if (ctx%active .and. c_associated(ctx%handle)) call rsrec_cuda_destroy(ctx%handle)
-#endif
-      ctx%handle = c_null_ptr
-      ctx%active = .false.
-      ctx%device = -1
-   end subroutine bdg_rs_gpu_close
 
    !> @brief Build explicit (2*nb x 2*nb) Nambu real-space blocks for GPU rsrec_cuda_set_hamiltonian.
    subroutine bdg_rs_build_nambu_blocks(nb_in, norb_in, ee_c, hall_c, iz, nmax, mu, delta_type, delta_local, &
@@ -340,59 +230,5 @@ contains
          allocate (hall_nambu(n2, n2, 1, 0))
       end if
    end subroutine bdg_rs_build_nambu_blocks
-
-   !> @brief Upload the Nambu blocks of the current Delta to the open rsrec context (ok = .false. on failure).
-   subroutine bdg_rs_gpu_set_hamiltonian(ctx, nmax, ee_nambu, hall_nambu, nn, iz, ok)
-      type(bdg_gpu_context), intent(in) :: ctx
-      integer, intent(in) :: nmax
-      complex(rp), target, intent(in) :: ee_nambu(:, :, :, :), hall_nambu(:, :, :, :)
-      integer, target, intent(in) :: nn(:, :), iz(:)
-      logical, intent(out) :: ok
-#ifdef USE_CUDA_PLUGIN
-      type(c_ptr) :: hall_ptr
-      complex(rp), allocatable, target :: lsham_zero(:, :, :)
-      integer(c_int) :: rc
-#endif
-
-      ok = .false.
-#ifdef USE_CUDA_PLUGIN
-      if (.not. ctx%active) return
-      allocate (lsham_zero(size(ee_nambu, 1), size(ee_nambu, 2), size(ee_nambu, 4)))
-      lsham_zero = (0.0_rp, 0.0_rp)
-      hall_ptr = c_null_ptr
-      if (nmax > 0 .and. size(hall_nambu, 4) >= nmax) hall_ptr = c_loc(hall_nambu(1, 1, 1, 1))
-      rc = rsrec_cuda_set_hamiltonian(ctx%handle, c_loc(ee_nambu(1, 1, 1, 1)), hall_ptr, c_loc(lsham_zero(1, 1, 1)), &
-                                      c_loc(nn(1, 1)), c_loc(iz(1)), c_null_ptr, c_null_ptr, c_null_ptr, &
-                                      c_null_ptr, c_null_ptr)
-      ok = (rc == 0_c_int)
-#endif
-   end subroutine bdg_rs_gpu_set_hamiltonian
-
-   !> @brief Nambu Chebyshev moments from site site_i with the uploaded Hamiltonian (ok = .false. on failure).
-   subroutine bdg_rs_gpu_cheb_moments(ctx, kk, nb_in, site_i, n_mom, a, mu_mom, ok)
-      type(bdg_gpu_context), intent(in) :: ctx
-      integer, intent(in) :: kk, nb_in, site_i, n_mom
-      real(rp), intent(in) :: a
-      complex(rp), target, intent(out) :: mu_mom(:, :, :)
-      logical, intent(out) :: ok
-#ifdef USE_CUDA_PLUGIN
-      complex(rp), allocatable, target :: psi0(:, :, :)
-      integer(c_int) :: rc
-      integer :: p
-#endif
-
-      ok = .false.
-#ifdef USE_CUDA_PLUGIN
-      if (.not. ctx%active) return
-      allocate (psi0(2*nb_in, 2*nb_in, kk))
-      psi0 = (0.0_rp, 0.0_rp)
-      do p = 1, 2*nb_in
-         psi0(p, p, site_i) = (1.0_rp, 0.0_rp)
-      end do
-      rc = rsrec_cuda_chebyshev_moments(ctx%handle, c_loc(psi0(1, 1, 1)), int((n_mom - 2)/2, c_int), &
-                                        real(a, c_double), 0.0_c_double, c_loc(mu_mom(1, 1, 1)))
-      ok = (rc == 0_c_int)
-#endif
-   end subroutine bdg_rs_gpu_cheb_moments
 
 end module bdg_gpu_mod

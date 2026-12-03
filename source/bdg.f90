@@ -1018,7 +1018,10 @@ contains
       if (present(tol_rel)) trel = max(0.0_rp, tol_rel)
       batch_mode = .false.
       if (present(use_gpu)) batch_mode = use_gpu
-      if (batch_mode) call bdg_gpu_init(gpu_ctx, .true.)
+      if (batch_mode) then
+         call bdg_gpu_init(gpu_ctx, .true.)
+         batch_mode = gpu_ctx%active
+      end if
       mu_curr = mu
       conv = .false.
       do_mu = .false.
