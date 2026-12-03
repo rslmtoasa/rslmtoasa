@@ -115,7 +115,7 @@ Keys
    * - ``cheb_moments``
      - integer
      - 0
-     - Total number of Chebyshev moments :math:`M` for ``solver = 'chebyshev'`` (0 uses ``2*lld + 2``; positive values must be even and at least 4).
+     - Total number of Chebyshev moments :math:`M` for ``solver = 'chebyshev'`` (0 uses :math:`M_\mathrm{req}`, see `Real-space Chebyshev solver`_; positive values must be even, at least 4 and at least :math:`M_\mathrm{req}`, or the run stops).
    * - ``cheb_kernel``
      - character(16)
      - ``'jackson'``
@@ -161,3 +161,49 @@ The kernel is built from ``lambda``: :math:`K_{LL'} = \lambda(l(L)+1,\, l(L')+1,
 same for all m of a shell. Values are read in eV and used in Ry.
 Orbitals are in the real cubic order ``s | x y z | xy yz zx x2-y2 3z2-r2 | f``
 (``theory/orbital_basis``), also in ``bdg_delta.dat``.
+
+Real-space Chebyshev solver
+===========================
+
+The Chebyshev coefficients of the Fermi function decay as :math:`e^{-\pi k_B T m / a}`, where
+:math:`a` is the spectral half-width used (``cheb_scale`` or the automatic bound, printed in the
+log). ``cheb_moments = 0`` uses
+
+.. math::
+
+   M_\mathrm{req} = \text{even ceiling of } \frac{a \ln(1/\varepsilon)}{\pi k_B T}, \qquad \varepsilon = 10^{-6},
+
+at least 4 (``cheb_fermi_eps`` in ``source/bdg_chebyshev.f90``). An explicit ``cheb_moments`` below
+:math:`M_\mathrm{req}` stops the run. :math:`M` moments need :math:`M/2` hops from each recursion
+site; if a site with a truncated neighbour shell (the open cluster edge) is closer than that, the
+run stops. The moment guard stops the run when any :math:`|\mu_m|` exceeds :math:`1 + 10^{-8}`
+(spectrum outside :math:`[-a, a]`).
+
+Open clusters support few hops. Measured for bcc Fe (``r2 = 16``, one hop is about one lattice
+constant; :math:`a = 1.32` Ry, 3000 K needs :math:`M_\mathrm{req} = 306`, i.e. 153 hops):
+
+.. list-table::
+   :header-rows: 1
+
+   * - ``rc``
+     - sites
+     - hops to the edge
+   * - 25
+     - 1066
+     - 5
+   * - 40
+     - 2108
+     - 6
+   * - 80
+     - 5984
+     - 8
+   * - 120
+     - 11016
+     - 10
+
+Low-temperature meV gaps need of order :math:`a/k_B T` moments (:math:`a/k_B T \approx 2\cdot 10^5` and
+:math:`M_\mathrm{req} \approx 9\cdot 10^5` at 1 K for :math:`a = 1.32` Ry), which an
+open cluster cannot supply. For bulk use ``solver = 'kspace'``. The real-space route is for
+inhomogeneous systems; for bulk cross-checks use a periodic cluster (``pbc = .true.``,
+``b1 = b2 = b3 = .true.``, ``n1``, ``n2``, ``n3`` in ``&lattice``), which has no truncated edge and
+matches k-space on the commensurate Gamma-centred mesh (``tests/bdg/route.py`` check (j)).
