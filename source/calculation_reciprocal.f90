@@ -672,6 +672,9 @@ contains
                           use_gpu=(reciprocal_obj%reciprocal_backend == 'cuda'))
          call src%dos_reduce()
          dos_out = src%dos
+         ! Later dOmega and Tc solves must not add to the spectra collected above.
+         src%dos_on = .false.
+         src%triplet_on = .false.
          if (bdg_input%write_triplet .and. rank == 0) then
             open (newunit=funit, file='bdg_triplet.dat', action='write', status='replace')
             write (funit, '(a)') '# E-mu[eV] Re_F0 Im_F0 Re_Fz Im_Fz Re_Fuu Im_Fuu Re_Fdd Im_Fdd [1/eV/cell]'
