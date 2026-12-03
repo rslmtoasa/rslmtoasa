@@ -793,7 +793,8 @@ contains
             call bdg_rs_cheb_site_moments(site_i, nb, norb, ee_c, hall_c, nn, iz, kk, nmax, mu, d_site, a, n_mom, mu_out)
          end if
          max_mu = maxval(abs(mu_out))
-         if (.not. (max_mu <= 2.5_rp)) call g_logger%fatal( &
+         ! |<p|T_m(H/a)|q>| <= 1 when the spectrum lies in [-a, a]; 1e-8 allows fp64 round-off of the recurrence.
+         if (.not. (max_mu <= 1.0_rp + 1.0e-8_rp)) call g_logger%fatal( &
             'bdg(chebyshev): Chebyshev moment overflow (max|mu| = '//real2str(max_mu, '(ES10.2)')// &
             ' at scale a = '//real2str(a, '(F10.5)')//' Ry); spectrum exceeds [-a, a] — increase cheb_scale', &
             __FILE__, __LINE__)
