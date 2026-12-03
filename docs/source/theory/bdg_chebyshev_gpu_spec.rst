@@ -217,6 +217,10 @@ k-space behavior):
   (covering *spd* Nambu blocks within the 48 KB default shared-memory limit), running the
   three-term Chebyshev SpMV and double-trick moment contractions on device with one CUDA
   context per solve and one Hamiltonian upload per iteration pass.
+- Beyond ``nmax`` the device holds one on-site block per type, built from the first
+  recursion site of that type, while the CPU path gives every recursion site its own
+  :math:`\Delta`. The run stops when a recursion site beyond ``nmax`` is not the first of its
+  type (``bdg_rs_gpu_delta_ok``); raise ``nmax`` to cover the recursion sites.
 - Reuses CPU ``bdg_cheb_fermi_coeffs`` and ``bdg_rs_cheb_reconstruct`` on the small
   :math:`(2 n_b \times 2 n_b \times M)` moment tensor transferred back to host.
 

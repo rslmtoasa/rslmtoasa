@@ -719,6 +719,15 @@ contains
       call report('cheb M_req a=1.3 kT=0.019', real(abs(bdg_cheb_required_moments(1.3_rp, 0.019_rp) - 302), rp), 0.5_rp)
       call report('cheb M_req a=2 kT=0.002', real(abs(bdg_cheb_required_moments(2.0_rp, 0.002_rp) - 4398), rp), 0.5_rp)
       call report('cheb M_req a=0.5 kT=1', real(abs(bdg_cheb_required_moments(0.5_rp, 1.0_rp) - 4), rp), 0.5_rp)
+      ! GPU Delta map (plumbing): sites 1..4, types iz = [1, 1, 2, 1]; beyond nmax only the first recursion site of a type.
+      call report('cheb gpu map one site per type', merge(0.0_rp, 1.0_rp, &
+                  bdg_rs_gpu_delta_ok([1, 3], [1, 1, 2, 1], 0, 2)), 0.5_rp)
+      call report('cheb gpu map two same-type sites beyond nmax', merge(0.0_rp, 1.0_rp, &
+                  .not. bdg_rs_gpu_delta_ok([1, 2], [1, 1, 2, 1], 0, 2)), 0.5_rp)
+      call report('cheb gpu map second site within nmax', merge(0.0_rp, 1.0_rp, &
+                  bdg_rs_gpu_delta_ok([1, 2], [1, 1, 2, 1], 2, 2)), 0.5_rp)
+      call report('cheb gpu map first within, second beyond nmax', merge(0.0_rp, 1.0_rp, &
+                  .not. bdg_rs_gpu_delta_ok([1, 4], [1, 1, 2, 1], 2, 2)), 0.5_rp)
       call finish()
    end subroutine test_bdg_cheb
 

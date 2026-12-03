@@ -33,6 +33,7 @@ module bdg_chebyshev_mod
    public :: bdg_rs_cheb_iterate
    public :: bdg_rs_build_nambu_blocks
    public :: bdg_cheb_required_moments
+   public :: bdg_rs_gpu_delta_ok
 
    !> Target size of the first neglected Fermi-function Chebyshev coefficient, which decays as exp(-pi*kT*m/a).
    real(rp), parameter :: cheb_fermi_eps = 1.0e-6_rp
@@ -47,6 +48,23 @@ contains
 
       m = max(4, 2*ceiling(0.5_rp*min(a*log(1.0_rp/cheb_fermi_eps)/(pi*kT), 1.0e9_rp)))
    end function bdg_cheb_required_moments
+
+   !> @brief True when the GPU blocks hold the same Delta as map_delta_to_cluster: beyond nmax the GPU has one on-site
+   !>        block per type, built from the first recursion site of that type, so every recursion site beyond nmax
+   !>        must be the first recursion site of its type.
+   pure logical function bdg_rs_gpu_delta_ok(irec, iz, nmax, ntype) result(ok)
+      integer, intent(in) :: irec(:), iz(:), nmax, ntype
+      integer :: first_rec(ntype), i, t
+
+      ok = .true.
+      first_rec = 0
+      do i = 1, size(irec)
+         t = iz(irec(i))
+         if (t < 1 .or. t > ntype) cycle
+         if (first_rec(t) == 0) first_rec(t) = i
+         if (irec(i) > nmax .and. first_rec(t) /= i) ok = .false.
+      end do
+   end function bdg_rs_gpu_delta_ok
 
    !> @brief Hops from site_i to the nearest cluster site with a missing neighbour (nn(s, j) = 0); huge(1) if none.
    function edge_hops(site_i, nn, kk) result(d)
@@ -682,6 +700,9 @@ contains
       on_gpu = .false.
       if (present(use_gpu)) on_gpu = use_gpu
       if (on_gpu) then
+         if (.not. bdg_rs_gpu_delta_ok(irec, iz, nmax, ntype)) call g_logger%fatal('bdg(chebyshev): the GPU path '// &
+            'has one on-site Delta per type beyond nmax = '//int2str(nmax)//', but several recursion sites of one '// &
+            'type lie beyond it; raise nmax to cover the recursion sites or run without gpu_plugin', __FILE__, __LINE__)
          call gpu%ensure_context(kk, 2*nb, size(ee_c, 3), ntype, nmax)
          call gpu%set_precision(1)
          allocate (psi0(2*nb, 2*nb, kk))
