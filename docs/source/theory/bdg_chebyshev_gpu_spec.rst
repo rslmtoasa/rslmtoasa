@@ -207,8 +207,8 @@ k-space behavior):
 2.2 Real-Space Chebyshev GPU Path
 ---------------------------------
 
-- Controlled by ``&control gpu_plugin = .true.`` and ``gpu_precision = 'fp64'`` (or
-  ``'fp32'``). Extends ``source/cuda/rsrec_gpu.cu`` to Nambu block size :math:`2 n_b \le 36`
+- Controlled by ``&control gpu_plugin = .true.``; always fp64 (``gpu_precision`` is
+  ignored for BdG). Extends ``source/cuda/rsrec_gpu.cu`` to Nambu block size :math:`2 n_b \le 36`
   (covering *spd* Nambu blocks within the 48 KB default shared-memory limit), running the
   three-term Chebyshev SpMV and double-trick moment contractions on device with one CUDA
   context per solve and one Hamiltonian upload per iteration pass.
@@ -220,5 +220,5 @@ k-space behavior):
 
 - When built with ``-DENABLE_CUDA=OFF``, when no CUDA device is available at runtime, or
   when a device call fails, both GPU paths fall back to CPU with a warning logged.
-- Parity against CPU (at ``gpu_precision = 'fp64'`` for RS-Chebyshev):
+- Parity against CPU:
   :math:`\max|\Delta_{\text{GPU}} - \Delta_{\text{CPU}}| / \max|\Delta| \le 10^{-11}`.

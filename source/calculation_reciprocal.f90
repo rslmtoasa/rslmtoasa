@@ -621,7 +621,7 @@ contains
                                   bdg_input%kmat, rs_type_of, bdg_input%mix, bdg_input%tol, bdg_input%tol_rel, &
                                   bdg_input%anderson_m, bdg_input%max_iter, n_mom, bdg_input%cheb_kernel, &
                                   bdg_input%cheb_scale, delta, chi, nel, n_normal_rs, niter, dmax, dos_energies, dos_out, &
-                                  bdg_converged_flag, use_gpu=control_obj%gpu_plugin, gpu_fp64=(trim(control_obj%gpu_precision) == 'fp64'))
+                                  bdg_converged_flag, use_gpu=control_obj%gpu_plugin)
          if (bdg_input%max_iter > 0) call bdg_report_convergence(bdg_converged_flag, niter, dmax, delta, bdg_input%tol)
       else
          if (bdg_input%max_iter > 0) then

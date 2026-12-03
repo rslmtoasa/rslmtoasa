@@ -240,11 +240,10 @@ contains
       ctx%device = -1
    end subroutine bdg_gpu_destroy
 
-   !> @brief Open one rsrec CUDA context at the requested Chebyshev precision (ctx%active = .false. if unavailable).
-   subroutine bdg_rs_gpu_open(ctx, kk, nb_in, nnmax, ntype, nmax, fp64)
+   !> @brief Open one rsrec CUDA context in fp64 (BdG ignores control%gpu_precision; ctx%active = .false. if unavailable).
+   subroutine bdg_rs_gpu_open(ctx, kk, nb_in, nnmax, ntype, nmax)
       type(bdg_gpu_context), intent(out) :: ctx
       integer, intent(in) :: kk, nb_in, nnmax, ntype, nmax
-      logical, intent(in) :: fp64
 #ifdef USE_CUDA_PLUGIN
       integer(c_int) :: ndev, rc
       integer :: sel_dev
@@ -260,7 +259,7 @@ contains
       ctx%handle = rsrec_cuda_create(int(kk, c_int), int(2*nb_in, c_int), int(nnmax, c_int), &
                                      int(ntype, c_int), int(nmax, c_int), int(sel_dev, c_int))
       if (.not. c_associated(ctx%handle)) return
-      rc = rsrec_cuda_set_precision(ctx%handle, merge(1_c_int, 0_c_int, fp64))
+      rc = rsrec_cuda_set_precision(ctx%handle, 1_c_int)
       if (rc /= 0_c_int) then
          call rsrec_cuda_destroy(ctx%handle)
          ctx%handle = c_null_ptr

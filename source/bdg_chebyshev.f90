@@ -653,7 +653,7 @@ contains
    !> @brief Self-consistent real-space Chebyshev BdG driver with MPI parallelization over nrec sites.
    subroutine bdg_rs_cheb_iterate(ee_c, hall_c, nn, iz, irec, kk, nmax, ntype, mu, kT, kmat, type_of, &
                                   mix, tol, tol_rel, anderson_m, max_iter, n_mom, kernel_name, scale_in, &
-                                  delta, chi, nel, n_normal, niter, dmax, dos_energies, dos, converged, use_gpu, gpu_fp64)
+                                  delta, chi, nel, n_normal, niter, dmax, dos_energies, dos, converged, use_gpu)
       complex(rp), intent(in) :: ee_c(:, :, :, :), hall_c(:, :, :, :)
       integer, intent(in) :: nn(:, :), iz(:), irec(:), kk, nmax, ntype, type_of(:)
       real(rp), intent(in) :: mu, kT, kmat(:, :, :), mix, tol, tol_rel, scale_in
@@ -666,7 +666,7 @@ contains
       real(rp), intent(in) :: dos_energies(:)
       real(rp), intent(out) :: dos(:, :)
       logical, intent(out) :: converged
-      logical, intent(in), optional :: use_gpu, gpu_fp64
+      logical, intent(in), optional :: use_gpu
       integer :: nrec, first, last, cnt, i, iter, nv, n_hist, m_eff, t
       real(rp) :: a, nel_i(2), dnorm
       complex(rp), allocatable :: delta_site(:, :), delta_new(:, :), mu_mom(:, :, :)
@@ -683,7 +683,7 @@ contains
       gpu_ready = .false.
       if (present(use_gpu)) then
          if (use_gpu) then
-            call bdg_rs_gpu_open(gpu_ctx, kk, nb, size(nn, 2), ntype, nmax, present(gpu_fp64) .and. gpu_fp64)
+            call bdg_rs_gpu_open(gpu_ctx, kk, nb, size(nn, 2), ntype, nmax)
             if (rank == 0) then
                if (gpu_ctx%active) then
                   call g_logger%info('bdg(chebyshev): rsrec CUDA plugin active', __FILE__, __LINE__)
