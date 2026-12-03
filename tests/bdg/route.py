@@ -252,7 +252,7 @@ if (abs(soc_nbdg - soc_nref) > TOL_N or soc_scale < 1.0e-6 or soc_mpi_diff > TOL
 #     by at most (4/pi) eps and N (18 electron diagonal elements) by 18 (4/pi) eps. k-space round-off: N is printed to
 #     1e-10, chi comes from LAPACK eigenpairs (1e-12). Also 1-rank vs 2-rank parity, finite Delta and non-negative Jackson
 #     LDOS on the periodic cell, and the two stops: an open rc = 25 cluster (5 hops) too small for M_req, and an
-#     explicit cheb_moments below M_req.
+#     explicit cheb_moments below M_req, and the stop at temperature = 0.
 EPS_CHEB = 1.0e-6
 TOL_CHEB_CHI = 4.0 / 3.141592653589793 * EPS_CHEB + 1.0e-12
 TOL_CHEB_N = 18 * 4.0 / 3.141592653589793 * EPS_CHEB + 1.0e-10
@@ -304,12 +304,15 @@ stop_edge = run("cheb_stop_edge", open_deck)
 edge_ok = stop_edge.returncode != 0 and "the cluster supports" in stop_edge.stdout
 stop_mreq = run("cheb_stop_mreq", cheb_pdeck + cheb_keys(0.0, 0, "cheb_kernel = 'none'\ncheb_moments = 100\n"))
 mreq_ok = stop_mreq.returncode != 0 and "is below M_req" in stop_mreq.stdout
+stop_t0 = run("cheb_stop_t0", re.sub(r"temperature\s*=\s*\S+", "temperature = 0.0", cheb_pdeck)
+              + cheb_keys(0.0, 0, "cheb_kernel = 'none'\n"))
+t0_ok = stop_t0.returncode != 0 and "needs &reciprocal temperature > 0" in stop_t0.stdout
 print(f"(j) chebyshev periodic 8^3 vs k-space 8^3 (3000 K): |N diff| {cheb_n_diff:.2e} tol {TOL_CHEB_N:.2e}"
       f"  max|chi diff| {cheb_chi_diff:.2e} tol {TOL_CHEB_CHI:.2e} (max|chi| {max(abs(x) for x in chi_k):.3e})"
       f"  max|Delta| {cheb_scale:.6e} Ry  MPI diff {cheb_mpi_diff:.2e}  DOS rows {len(cheb_dos_rows)}"
-      f"  min DOS {cheb_min_dos:.2e}  stop edge {edge_ok}  stop M_req {mreq_ok}")
+      f"  min DOS {cheb_min_dos:.2e}  stop edge {edge_ok}  stop M_req {mreq_ok}  stop T=0 {t0_ok}")
 if (cheb_n_diff > TOL_CHEB_N or cheb_chi_diff > TOL_CHEB_CHI or cheb_scale < 1.0e-6 or cheb_mpi_diff > TOL_RANK
-        or len(cheb_dos_rows) != N_DOS or cheb_min_dos < -1.0e-12 or not edge_ok or not mreq_ok):
+        or len(cheb_dos_rows) != N_DOS or cheb_min_dos < -1.0e-12 or not edge_ok or not mreq_ok or not t0_ok):
     failures.append("j")
 
 # (k) Stage 5.1 + 6.1 + 6.3 end-to-end: adjust_mu + write_triplet + negative condensation energy dOmega on nsp=2 SOC bccFe

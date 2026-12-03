@@ -671,6 +671,8 @@ contains
       type(rsrec_cuda_backend) :: gpu
       complex(rp), allocatable :: psi0(:, :, :)
 
+      if (.not. (kT > 0.0_rp)) call g_logger%fatal("bdg(chebyshev): needs &reciprocal temperature > 0 "// &
+         "(the moment count grows as a/kT; dos_method = 'blochl' sets the temperature to 0)", __FILE__, __LINE__)
       nrec = size(irec)
       call g_parallel_context%split_range(nrec, first, last, cnt)
       allocate (delta_site(norb, kk), delta_new(norb, nrec))
