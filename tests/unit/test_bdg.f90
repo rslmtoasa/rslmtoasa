@@ -83,10 +83,11 @@ contains
    end subroutine finish
 
    !> One site, norb orbitals; runs bdg_iterate on bands eps(nk, 2 norb). delta holds the seed on input.
-   subroutine solve(eps, norb, mu, kt, kmat, mix, tol, max_iter, delta, chi, nel, niter, dmax, h0)
+   subroutine solve(eps, norb, mu, kt, kmat, mix, tol, max_iter, delta, chi, nel, niter, dmax, h0, anderson_m)
       real(rp), intent(in) :: eps(:, :), mu, kt, kmat(:, :), mix, tol
       complex(rp), intent(in), optional :: h0(:, :)
       integer, intent(in) :: norb, max_iter
+      integer, intent(in), optional :: anderson_m
       complex(rp), intent(inout) :: delta(:, :)
       complex(rp), intent(out) :: chi(:, :)
       real(rp), intent(out) :: nel(2), dmax
@@ -103,7 +104,7 @@ contains
          spin_of(a) = merge(1, 2, a <= norb)
       end do
       call bdg_iterate(src, spread(1.0_rp/nk, 1, nk), mu, kt, reshape(kmat, [norb, norb, 1]), [1], site_of, orb_of, &
-                       spin_of, mix, tol, max_iter, delta, chi, nel, niter, dmax)
+                       spin_of, mix, tol, max_iter, delta, chi, nel, niter, dmax, anderson_m=anderson_m)
    end subroutine solve
 
    !> Reads the O1 band e1(nk), mu and g from the o1 file.
@@ -192,8 +193,8 @@ contains
       read (iu, nml=o1b_reference)
       close (iu)
       dl(:, 1) = [0.003_rp, 0.004_rp, 0.005_rp]
-      call solve(spread(e1, 2, 6), 3, mu, kt, reshape(kmat(1:9), [3, 3]), 1.0_rp, 1.0e-15_rp, max_iter_budget, dl, ch, nel, niter, dmax)
-      write (*, '(a,i0,a)') 'o1b niter = ', niter, ' tol = 1.0e-15 mix = 1.0'
+      call solve(spread(e1, 2, 6), 3, mu, kt, reshape(kmat(1:9), [3, 3]), 1.0_rp, 1.0e-15_rp, max_iter_budget, dl, ch, nel, niter, dmax, anderson_m=5)
+      write (*, '(a,i0,a)') 'o1b niter = ', niter, ' tol = 1.0e-15 mix = 1.0 anderson_m = 5'
       call report_conv('O1b', niter, dmax, 1.0e-15_rp)
       do l = 1, 3
          call report('O1b delta L='//char(48 + l), rel(real(dl(l, 1), rp), delta(l)), delta_rel)
@@ -233,8 +234,8 @@ contains
          eps2(:, 1) = e1 - h(ic)
          eps2(:, 2) = e1 + h(ic)
          delta = 0.003_rp
-         call solve(eps2, 1, mu, kt(ic), reshape([g], [1, 1]), 1.0_rp, 1.0e-15_rp, max_iter_budget, delta, chi, nel, niter, dmax)
-         write (*, '(a,a,a,i0,a)') 'o2', lab(ic), ' ', niter, ' iterations, tol = 1.0e-15 mix = 1.0'
+         call solve(eps2, 1, mu, kt(ic), reshape([g], [1, 1]), 1.0_rp, 1.0e-15_rp, max_iter_budget, delta, chi, nel, niter, dmax, anderson_m=5)
+         write (*, '(a,a,a,i0,a)') 'o2', lab(ic), ' ', niter, ' iterations, tol = 1.0e-15 mix = 1.0 anderson_m = 5'
          call report_conv('O2'//lab(ic), niter, dmax, 1.0e-15_rp)
          call report('O2'//lab(ic)//' delta', rel(real(delta(1, 1), rp), dref(ic)), delta_rel)
          call report('O2'//lab(ic)//' chi', rel(real(chi(1, 1), rp), cref(ic)), chi_rel)
@@ -281,8 +282,8 @@ contains
          h0(1, 2) = -h(ic)
          h0(2, 1) = -h(ic)
          delta = 0.003_rp
-         call solve(eps2, 1, mu, kt(ic), reshape([g], [1, 1]), 1.0_rp, 1.0e-15_rp, max_iter_budget, delta, chi, nel, niter, dmax, h0)
-         write (*, '(a,a,a,i0,a)') 'o2x', lab(ic), ' ', niter, ' iterations, tol = 1.0e-15 mix = 1.0'
+         call solve(eps2, 1, mu, kt(ic), reshape([g], [1, 1]), 1.0_rp, 1.0e-15_rp, max_iter_budget, delta, chi, nel, niter, dmax, h0, anderson_m=5)
+         write (*, '(a,a,a,i0,a)') 'o2x', lab(ic), ' ', niter, ' iterations, tol = 1.0e-15 mix = 1.0 anderson_m = 5'
          call report_conv('O2x'//lab(ic), niter, dmax, 1.0e-15_rp)
          call report('O2x'//lab(ic)//' delta', rel(real(delta(1, 1), rp), dref(ic)), delta_rel)
          call report('O2x'//lab(ic)//' chi', rel(real(chi(1, 1), rp), cref(ic)), chi_rel)
@@ -317,8 +318,8 @@ contains
       src%eps(:, 1) = eps_up(1:nk)
       src%eps(:, 2) = eps_dn(1:nk)
       dl = 0.003_rp
-      call solve(src%eps, 1, mu, kt, reshape([g], [1, 1]), 1.0_rp, 1.0e-15_rp, max_iter_budget, dl, ch, nel, niter, dmax)
-      write (*, '(a,i0,a)') 'o3 niter = ', niter, ' tol = 1.0e-15 mix = 1.0'
+      call solve(src%eps, 1, mu, kt, reshape([g], [1, 1]), 1.0_rp, 1.0e-15_rp, max_iter_budget, dl, ch, nel, niter, dmax, anderson_m=5)
+      write (*, '(a,i0,a)') 'o3 niter = ', niter, ' tol = 1.0e-15 mix = 1.0 anderson_m = 5'
       call report_conv('O3', niter, dmax, 1.0e-15_rp)
       call report('O3 delta', rel(real(dl(1, 1), rp), delta), delta_rel)
       call report('O3 chi', rel(real(ch(1, 1), rp), chi), chi_rel)
@@ -366,8 +367,8 @@ contains
       eps4(:, 3:4) = eps4(:, 1:2)
       do ic = 1, 2
          dl(:, 1) = [0.005_rp, 0.001_rp]
-         call solve(eps4, 2, mu, kt, reshape(kmat(:, ic), [2, 2]), 1.0_rp, 1.0e-15_rp, max_iter_budget, dl, ch, nel, niter, dmax)
-         write (*, '(a,a,a,i0,a)') 'o4', lab(ic), ' ', niter, ' iterations, tol = 1.0e-15 mix = 1.0'
+         call solve(eps4, 2, mu, kt, reshape(kmat(:, ic), [2, 2]), 1.0_rp, 1.0e-15_rp, max_iter_budget, dl, ch, nel, niter, dmax, anderson_m=5)
+         write (*, '(a,a,a,i0,a)') 'o4', lab(ic), ' ', niter, ' iterations, tol = 1.0e-15 mix = 1.0 anderson_m = 5'
          call report_conv('O4'//lab(ic), niter, dmax, 1.0e-15_rp)
          do l = 1, 2
             call report('O4'//lab(ic)//' delta L='//char(48 + l), rel(real(dl(l, 1), rp), dref(l, ic)), delta_rel)
