@@ -1334,7 +1334,8 @@ contains
       end function eval_n_at_mu
    end subroutine bdg_solve_mu
 
-   !> @brief Find critical temperature Tc in [t_min_k, t_max_k] (Kelvin) via linearized-gap spectral radius bisection.
+   !> @brief Find critical temperature Tc in [t_min_k, t_max_k] (Kelvin) by bisection on the largest real eigenvalue of the linearized gap map.
+   !> @details Assumes a single crossing of 1 in [t_min_k, t_max_k].
    subroutine bdg_find_tc(src, wk, mu, kmat, type_of, site_of, orb_of, spin_of, t_min_k, t_max_k, t_tol_k, tc_k, found, paired)
       class(bdg_hamiltonian_source), intent(inout) :: src
       real(rp), intent(in) :: wk(:), mu, kmat(:, :, :), t_min_k, t_max_k, t_tol_k
@@ -1347,8 +1348,8 @@ contains
 
       t_lo = t_min_k
       t_hi = t_max_k
-      rho_lo = linearized_spectral_radius(t_lo)
-      rho_hi = linearized_spectral_radius(t_hi)
+      rho_lo = linearized_max_eig(t_lo)
+      rho_hi = linearized_max_eig(t_hi)
       if (rho_lo <= 1.0_rp) then
          tc_k = 0.0_rp
          found = .false.
@@ -1364,7 +1365,7 @@ contains
       do it = 1, 50
          t_mid = 0.5_rp*(t_lo + t_hi)
          if (t_hi - t_lo <= t_tol_k) exit
-         rho_mid = linearized_spectral_radius(t_mid)
+         rho_mid = linearized_max_eig(t_mid)
          if (rho_mid > 1.0_rp) then
             t_lo = t_mid
          else
@@ -1375,33 +1376,46 @@ contains
 
    contains
 
-      real(rp) function linearized_spectral_radius(temp_k) result(rho)
+      !> Largest real eigenvalue of the linearized gap map M (Delta -> K chi[Delta]), built column by column
+      !> on the paired channels; Tc is where it crosses 1. Repulsive modes (negative eigenvalues) never win.
+      real(rp) function linearized_max_eig(temp_k) result(rho)
          real(rp), intent(in) :: temp_k
          real(rp), parameter :: eps_lin = 1.0e-8_rp
-         complex(rp), allocatable :: d_cur(:, :), d_nxt(:, :), chi_lin(:, :)
-         real(rp) :: nel_lin(2), dmax_lin, nrm_cur, nrm_nxt, kt_val, rho_prev
-         integer :: niter_lin, ip, n_orb_d, n_site_d, i, L
+         complex(rp), allocatable :: d_cur(:, :), d_nxt(:, :), chi_lin(:, :), m_lin(:, :), w(:), work(:)
+         complex(rp) :: vdum(1, 1)
+         real(rp), allocatable :: rwork(:)
+         real(rp) :: nel_lin(2), dmax_lin, kt_val
+         integer, allocatable :: act_l(:), act_i(:)
+         integer :: niter_lin, n_orb_d, n_site_d, n_act, i, L, j, info
+         external :: zgeev
 
          kt_val = temp_k*kB_Ry_per_K
          n_orb_d = size(kmat, 1)
          n_site_d = size(type_of)
-         allocate (d_cur(n_orb_d, n_site_d), d_nxt(n_orb_d, n_site_d), chi_lin(n_orb_d, n_site_d))
-         d_cur = (0.0_rp, 0.0_rp)
+         n_act = 0
          do i = 1, n_site_d
             do L = 1, n_orb_d
-               if (any(kmat(L, :, type_of(i)) /= 0.0_rp)) d_cur(L, i) = cmplx(1.0_rp, 0.0_rp, rp)
+               if (any(kmat(L, :, type_of(i)) /= 0.0_rp)) n_act = n_act + 1
             end do
          end do
-         nrm_cur = sqrt(sum(abs(d_cur)**2))
-         if (nrm_cur == 0.0_rp) then
-            rho = 0.0_rp
-            return
-         end if
-         d_cur = (eps_lin/nrm_cur)*d_cur
-
          rho = 0.0_rp
-         rho_prev = 0.0_rp
-         do ip = 1, 30
+         if (n_act == 0) return
+         allocate (act_l(n_act), act_i(n_act))
+         n_act = 0
+         do i = 1, n_site_d
+            do L = 1, n_orb_d
+               if (any(kmat(L, :, type_of(i)) /= 0.0_rp)) then
+                  n_act = n_act + 1
+                  act_l(n_act) = L
+                  act_i(n_act) = i
+               end if
+            end do
+         end do
+
+         allocate (d_cur(n_orb_d, n_site_d), d_nxt(n_orb_d, n_site_d), chi_lin(n_orb_d, n_site_d), m_lin(n_act, n_act))
+         do j = 1, n_act
+            d_cur = (0.0_rp, 0.0_rp)
+            d_cur(act_l(j), act_i(j)) = cmplx(eps_lin, 0.0_rp, rp)
             if (present(paired)) then
                call bdg_iterate(src, wk, mu, kt_val, kmat, type_of, site_of, orb_of, spin_of, &
                                 1.0_rp, 1.0e-12_rp, 0, d_cur, chi_lin, nel_lin, niter_lin, dmax_lin, paired=paired)
@@ -1410,15 +1424,16 @@ contains
                                 1.0_rp, 1.0e-12_rp, 0, d_cur, chi_lin, nel_lin, niter_lin, dmax_lin)
             end if
             call bdg_gap(kmat, type_of, chi_lin, d_nxt)
-            nrm_nxt = sqrt(sum(abs(d_nxt)**2))
-            ! Signed Rayleigh quotient distinguishes attractive (+) from repulsive (-) eigenmodes.
-            rho = sum(real(conjg(d_cur)*d_nxt, rp))/(eps_lin*eps_lin)
-            if (nrm_nxt <= 0.0_rp) exit
-            if (ip > 1 .and. abs(rho - rho_prev) < 1.0e-6_rp) exit
-            rho_prev = rho
-            d_cur = (eps_lin/nrm_nxt)*d_nxt
+            do i = 1, n_act
+               m_lin(i, j) = d_nxt(act_l(i), act_i(i))/eps_lin
+            end do
          end do
-      end function linearized_spectral_radius
+
+         allocate (w(n_act), work(max(1, 4*n_act)), rwork(2*n_act))
+         call zgeev('N', 'N', n_act, m_lin, n_act, w, vdum, 1, vdum, 1, work, size(work), rwork, info)
+         if (info /= 0) call g_logger%fatal('[bdg.bdg_find_tc]: zgeev failed with info='//int2str(info), __FILE__, __LINE__)
+         rho = maxval(real(w, rp))
+      end function linearized_max_eig
    end subroutine bdg_find_tc
 
    !> @brief Accumulates energy-resolved anomalous spectral functions (singlet F_0, odd-frequency triplets F_z, F_uu, F_dd).

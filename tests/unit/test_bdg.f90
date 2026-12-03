@@ -803,6 +803,18 @@ contains
       call report('thermo Tc found', merge(0.0_rp, 1.0_rp, found), 0.5_rp)
       call report('thermo Tc rel err', rel(tc_k, tc_ref), 2.0e-4_rp)
 
+      ! (2b) Two identical decoupled bands with K = [[0, sqrt(3) g], [sqrt(3) g, -2g]], eigenvalues +g and -3g
+      ! (eigenvectors at 30 degrees, so a uniform start vector overlaps both). The repulsive mode dominates in
+      ! magnitude; Tc must still follow the attractive one, i.e. the O1 ktc.
+      ! Catches a Tc finder that tracks the largest-|eigenvalue| mode (it reports no Tc here).
+      deallocate (src%eps)
+      allocate (src%eps(nk, 4))
+      src%eps = spread(eps(1:nk), 2, 4)
+      call bdg_find_tc(src, spread(1.0_rp/nk, 1, nk), mu, reshape([0.0_rp, sqrt(3.0_rp)*g, sqrt(3.0_rp)*g, -2.0_rp*g], [2, 2, 1]), [1], &
+                       [1, 1, 1, 1], [1, 2, 1, 2], [1, 1, 2, 2], 0.2_rp*tc_ref, 2.0_rp*tc_ref, 1.0e-4_rp*tc_ref, tc_k, found)
+      call report('thermo Tc two-mode found', merge(0.0_rp, 1.0_rp, found), 0.5_rp)
+      call report('thermo Tc two-mode rel err', rel(tc_k, tc_ref), 2.0e-4_rp)
+
       ! (3) Self-consistent adjust_mu on a particle-hole asymmetric band conserves N to < 1e-9
       nk_mu = size(eps(1:nk:10))
       deallocate (src%eps)
