@@ -151,7 +151,7 @@ Keys
    * - ``k_orb_scale``
      - real(norb, ntype)
      - 1.0
-     - Optional non-negative per-orbital rank-1 scaling factor :math:`s_{L,t} \ge 0` applied as :math:`K_{LL',t} \leftarrow s_{L,t}\, K_{LL',t}\, s_{L',t}` to lift shell degeneracy (e.g. :math:`t_{2g}` vs :math:`e_g`).
+     - Optional non-negative per-orbital rank-1 scaling factor :math:`s_{L,t} \ge 0` applied as :math:`K_{LL',t} \leftarrow s_{L,t}\, K_{LL',t}\, s_{L',t}`. It weights individual orbitals of a shell; it cannot make :math:`K` differ between orbitals beyond this product form.
 
 Pairing kernel
 ==============

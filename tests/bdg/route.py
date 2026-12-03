@@ -148,7 +148,7 @@ if not ok:
     failures.append("g")
 
 # (h) adaptive Fermi-surface refinement:
-#     (h1) 2x2x2 with odd fs_refine = 3 and wide fs_window reproduces exact Gamma-centered 6x6x6
+#     (h1) 2x2x2 with odd fs_refine = 3 and wide fs_window reproduces the Gamma-centered 6x6x6
 fs_deck = re.sub(r"^(\s*nk[123]) = 6$", r"\1 = 2", nonzero, flags=re.M).replace(
     "max_iter = 15", "max_iter = 15\nfs_refine = 3\nfs_window = 50.0")
 fs_run = run("fs_refine", fs_deck)

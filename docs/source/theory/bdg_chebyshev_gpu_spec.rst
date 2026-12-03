@@ -76,7 +76,7 @@ The half-width :math:`a > 0` is chosen from the explicit keyword ``cheb_scale`` 
    a = 1.05 \left( \max_i \sum_{j} \|H_{ij}^{\text{cubic}} - \mu \delta_{ij} I\|_\infty + \max_{i,L}|\Delta_{i,L}| \right).
 
 If ``hamiltonian%bounds`` or ``&energy`` bounds are tighter and strictly bracket
-:math:`H^{\text{cubic}} - \mu I`, those may be used when validated; Gershgorin guarantees
+:math:`H^{\text{cubic}} - \mu I`, those may be used instead; Gershgorin guarantees
 :math:`\|\tilde{H}\|_2 < 1` unconditionally without divergence.
 
 1.3 Light-Cone Double-Trick Chebyshev Recurrence
@@ -106,7 +106,7 @@ two matrix moments :math:`\mu_k^{(i)} = \langle \Phi_0 | T_k(\tilde{H}) | \Phi_0
 
 A dynamic light-cone mask ``active(site)`` restricts the SpMV to sites reachable within
 :math:`m` hops of site :math:`i`, matching the O(:math:`N_{\text{mom}}`) scaling of
-``cheb_moments_legacy`` while remaining exact on finite clusters.
+``cheb_moments_legacy``; on a finite cluster the masked recursion gives the same moments as the unmasked one.
 
 1.4 Direct Fermi-Dirac Density & Anomalous Pairing Extraction
 -------------------------------------------------------------
@@ -131,7 +131,7 @@ where :math:`\theta_j = \pi(j + \tfrac{1}{2}) / N_q` and :math:`N_q = \max(4 M, 
 (Gauss–Chebyshev quadrature; :math:`c_0 = \frac{1}{2}` and :math:`c_{2k} = 0` for all even
 :math:`m \ge 2`).
 
-From :math:`P^{(i)}`, the exact observables matching Stage 1–2 conventions are:
+From :math:`P^{(i)}`, the observables in the Stage 1–2 conventions are:
 
 .. math::
 
@@ -175,14 +175,14 @@ k-space behavior):
 1.7 Verification Criteria (Stage 3)
 -----------------------------------
 
-1. **Exact Finite-Cluster Oracle (``UnitBdg`` subcase ``cheb``):**
+1. **Finite-cluster reference (``UnitBdg`` subcase ``cheb``):**
    On a 4-site real-space cluster with hopping, Zeeman exchange splitting, spin-orbit
    coupling, and site-inhomogeneous :math:`\Delta_i`, compare ``bdg_rs_cheb_site_moments`` +
-   ``bdg_rs_cheb_reconstruct`` against exact ``zheev`` diagonalization of the full
-   :math:`(2 N_{\text{sites}} n_b)` Nambu matrix:
-   - :math:`\max |\chi_{\text{cheb}} - \chi_{\text{exact}}| / \max|\chi_{\text{exact}}| < 10^{-7}`
-   - :math:`|N_{\text{cheb}} - N_{\text{exact}}| < 10^{-7}`
-   - Particle–hole symmetry of moments (:math:`\mu_m` Hermiticity and :math:`\text{Tr}\,\mu_{2k+1} = 0`).
+   ``bdg_rs_cheb_reconstruct`` (200 moments, no kernel, :math:`k_BT = 0.05` Ry) against LAPACK
+   diagonalization of the full :math:`(2 N_{\text{sites}} n_b)` Nambu matrix, which the test
+   builds itself (``ed_bdg_matrix``, not ``bdg_assemble``):
+   - :math:`\max |\chi_{\text{cheb}} - \chi_{\text{ED}}| / \max|\chi_{\text{ED}}| < 10^{-11}`
+   - :math:`|N_{\text{cheb}} - N_{\text{ED}}| < 10^{-11}`
 2. **End-to-End Bulk Route Check (``BdgRoute`` check ``(j)``):**
    Run ``post_processing = 'bdg'`` with ``solver = 'chebyshev'`` on ``bccFe`` (1-rank vs
    2-rank MPI consistency, finite :math:`N_{\text{normal}}`, finite :math:`\Delta`, and
@@ -196,9 +196,9 @@ k-space behavior):
 
 - Controlled by ``&reciprocal reciprocal_backend = 'cuda'`` (reusing the existing
   ``source/cuda/reciprocal_cuda.cpp`` infrastructure).
-- Batches local k-points into chunks of Hermitian matrices (size :math:`n \times n` when
-  collinear spin-block decoupling applies, or :math:`2n \times 2n` for SOC / non-collinear)
-  and solves them on GPU via ``cusolverDnZheevjBatched`` (for :math:`n \le 32`) or
+- Batches local k-points into chunks of :math:`2n \times 2n` Hermitian BdG matrices (the
+  batched path does not use the collinear spin-block decoupling of the CPU path) and solves
+  them on GPU via ``cusolverDnZheevjBatched`` (for :math:`n \le 32`) or
   ``cusolverDnXsyevBatched`` (for :math:`n > 32`), with ``cusolverDnZheevd`` for single
   matrices.
 - Accumulates :math:`\chi`, :math:`N`, and DOS from the returned eigenpairs using the
@@ -218,7 +218,11 @@ k-space behavior):
 2.3 Fallback & Parity Requirements
 ----------------------------------
 
-- When built with ``-DENABLE_CUDA=OFF``, when no CUDA device is available at runtime, or
-  when a device call fails, both GPU paths fall back to CPU with a warning logged.
+- K-space: when built without ``ENABLE_CUDA_RECIPROCAL``, or when no CUDA device can be used
+  (device choice as in the reciprocal CUDA backend, including ``RSLMTO_CUDA_DEVICE``), the
+  CPU path runs with a warning; a failed cuSOLVER call stops the run.
+- Real space: ``gpu_plugin = .true.`` follows every other ``gpu_plugin`` route
+  (``rsrec_cuda_backend``): a build without ``ENABLE_CUDA_PLUGIN``, no usable device, or a
+  failed device call stops the run.
 - Parity against CPU:
   :math:`\max|\Delta_{\text{GPU}} - \Delta_{\text{CPU}}| / \max|\Delta| \le 10^{-11}`.
