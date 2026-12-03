@@ -482,7 +482,7 @@ contains
       real(rp) :: nel(2), dmax, kT, n_normal_rs, mu_curr, omega_s, omega_n, tc_val
       real(rp), allocatable :: dos_energies(:), dos_out(:, :)
       integer, allocatable :: rs_type_of(:)
-      integer :: i, L, niter, funit, ios, site, orb, n_mom
+      integer :: i, L, niter, funit, ios, site, orb
       real(rp) :: re_im(4)
       character(len=512) :: line
       logical :: has_lsham, tc_found, bdg_converged_flag
@@ -586,8 +586,6 @@ contains
                'bdg(chebyshev): adjust_mu, find_tc, and write_triplet are supported only for solver = "kspace" and will be ignored', &
                __FILE__, __LINE__)
          end if
-         n_mom = bdg_input%cheb_moments
-         if (n_mom == 0) n_mom = max(4, 2*control_obj%lld + 2)
          allocate (hall_empty(size(hamiltonian_obj%ee, 1), size(hamiltonian_obj%ee, 2), 1, 0))
          allocate (lsham_empty(size(hamiltonian_obj%ee, 1), size(hamiltonian_obj%ee, 2), lattice_obj%ntype))
          lsham_empty = (0.0_rp, 0.0_rp)
@@ -619,7 +617,7 @@ contains
          call bdg_rs_cheb_iterate(ee_c, hall_c, lattice_obj%nn, lattice_obj%iz, lattice_obj%irec, &
                                   lattice_obj%kk, lattice_obj%nmax, lattice_obj%ntype, energy_obj%fermi, kT, &
                                   bdg_input%kmat, rs_type_of, bdg_input%mix, bdg_input%tol, bdg_input%tol_rel, &
-                                  bdg_input%anderson_m, bdg_input%max_iter, n_mom, bdg_input%cheb_kernel, &
+                                  bdg_input%anderson_m, bdg_input%max_iter, bdg_input%cheb_moments, bdg_input%cheb_kernel, &
                                   bdg_input%cheb_scale, delta, chi, nel, n_normal_rs, niter, dmax, dos_energies, dos_out, &
                                   bdg_converged_flag, use_gpu=control_obj%gpu_plugin)
          if (bdg_input%max_iter > 0) call bdg_report_convergence(bdg_converged_flag, niter, dmax, delta, bdg_input%tol)

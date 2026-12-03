@@ -714,6 +714,11 @@ contains
       call report('cheb undamped nel abs', err_nel, 1.0e-11_rp)
       call report('cheb jackson chi rel', err_chi_j, 2.0e-3_rp)
       call report('cheb jackson ldos min neg', max(0.0_rp, -min_dos), 1.0e-14_rp)
+      ! M_req = even ceiling of a*ln(1/eps)/(pi*kT), eps = 1e-6, at least 4 (docs/source/keywords/bdg.rst);
+      ! integers from python: 300.89 -> 302 (odd ceiling 301 rounds up), 4397.61 -> 4398, 2.20 -> 4 (floor of 4).
+      call report('cheb M_req a=1.3 kT=0.019', real(abs(bdg_cheb_required_moments(1.3_rp, 0.019_rp) - 302), rp), 0.5_rp)
+      call report('cheb M_req a=2 kT=0.002', real(abs(bdg_cheb_required_moments(2.0_rp, 0.002_rp) - 4398), rp), 0.5_rp)
+      call report('cheb M_req a=0.5 kT=1', real(abs(bdg_cheb_required_moments(0.5_rp, 1.0_rp) - 4), rp), 0.5_rp)
       call finish()
    end subroutine test_bdg_cheb
 

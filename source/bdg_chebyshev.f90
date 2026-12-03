@@ -32,8 +32,52 @@ module bdg_chebyshev_mod
    public :: bdg_rs_cheb_reconstruct
    public :: bdg_rs_cheb_iterate
    public :: bdg_rs_build_nambu_blocks
+   public :: bdg_cheb_required_moments
+
+   !> Target size of the first neglected Fermi-function Chebyshev coefficient, which decays as exp(-pi*kT*m/a).
+   real(rp), parameter :: cheb_fermi_eps = 1.0e-6_rp
 
 contains
+
+   !> @brief Moments needed for the Fermi function: even ceiling of a*ln(1/cheb_fermi_eps)/(pi*kT), at least 4.
+   !> @details The argument is capped at 1e9 to keep the integer finite; no cluster supports that many hops.
+   pure function bdg_cheb_required_moments(a, kT) result(m)
+      real(rp), intent(in) :: a, kT
+      integer :: m
+
+      m = max(4, 2*ceiling(0.5_rp*min(a*log(1.0_rp/cheb_fermi_eps)/(pi*kT), 1.0e9_rp)))
+   end function bdg_cheb_required_moments
+
+   !> @brief Hops from site_i to the nearest cluster site with a missing neighbour (nn(s, j) = 0); huge(1) if none.
+   function edge_hops(site_i, nn, kk) result(d)
+      integer, intent(in) :: site_i, kk
+      integer, intent(in) :: nn(:, :)
+      integer :: d
+      integer :: dist(kk), queue(kk), head, tail, s, j, ineigh
+
+      dist = -1
+      dist(site_i) = 0
+      queue(1) = site_i
+      head = 1
+      tail = 1
+      d = huge(1)
+      do while (head <= tail)
+         s = queue(head)
+         head = head + 1
+         do ineigh = 2, nn(s, 1)
+            j = nn(s, ineigh)
+            if (j <= 0) then
+               d = dist(s)
+               return
+            end if
+            if (dist(j) < 0) then
+               dist(j) = dist(s) + 1
+               tail = tail + 1
+               queue(tail) = j
+            end if
+         end do
+      end do
+   end function edge_hops
 
    !> @brief Compute Chebyshev damping kernel weights g(1:n_mom).
    subroutine bdg_cheb_kernel(n_mom, kernel_name, g)
@@ -602,12 +646,12 @@ contains
 
    !> @brief Self-consistent real-space Chebyshev BdG driver with MPI parallelization over nrec sites.
    subroutine bdg_rs_cheb_iterate(ee_c, hall_c, nn, iz, irec, kk, nmax, ntype, mu, kT, kmat, type_of, &
-                                  mix, tol, tol_rel, anderson_m, max_iter, n_mom, kernel_name, scale_in, &
+                                  mix, tol, tol_rel, anderson_m, max_iter, n_mom_in, kernel_name, scale_in, &
                                   delta, chi, nel, n_normal, niter, dmax, dos_energies, dos, converged, use_gpu)
       complex(rp), intent(in) :: ee_c(:, :, :, :), hall_c(:, :, :, :)
       integer, intent(in) :: nn(:, :), iz(:), irec(:), kk, nmax, ntype, type_of(:)
       real(rp), intent(in) :: mu, kT, kmat(:, :, :), mix, tol, tol_rel, scale_in
-      integer, intent(in) :: anderson_m, max_iter, n_mom
+      integer, intent(in) :: anderson_m, max_iter, n_mom_in
       character(len=*), intent(in) :: kernel_name
       complex(rp), intent(inout) :: delta(:, :)
       complex(rp), intent(out) :: chi(:, :)
@@ -617,19 +661,20 @@ contains
       real(rp), intent(out) :: dos(:, :)
       logical, intent(out) :: converged
       logical, intent(in), optional :: use_gpu
-      integer :: nrec, first, last, cnt, i, iter, nv, n_hist, m_eff, t
+      integer :: nrec, first, last, cnt, i, iter, nv, n_hist, m_eff, t, n_mom, m_req, hops
       real(rp) :: a, nel_i(2), dnorm
       complex(rp), allocatable :: delta_site(:, :), delta_new(:, :), mu_mom(:, :, :)
       complex(rp), allocatable :: delta_type(:, :), ee_nambu(:, :, :, :), hall_nambu(:, :, :, :)
       real(rp), allocatable :: coeffs(:), x_cur(:), f_cur(:), x_nxt(:), hist_x(:, :), hist_f(:, :), dos_i(:)
       logical :: on_gpu
+      character(len=:), allocatable :: hops_str
       type(rsrec_cuda_backend) :: gpu
       complex(rp), allocatable :: psi0(:, :, :)
 
       nrec = size(irec)
       call g_parallel_context%split_range(nrec, first, last, cnt)
-      allocate (delta_site(norb, kk), delta_new(norb, nrec), mu_mom(2*nb, 2*nb, n_mom))
-      allocate (coeffs(n_mom), dos_i(size(dos_energies)), delta_type(norb, ntype))
+      allocate (delta_site(norb, kk), delta_new(norb, nrec))
+      allocate (dos_i(size(dos_energies)), delta_type(norb, ntype))
 
       ! GPU: the shared rsrec backend (device policy and failures as for every gpu_plugin route), always fp64.
       on_gpu = .false.
@@ -647,17 +692,27 @@ contains
       else
          a = bdg_rs_lanczos_scale(irec(1), nb, ee_c, hall_c, nn, iz, kk, nmax, mu, delta)
       end if
+      m_req = bdg_cheb_required_moments(a, kT)
+      n_mom = n_mom_in
+      if (n_mom == 0) n_mom = m_req
+      if (n_mom < m_req) call g_logger%fatal('bdg(chebyshev): cheb_moments = '//int2str(n_mom)// &
+         ' is below M_req = '//int2str(m_req)//' = even ceiling of a*ln(1/eps)/(pi*kT) with a = '// &
+         real2str(a, '(ES12.5)')//' Ry, kT = '//real2str(kT, '(ES12.5)')//' Ry, eps = '// &
+         real2str(cheb_fermi_eps, '(ES8.1)')//'; set cheb_moments = 0 or >= M_req', __FILE__, __LINE__)
+      hops = huge(1)
+      do i = 1, nrec
+         hops = min(hops, edge_hops(irec(i), nn, kk))
+      end do
+      if (n_mom/2 > hops) call g_logger%fatal('bdg(chebyshev): '//int2str(n_mom)//' moments need '// &
+         int2str(n_mom/2)//' hops from the recursion sites; the cluster supports '//int2str(hops)// &
+         ' before its truncated edge; increase rc or the temperature', __FILE__, __LINE__)
+      allocate (mu_mom(2*nb, 2*nb, n_mom), coeffs(n_mom))
       call bdg_cheb_fermi_coeffs(a, kT, n_mom, kernel_name, coeffs)
-      if (rank == 0) then
-         call g_logger%info('bdg(chebyshev): n_mom='//int2str(n_mom)//' kernel='//trim(kernel_name)// &
-                            ' scale='//real2str(a, '(F10.5)')//' Ry', __FILE__, __LINE__)
-         if (pi*a/real(n_mom, rp) > 2.0_rp*kT) then
-            call g_logger%warning('bdg(chebyshev): KPM energy resolution pi*a/n_mom = '// &
-                                  real2str(pi*a/real(n_mom, rp), '(ES10.2)')//' Ry exceeds 2*kT = '// &
-                                  real2str(2.0_rp*kT, '(ES10.2)')//' Ry; increase cheb_moments to resolve the gap', &
-                                  __FILE__, __LINE__)
-         end if
-      end if
+      hops_str = 'none (periodic)'
+      if (hops < huge(1)) hops_str = int2str(hops)
+      if (rank == 0) call g_logger%info('bdg(chebyshev): n_mom='//int2str(n_mom)//' (M_req='//int2str(m_req)// &
+                                        ') kernel='//trim(kernel_name)//' scale='//real2str(a, '(F10.5)')// &
+                                        ' Ry, cluster edge hops='//hops_str, __FILE__, __LINE__)
 
       n_normal = 0.0_rp
       niter = 0
