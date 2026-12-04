@@ -367,14 +367,13 @@ contains
       class(conductivity), intent(inout) :: this
 
       ! Local variables
-      integer :: n, m, ne, order
+      integer :: n, ne, order
       real(rp) :: a, b, emin_win, emax_win
-      logical :: factorized
       real(rp), dimension(:), allocatable :: g_kernel(:)       ! Lorentz kernel
       real(rp), dimension(:), allocatable :: weights(:)        ! Weight factors
       real(rp), dimension(:), allocatable :: acos_x, sqrt_term, wscale
       real(rp), dimension(:, :), allocatable :: chebyshev_poly
-      complex(rp), dimension(:, :), allocatable :: cn, cm
+      complex(rp), dimension(:, :), allocatable :: cn
 
       ! The optimized CUDA transport path retains only packed diagonal moments
       ! and constructs Gamma in energy tiles during reconstruction.  Keep the
@@ -399,10 +398,8 @@ contains
       
       ne = this%en%channels_ldos + 10
       order = this%control%cond_ll
-      factorized = allocated(this%recursion%mu_nm_diag)
       allocate(acos_x(ne), sqrt_term(ne), wscale(ne), chebyshev_poly(ne, order))
       allocate(cn(ne, order), g_kernel(order), weights(order))
-      if (.not. factorized) allocate(cm(ne, order))
 
       call g_kpm_profile%start('D_gamma_basis')
       ! Precompute acos(x) and sqrt(1 - x^2) with scaled energy
@@ -422,10 +419,9 @@ contains
       weights(:) = 1.0d0
       weights(1) = 0.5d0
 
-      ! Compute Cn and Cm
+      ! Compute Cn; Cm = conjg(Cn) enters through gamma_mu_factorized.
       do n = 1, this%control%cond_ll
          cn(:, n) = (wscale(:) - i_unit * real(n-1, rp) * sqrt_term(:)) * exp(i_unit * real(n-1, rp) * acos_x(:))
-         if (.not. factorized) cm(:, n) = (wscale(:) + i_unit * real(n-1, rp) * sqrt_term(:)) * exp(-i_unit * real(n-1, rp) * acos_x(:))
       end do
 
       chebyshev_poly(:, 1) = 1.0_rp
@@ -436,30 +432,19 @@ contains
       call g_kpm_profile%stop('D_gamma_basis')
       call g_kpm_profile%stop('P_gamma_basis_setup')
 
-      ! Initialize Gamma_nm
+      ! Gamma_nm = phase(n)*poly(m) + poly(n)*conjg(phase(m)), kept as its two (NE, M) factors.
       call g_kpm_profile%start('P_gamma_generation')
       call g_kpm_profile%start('D_gamma_fill')
-      if (factorized) then
 #ifdef USE_SAFE_ALLOC
-         call g_safe_alloc%allocate('conductivity.gamma_poly', this%gamma_poly, [ne, order])
-         call g_safe_alloc%allocate('conductivity.gamma_phase', this%gamma_phase, [ne, order])
+      call g_safe_alloc%allocate('conductivity.gamma_poly', this%gamma_poly, [ne, order])
+      call g_safe_alloc%allocate('conductivity.gamma_phase', this%gamma_phase, [ne, order])
 #else
-         allocate(this%gamma_poly(ne, order), this%gamma_phase(ne, order))
+      allocate(this%gamma_poly(ne, order), this%gamma_phase(ne, order))
 #endif
-         do n = 1, order
-            this%gamma_poly(:, n) = chebyshev_poly(:, n)*g_kernel(n)*weights(n)
-            this%gamma_phase(:, n) = cn(:, n)*g_kernel(n)*weights(n)/((1.0_rp - wscale**2)**2)
-         end do
-      else
-         allocate(this%gamma_nm(ne, order, order))
-         do m = 1, order
-            do n = 1, order
-               this%gamma_nm(:, n, m) = (cn(:, n) * chebyshev_poly(:, m) + cm(:, m) * chebyshev_poly(:, n))
-               this%gamma_nm(:, n, m) = this%gamma_nm(:, n, m) / ((1.0_rp - wscale(:)**2)**2)
-               this%gamma_nm(:, n, m) = this%gamma_nm(:, n, m) * g_kernel(n) * g_kernel(m) * weights(n) * weights(m)
-            end do
-         end do
-      end if
+      do n = 1, order
+         this%gamma_poly(:, n) = chebyshev_poly(:, n)*g_kernel(n)*weights(n)
+         this%gamma_phase(:, n) = cn(:, n)*g_kernel(n)*weights(n)/((1.0_rp - wscale**2)**2)
+      end do
 
       call g_kpm_profile%stop('D_gamma_fill')
       call g_kpm_profile%stop('P_gamma_generation')
@@ -538,7 +523,7 @@ contains
       integer :: i, l2, ntype, loop_over, ne, m_cond, k_cond
       complex(rp), dimension(:, :, :), allocatable :: integrand
       complex(rp), dimension(:, :, :, :), allocatable :: integrand_at
-      complex(rp), allocatable :: mu_diag(:, :)
+      complex(rp), allocatable :: mu_diag(:, :), mu_full_diag(:, :, :)
       complex(rp), allocatable :: gamma_mu(:, :), gamma_work(:, :)
       complex(rp), dimension(:, :, :), allocatable :: gpu_reconstruction
       complex(real32), dimension(:, :), allocatable :: gamma_sp, mu_diag_sp, gamma_mu_sp
@@ -628,20 +613,20 @@ contains
          ! workspaces are allocated once per conductivity call and reused for
          ! every trace.
          allocate(gamma_mu(ne, nb))
-         if (allocated(this%gamma_poly)) then
-            allocate(gamma_work(ne, m_cond))
-            call g_kpm_profile%set_reconstruction_bytes(0_int64, 0_int64, &
-               factor_bytes=(size(this%gamma_poly, kind=int64) + size(this%gamma_phase, kind=int64) + &
-                             size(gamma_work, kind=int64))*int(storage_size(gamma_work)/8, int64))
-         else
+         if (use_cpu_fp32_reconstruction) then
             allocate(mu_diag(k_cond, nb))
             call g_kpm_profile%set_reconstruction_bytes( &
                size(this%gamma_nm, kind=int64)*int(storage_size(this%gamma_nm)/8, int64), &
                size(mu_diag, kind=int64)*int(storage_size(mu_diag)/8, int64))
-         end if
-         if (use_cpu_fp32_reconstruction) then
             allocate(gamma_sp(ne, k_cond), mu_diag_sp(k_cond, nb), gamma_mu_sp(ne, nb))
             gamma_sp = cmplx(reshape(this%gamma_nm, [ne, k_cond]), kind=real32)
+         else
+            allocate(gamma_work(ne, m_cond))
+            ! Full (nb,nb,M,M) moments are reduced to the (M,M,nb) diagonal layout of mu_nm_diag.
+            if (.not. allocated(this%recursion%mu_nm_diag)) allocate(mu_full_diag(m_cond, m_cond, nb))
+            call g_kpm_profile%set_reconstruction_bytes(0_int64, 0_int64, &
+               factor_bytes=(size(this%gamma_poly, kind=int64) + size(this%gamma_phase, kind=int64) + &
+                             size(gamma_work, kind=int64))*int(storage_size(gamma_work)/8, int64))
          end if
       end if
 
@@ -688,6 +673,12 @@ contains
             call g_kpm_profile%start('D_mu_pack')
             call pack_gamma_mu_diagonal(this%recursion%mu_nm_stochastic(:, :, :, :, ntype), mu_diag)
             call g_kpm_profile%stop('D_mu_pack')
+         else if (allocated(mu_full_diag)) then
+            call g_kpm_profile%start('D_mu_pack')
+            do l2 = 1, nb
+               mu_full_diag(:, :, l2) = this%recursion%mu_nm_stochastic(l2, l2, :, :, ntype)
+            end do
+            call g_kpm_profile%stop('D_mu_pack')
          end if
 
          ! Do not wrap this call in an outer OpenMP region.  BLAS owns the
@@ -698,11 +689,11 @@ contains
             mu_diag_sp = cmplx(mu_diag, kind=real32)
             call gamma_mu_cblas(gamma_sp, mu_diag_sp, real(factor, real32), gamma_mu_sp)
             gamma_mu = cmplx(gamma_mu_sp, kind=rp)
-         else if (allocated(this%gamma_poly)) then
+         else if (allocated(mu_full_diag)) then
+            call gamma_mu_factorized(this%gamma_poly, this%gamma_phase, mu_full_diag, factor, gamma_work, gamma_mu)
+         else
             call gamma_mu_factorized(this%gamma_poly, this%gamma_phase, this%recursion%mu_nm_diag(:, :, :, ntype), &
                                      factor, gamma_work, gamma_mu)
-         else
-            call gamma_mu_blas(this%gamma_nm, mu_diag, factor, gamma_mu)
          end if
          call g_kpm_profile%stop('D_reconstruction_BLAS')
 
@@ -843,6 +834,7 @@ contains
          integrated_type_l_real, integrated_type_l_im, output_type, output_type_orb_real, output_type_orb_im)
       if (allocated(gpu_reconstruction)) deallocate(gpu_reconstruction)
       if (allocated(mu_diag)) deallocate(mu_diag)
+      if (allocated(mu_full_diag)) deallocate(mu_full_diag)
       if (allocated(gamma_mu)) deallocate(gamma_mu)
       if (allocated(gamma_work)) deallocate(gamma_work)
       if (allocated(gamma_sp)) deallocate(gamma_sp, mu_diag_sp, gamma_mu_sp)
