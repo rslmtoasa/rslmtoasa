@@ -308,11 +308,14 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Check:** `UnitVelocityCommutator` (five-site open chain): max |v - i[H,x]| / max |i[H,x]| 0 without and 1.6e-16 with `hoh`; without the fix 0.59 and 0.41, and 0.59 for the k-space blocks. This is a consistency check between production routines, not a reference value.
 - **Not checked:** the size of the change on a physical `ccor_2c` conductivity deck (none is in the tests). `fast_sp`, the GPU route and the Stage-1 projection still refuse `ccor_2c`.
 
-### `random_vec` conductivity divides a per-site average by the cell measure — 2026-12-04
-- **Read:** the random vectors are normalized over all `kk` cluster sites (`psiref / sqrt(kk)`), so each trace estimates Tr/kk; `response_normalization` then weights by `1/(measure*nvec)`. For a cell with more than one atom this is smaller than the cell trace by the number of atoms per cell; in a non-periodic cluster the surface sites enter the average. The code comment and `tests/benchmarks/response_units/README.md` already state that this normalization is not established.
-- **Proposal:** normalize by atoms per cell (periodic) or restrict the estimator to periodic cells; developer decision.
+### `random_vec` conductivity divided a per-site average by the cell measure (fixed) — 2026-12-04
+- **Fixed:** `response_normalization` multiplies the `random_vec` weight by the atoms per cell (`lattice%ntot`), and `compute_moments_stochastic` stops for `random_vec` without `pbc`.
+- **Check (cloud container, diamond Si 12^3 periodic, 2 atoms of 2 types per cell, sigma_xx, cond_ll = 30):** `random_vec` with 16 vectors against `per_type` (exact cell trace), max |difference| / max |per_type|: 1.3e-3 (seed 777) and 1.1e-3 (seed 778); the two seeds differ by 1.3e-3. Before the fix the ratio of the integrals was 0.49997.
+- **Not checked:** more than two atoms per cell; a type with several atoms per cell (`per_type` then counts the representative atom once).
 
-## Layered (`calctype = 'L'`) and surface findings
+### Periodic supercells with an odd number of sites lose one site — 2026-12-04
+- **Read, not run:** the cluster builder in `source/lattice_lifecycle.f90` sets kk = n1*n2*n3*ntot for `pbc` and then applies `if (int(kk/2) /= kk/2.d0) kk = kk - 1`, so an odd product drops the last site and the supercell is no longer periodic (e.g. ntot = 1 with n1 = n2 = n3 = 5).
+- **Proposal:** skip the even-kk rule for `pbc` or stop with a fatal; developer decision.
 
 ### Raising `&charge nlay_a/nlay_b` breaks the alignment fixed point — standing trap
 - **Verified (`example/interface/fccCu111_AA`, 5 iterations):** `&lattice nlay_a/nlay_b` 4/4 keeps `V(B) = 0.000000` Ry; `&charge nlay_a/nlay_b` 4/4

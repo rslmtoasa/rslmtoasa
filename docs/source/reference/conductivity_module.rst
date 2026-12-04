@@ -343,7 +343,8 @@ Key Control Parameters
 - ``cond_calctype`` (default: 'per_type'): Calculation mode
   
   - ``'per_type'``: Per-atomic-species conductivity
-  - ``'random_vec'``: With random vectors (stochastic)
+  - ``'random_vec'``: With random vectors (stochastic); needs a periodic supercell (``pbc = .true.``),
+    and the response is scaled by the atoms per cell
 
 - ``random_vec_num`` (default: 1): Number of stochastic vectors
   

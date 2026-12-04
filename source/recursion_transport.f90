@@ -1122,6 +1122,10 @@ contains
       case('per_type')
          loop_over = this%lattice%ntype
       case('random_vec')
+         ! The estimator averages Tr/kk over all sites, which is the cell trace per atom only
+         ! when every site is a bulk site of a periodic supercell.
+         if (.not. this%lattice%pbc) call g_logger%fatal('cond_calctype = random_vec needs a periodic '// &
+            'supercell (lattice pbc = .true.); in a cluster the surface sites enter the average', __FILE__, __LINE__)
          loop_over = this%control%random_vec_num
       end select
 

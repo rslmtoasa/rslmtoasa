@@ -59,7 +59,9 @@ def test_output_pipeline(tmp_path,transport_executable,geometry,operator,pe,pl,r
     np.testing.assert_allclose(raw[:,1],2*4/(np.pi*a**2)*legacy_integral(1+2*x+3*x*x,x*float(np.float32(2)-np.float32(.3))/1.7),atol=6e-7,rtol=6e-7)
     np.testing.assert_allclose(raw[:,2],0,atol=1e-30)
     physical=np.loadtxt(tmp_path/'response_total.out')
-    np.testing.assert_allclose(physical[:,1],2*4/(np.pi*a**2)*legacy_integral(1+2*x+3*x*x,x*float(np.float32(2)-np.float32(.3))/1.7)/measure*conversion,rtol=3e-14,atol=1e-30)
+    # random_vec estimates Tr/kk; the driver cell has ntot = 5 atoms, which turns it into the cell trace.
+    ntot=5
+    np.testing.assert_allclose(physical[:,1],ntot*2*4/(np.pi*a**2)*legacy_integral(1+2*x+3*x*x,x*float(np.float32(2)-np.float32(.3))/1.7)/measure*conversion,rtol=3e-14,atol=1e-30)
     np.testing.assert_allclose(physical[:,0],(2*x+.1)*13.605703976,atol=2e-14)
     resolved=np.loadtxt(tmp_path/'response_orbitals_real.out')
     np.testing.assert_allclose(resolved[:,1:].sum(axis=1),physical[:,1],rtol=2e-14)

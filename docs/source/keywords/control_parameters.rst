@@ -659,7 +659,9 @@ cond_calctype
 **Notes:**
 
 - ``'per_type'``: one start vector set per atom type.
-- ``'random_vec'``: ``random_vec_num`` random vectors.
+- ``'random_vec'``: ``random_vec_num`` random-phase vectors over the whole cluster, which needs a periodic
+  supercell (``pbc = .true.``; fatal otherwise). Each vector estimates the trace per site; the physical
+  response multiplies it by the atoms per cell (``ntot``).
 - The code does not check the value; use one of the two.
 
 cond_ll

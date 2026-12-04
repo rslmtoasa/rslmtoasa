@@ -872,10 +872,10 @@ contains
          end do
       case('random_vec')
          if (size(weights) /= this%control%random_vec_num) call g_logger%fatal('Response random weight size', __FILE__, __LINE__)
-         ! Preserve the legacy average over normalized random seeds. This is
-         ! a separate estimator; no cluster-size correction belongs in a
-         ! units-only patch. Its trace normalization needs a separate audit.
-         weights = 1.0_rp/(measure*size(weights))
+         ! Each vector is normalized over the kk sites of the periodic supercell, so it
+         ! estimates Tr/kk; ntot atoms per cell turn that into the cell trace.
+         if (this%lattice%ntot < 1) call g_logger%fatal('random_vec needs the atoms per cell (lattice ntot)', __FILE__, __LINE__)
+         weights = real(this%lattice%ntot, rp)/(measure*size(weights))
       case default
          call g_logger%fatal('Unknown response trace estimator', __FILE__, __LINE__)
       end select
@@ -1030,10 +1030,11 @@ contains
       write(info, '(a)') 'multipoles = angular powers q0=hbar^rank; spin matrix already sigma/2'
       write(info, '(a)') 'sign = existing positive-e Bastin convention; no additional sign flip'
       write(info, '(a)') 'per_type = sum of selected unit-cell atomic-subspace traces, once each'
-      write(info, '(a)') 'random_vec = legacy seed average retained; cell-trace equivalence not established'
+      write(info, '(a)') 'random_vec = seed average of Tr/kk over the periodic supercell, times atoms per cell (ntot)'
       write(info, '(a)') 'raw cond_* = bare kernels; historical unweighted type average, no volume or constants'
       write(info, '(a,es25.16)') 'cell_measure (Angstrom^3 or Angstrom^2) = ', &
-                                    1.0_rp/(weights(1)*merge(1, ntrace, this%control%cond_calctype == 'per_type'))
+                                    merge(1.0_rp, real(this%lattice%ntot, rp), this%control%cond_calctype == 'per_type')/ &
+                                    (weights(1)*merge(1, ntrace, this%control%cond_calctype == 'per_type'))
       write(info, '(a,3es25.16)') 'output direction = ', dir_a
       write(info, '(a,3es25.16)') 'input direction = ', dir_b
       write(info, '(a)') 'pol_alpha = '//trim(this%recursion%hamiltonian%pol_alpha)
