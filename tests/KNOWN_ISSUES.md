@@ -277,6 +277,20 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Verified:** in 5 quick-tier runs with `-j 8` (CUDA build and CPU-only build, RTX A4000 workstation) it failed twice, once per build; it passed
   each time it was rerun alone and on each full rerun. The failure output was not kept.
 - **Suspected, not tested:** MPI rank oversubscription or a timeout when it runs alongside other tests.
+- **Observed 2026-12-04 (same workstation, fresh CUDA build):** it failed when CMake had picked Intel `mpirun`, which started
+  two separate single-rank processes that both read `clust` at once (EOF); with the Open MPI launcher it passed. Whether
+  the earlier intermittent failures had this cause was not checked (their output was not kept).
+
+### Workstation MPI setup: `env/openmpi.sh` and oneAPI — 2026-12-04
+- **Observed (2x RTX A4000 workstation):** with `env/openmpi.sh` sourced, oneAPI stayed on `CMAKE_PREFIX_PATH` (the
+  script does not filter it) and CMake refused to configure or chose Intel MPI. `/usr/bin` was already on `PATH`, so the
+  script did not move it ahead of the `/bin` it prepends; CMake then found `/bin/mpiexec` and the three
+  `UnitParallelContext_mpi_*` tests failed with "A prefix was supplied to mpiexec that only contained slashes".
+  `MPIEXEC_EXECUTABLE` exported by the script is an environment variable, which FindMPI does not read as the cache variable.
+- **Worked:** `CMAKE_PREFIX_PATH` without `/opt/intel/oneapi/...` and `-DMPI_Fortran_COMPILER=/usr/bin/mpif90
+  -DMPIEXEC_EXECUTABLE=/usr/bin/mpiexec` at configure.
+- **Proposal (not done):** filter `CMAKE_PREFIX_PATH` in the script, prepend the Open MPI bin directory even when it is
+  already on `PATH`, and pass the two MPI paths as `-D` options; developer decision.
 
 ### Real-space Chebyshev SCF: Fermi level differs between serial and 2 ranks after one step — 2026-11-27
 - **Verified:** `tests/scf/cases/bulk/diamondSi` (2 types, `recur = 'chebyshev'`, `nstep = 1`, same input files) with `do_sigma = .true.`:

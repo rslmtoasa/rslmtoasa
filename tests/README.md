@@ -96,3 +96,7 @@ Raw evidence of closed campaigns stays at the archive tags `archive/{fable_v4b,f
   `UnitLdaULocalMoments` (`spinor_frame_kernel`) can miss by 2e-16 (see `KNOWN_ISSUES.md`).
 - The MKL regression cases skip (exit 77) unless `-DENABLE_MKL_KERNELS=ON`.
 - GPU matrix runners: `run_gpu_matrix.sh`, `regression/run_gpu_matrix.py` (not registered with ctest).
+  On a host with oneAPI installed, configure with `-DMPI_Fortran_COMPILER=/usr/bin/mpif90
+  -DMPIEXEC_EXECUTABLE=/usr/bin/mpiexec` and without oneAPI on `CMAKE_PREFIX_PATH`: Intel `mpirun` starts
+  separate single-rank processes, and `env/openmpi.sh` leaves `CMAKE_PREFIX_PATH` and a leading `/bin`
+  on `PATH` in place (see `KNOWN_ISSUES.md`).
