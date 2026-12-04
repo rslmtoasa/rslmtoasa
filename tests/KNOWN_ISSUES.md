@@ -298,11 +298,6 @@ are not tracked here; see `docs/DECISIONS.md`.
   agrees to 5e-16 between 1 and 2 ranks, so the difference is upstream of the self-energy step.
 - **Suspected, not tested:** last-bit differences in the DOS under MPI ending the Fermi-level search at a different point within its tolerance.
 
-### `TransportRegression`: the `test_response_units.py` driver crashes in `calculate_gamma_nm` — 2026-12-04
-- **Measured (cloud container, gfortran 13.3, Release, MPI ON):** `ctest -R TransportRegression`: 36 failed, 36 passed, on `main` (495b45a) and on `fix/gpu-transport` (b2a7010). Every failure is `response_units_driver` exiting with SIGSEGV at `tests/regression/response_units_driver.f90:88` (`call c%calculate_gamma_nm()`). The passing half is `test_hoh_transport.py`. `TransportBackend` passes on both.
-- **Not diagnosed:** why the driver crashes on `main`.
-- **Read:** on `fix/gpu-transport` the driver no longer matches the code it checks, independently of the crash: it asserts the raw `cond_total.out` with the old prefactor `16/(pi*3.4**2)`; it writes `c%gamma_nm`, which the fp64 route no longer builds, and sets `c%gamma_nm` for the reconstruction, which now reads `gamma_poly`/`gamma_phase`; and `calculate_gamma_nm` now calls `resolve_chebyshev_window`, which needs `rec%en` and `rec%control`.
-
 ### Real-space GPU transport moments: first GPU measurements — 2026-12-04
 - **Measured (developer workstation, 2x RTX A4000, nvcc 13.3, c83accf):** `run_gpu_matrix.py` transport rows, GPU fp64 against CPU legacy `response_total.out`, max |difference| over max |CPU|: spin sigma^z_yx 1.45e-15 (Re up to 62.5 S/cm); charge sigma_xx 5.9e-16 without and 7.7e-16 with `hoh` (Re up to 3882 and 5917 S/cm; `hoh` changes the CPU result by up to 5584 S/cm, so the `hoh` velocity term of 72e17f2 is exercised). `random_vec` (4 vectors, triad bcc Fe 6^3): `gpu_stochastic_block` 1 and 4 and `mpirun -np 2` byte-identical; against the CPU 1.8e-12 on values up to 3794. Moment phase 2.01 s CPU, 0.24 s GPU, 0.16 s with blocks of 4 (one small deck).
 - **Not measured:** fp32 transport, larger decks, more than 2 ranks.

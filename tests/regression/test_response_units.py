@@ -53,12 +53,13 @@ def test_output_pipeline(tmp_path,transport_executable,geometry,operator,pe,pl,r
     x=np.linspace(-.7,.7,12)
     primitive=lambda t:t+t*t+t**3
     integral=legacy_integral(1+2*x+3*x*x,x)
-    # Legacy prefactor and seed average retained; only bounded Simpson panels.
+    # Kubo-Bastin prefactor 4/(pi a^2) with the Chebyshev scale a = DeltaE/(2-0.3); seed average retained.
+    a=3.4/float(np.float32(2)-np.float32(.3))
     raw=np.loadtxt(tmp_path/'cond_total.out')
-    np.testing.assert_allclose(raw[:,1],2*16/(np.pi*3.4**2)*legacy_integral(1+2*x+3*x*x,x*float(np.float32(2)-np.float32(.3))/1.7),atol=6e-7,rtol=6e-7)
+    np.testing.assert_allclose(raw[:,1],2*4/(np.pi*a**2)*legacy_integral(1+2*x+3*x*x,x*float(np.float32(2)-np.float32(.3))/1.7),atol=6e-7,rtol=6e-7)
     np.testing.assert_allclose(raw[:,2],0,atol=1e-30)
     physical=np.loadtxt(tmp_path/'response_total.out')
-    np.testing.assert_allclose(physical[:,1],2*16/(np.pi*3.4**2)*legacy_integral(1+2*x+3*x*x,x*float(np.float32(2)-np.float32(.3))/1.7)/measure*conversion,rtol=3e-14,atol=1e-30)
+    np.testing.assert_allclose(physical[:,1],2*4/(np.pi*a**2)*legacy_integral(1+2*x+3*x*x,x*float(np.float32(2)-np.float32(.3))/1.7)/measure*conversion,rtol=3e-14,atol=1e-30)
     np.testing.assert_allclose(physical[:,0],(2*x+.1)*13.605703976,atol=2e-14)
     resolved=np.loadtxt(tmp_path/'response_orbitals_real.out')
     np.testing.assert_allclose(resolved[:,1:].sum(axis=1),physical[:,1],rtol=2e-14)

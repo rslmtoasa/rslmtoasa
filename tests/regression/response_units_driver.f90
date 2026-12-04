@@ -17,14 +17,16 @@ program response_units_driver
  type(recursion), target :: rec
  type(hamiltonian), target :: ham
  real(rp) :: x(12), y(12), weights(2), conversion, height, reference
- complex(rp) :: at(18,18,12,2), total(18,18,12)
+ complex(rp) :: at(18,18,12,2), total(18,18,12), gamma(12,4,4)
  character(len=160) :: units
  character(len=32) :: name, argument
- integer :: i, j, pe, pl, rank, u, replicas
+ integer :: i, j, n, m, pe, pl, rank, u, replicas
  call g_logger%init()
  c%control=>ctl; c%lattice=>lat; c%en=>en; c%recursion=>rec
  lat%control=>ctl
  rec%hamiltonian=>ham; ham%pol_alpha="z"; ham%pol_beta="z"
+ ! The Gamma window comes from resolve_chebyshev_window; ham has no bounds set.
+ rec%en=>en; rec%control=>ctl; ctl%recur='chebyshev'
  rec%transport_dir_a=[0.0_rp,1.0_rp,0.0_rp]; rec%transport_dir_b=[1.0_rp,0.0_rp,0.0_rp]
  ctl%fname='input.nml'; ctl%linear_in='charge'; ctl%linear_out='charge'
  call get_command_argument(1,argument)
@@ -86,8 +88,14 @@ program response_units_driver
  en%channels_ldos=2; en%nv1=3; en%energy_min=-1.5_rp; en%energy_max=1.9_rp; en%fermi=.1_rp
  en%ene=2*x+.2_rp
  call c%calculate_gamma_nm()
+ ! Gamma(n,m) = phase(n)*poly(m) + poly(n)*conjg(phase(m)) from the production factors.
+ do m=1,4
+  do n=1,4
+   gamma(:,n,m)=c%gamma_phase(:,n)*c%gamma_poly(:,m)+c%gamma_poly(:,n)*conjg(c%gamma_phase(:,m))
+  end do
+ end do
  open(newunit=u,file='gamma.bin',access='stream',form='unformatted',status='replace')
- write(u) c%gamma_nm
+ write(u) gamma
  close(u)
  ! A polynomial spectral integrand gives an analytic complete pipeline check.
  at=0
@@ -102,7 +110,9 @@ program response_units_driver
  rec%mu_nm_stochastic=0
  rec%mu_nm_stochastic(1,1,1,1,1)=1
  rec%mu_nm_stochastic(2,2,1,1,2)=3
- c%gamma_nm=0
- c%gamma_nm(:,1,1)=1+2*x+3*x*x
+ ! Gamma_11 = 1+2x+3x^2 and every other Gamma_nm = 0, in the factored form.
+ c%gamma_poly=0; c%gamma_phase=0
+ c%gamma_poly(:,1)=1
+ c%gamma_phase(:,1)=(1+2*x+3*x*x)/2
  call c%calculate_conductivity_tensor()
 end program
