@@ -185,7 +185,7 @@ k-space behavior):
    builds itself (``ed_bdg_matrix``, not ``bdg_assemble``):
    - :math:`\max |\chi_{\text{cheb}} - \chi_{\text{ED}}| / \max|\chi_{\text{ED}}| < 10^{-11}`
    - :math:`|N_{\text{cheb}} - N_{\text{ED}}| < 10^{-11}`
-2. **End-to-End Bulk Route Check (``BdgRoute`` check ``(j)``):**
+2. **End-to-End Bulk Route Check (``BdgRouteCheb``, check ``(j)`` of ``tests/bdg/route.py``):**
    Run ``post_processing = 'bdg'`` with ``solver = 'chebyshev'`` on a periodic 8x8x8 ``bccFe``
    cell at 3000 K (``cheb_kernel = 'none'``, :math:`M = M_\mathrm{req}`) against k-space on the
    Gamma-centred 8^3 mesh: :math:`|N|` within :math:`18 (4/\pi) 10^{-6} + 10^{-10}` and
