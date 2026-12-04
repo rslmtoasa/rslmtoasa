@@ -28,6 +28,13 @@ GPU takes the kernel as a host-built vector (cheb_kernel = 'lorentz', or 'none'
 with cheb_lp). There is no intersite (eta) variant in this matrix, so the
 exchange route with a non-Jackson kernel is not covered here.
 
+A fourth pass runs the conductivity rows (TRANSPORT_ROWS below, decks from
+tests/postproc/cases.json) with the CPU legacy moments and with the GPU moments
+(fp64), and compares response_total.out: max |GPU - CPU| over the Re and Im
+columns divided by max |CPU| of that column, against --tol-transport. A row whose
+GPU run fell back to the CPU route (no 'GPU transport moments' log line) is an
+ERROR, not a pass.
+
 Usage:
   run_gpu_matrix.py --binary build/bin/rslmto.x
 """
@@ -53,6 +60,15 @@ KERNEL_VARIANTS = {
     "lorentz": {"cheb_kernel": "lorentz", "cheb_kernel_lambda": 4.0},
     "none+lp": {"cheb_kernel": "none", "cheb_lp": True},
 }
+
+
+# Conductivity rows: (label, postproc case, extra control keys). The decks give the spin
+# current sigma^z_yx; the charge rows cover hoh, where the GPU runs charge operators only.
+TRANSPORT_ROWS = [
+    ("sigma spin, no hoh", "Example_exchange_conductivity_fccPt_periodic", {}),
+    ("sigma charge, no hoh", "Example_exchange_conductivity_fccPt_periodic", {"linear_out": "charge"}),
+    ("sigma charge, hoh", "Example_exchange_conductivity_fccPt_periodic_hoh", {"linear_out": "charge"}),
+]
 
 
 def load_chebyshev_cases(cases_json: Path) -> list[dict]:
@@ -82,9 +98,9 @@ def setup_workdir(base_dir: Path, workdir: Path) -> None:
             path.unlink()
 
 
-def run_variant(binary: Path, tests_dir: Path, case: dict, workdir: Path, gpu: bool, **control) -> dict:
-    setup_workdir(tests_dir / case["base"], workdir)
-    patch = dict(case["namelists"])
+def run_case(binary: Path, base_dir: Path, namelists: dict, workdir: Path, gpu: bool, **control) -> str:
+    setup_workdir(base_dir, workdir)
+    patch = dict(namelists)
     patch["control"] = dict(patch.get("control", {}))
     patch["control"]["gpu_plugin"] = gpu
     patch["control"].update(control)
@@ -96,10 +112,51 @@ def run_variant(binary: Path, tests_dir: Path, case: dict, workdir: Path, gpu: b
     (workdir / "testrun.log").write_text(result.stdout)
     if result.returncode != 0:
         raise RuntimeError(f"binary exited {result.returncode}; see {workdir / 'testrun.log'}")
+    return result.stdout
 
+
+def run_variant(binary: Path, tests_dir: Path, case: dict, workdir: Path, gpu: bool, **control) -> dict:
+    run_case(binary, tests_dir / case["base"], case["namelists"], workdir, gpu, **control)
     output_file = case.get("output_file", "Fe_out.nml")
     out = f90nml.read(str(workdir / output_file))["par"]
     return {"etot": float(out["etot"]), "ws_r": float(out["ws_r"]), "vmad": float(out.get("vmad", 0.0))}
+
+
+def response_columns(workdir: Path) -> list[list[float]]:
+    """Re and Im columns of response_total.out."""
+    rows = [line.split() for line in (workdir / "response_total.out").read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+    return [[float(r[1]) for r in rows], [float(r[2]) for r in rows]]
+
+
+def transport_rows(binary: Path, scratch: Path, tol: float) -> list[tuple[str, str, str]]:
+    postproc = Path(__file__).resolve().parents[1] / "postproc"
+    with (postproc / "cases.json").open() as fh:
+        data = resolve_extends(json.load(fh))
+    cases = {c["name"]: apply_manifest_defaults(data, c) for c in data["cases"]}
+    rows = []
+    for label, name, control in TRANSPORT_ROWS:
+        case = cases[name]
+        base = postproc / "cases" / case["case"]
+        tag = label.replace(" ", "_").replace(",", "")
+        try:
+            run_case(binary, base, case["namelists"], scratch / f"{tag}_cpu", gpu=False, **control)
+            log = run_case(binary, base, case["namelists"], scratch / f"{tag}_gpu", gpu=True, **control)
+        except Exception as exc:  # noqa: BLE001 - report and continue the matrix
+            rows.append((f"{label}", "ERROR", str(exc)))
+            continue
+        if "GPU transport moments" not in log:
+            rows.append((f"{label}", "ERROR", "the GPU run used the CPU route; see its testrun.log"))
+            continue
+        cpu = response_columns(scratch / f"{tag}_cpu")
+        gpu = response_columns(scratch / f"{tag}_gpu")
+        rel = []
+        for c_col, g_col in zip(cpu, gpu):
+            scale = max(max(abs(v) for v in c_col), 1e-300)
+            rel.append(max(abs(g - c) for g, c in zip(g_col, c_col)) / scale)
+        status = "PASS" if max(rel) <= tol else "FAIL"
+        rows.append((f"{label}", status, f"rel_Re={rel[0]:.3e}, rel_Im={rel[1]:.3e}"))
+    return rows
 
 
 def main() -> int:
@@ -110,6 +167,8 @@ def main() -> int:
     parser.add_argument("--tol", type=float, default=1e-5, help="Absolute tolerance for CPU-vs-GPU etot/ws_r/vmad")
     parser.add_argument("--tol64", type=float, default=1e-7, help="Absolute tolerance for GPU fp64 vs CPU legacy")
     parser.add_argument("--min-shift", type=float, default=1e-9, help="Minimum etot change between GPU fp32 and fp64 runs")
+    parser.add_argument("--tol-transport", type=float, default=1e-8,
+                        help="Relative tolerance for GPU vs CPU response_total.out")
     args = parser.parse_args()
 
     script_dir = Path(__file__).resolve().parent
@@ -177,6 +236,11 @@ def main() -> int:
         if status == "FAIL":
             failures += 1
         rows.append((f"{name} [fp64]", status, f"shift_vs_fp32={shift:.3e}, dev_vs_legacy={dev:.3e}"))
+
+    for row in transport_rows(binary, scratch, args.tol_transport):
+        rows.append(row)
+        if row[1] != "PASS":
+            failures += 1
 
     print(f"{'Case':<40} {'Status':<7} Detail")
     print("-" * 80)

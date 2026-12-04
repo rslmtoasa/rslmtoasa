@@ -255,7 +255,11 @@ See [Hamiltonian export and import](HAMILTONIAN_EXPORT.md) for input and file co
   intersite/transport variants in `recursion_transport.f90`) dispatch
   straight to `gpu_backend%chebyshev_moments()` — this **bypasses
   `cheb_backend` entirely**, regardless of what CPU backend the case also
-  specifies. Layout convention: site-major, and the plugin's internal
+  specifies. The conductivity moments (`compute_moments_stochastic`) use
+  `gpu_backend%set_velocity` with the `kernel_operator_blocks` of `fast_sp`
+  and `gpu_backend%stochastic_moments`, which returns the diagonal
+  moments in the `mu_nm_diag` layout; reconstruction stays on the CPU.
+  Layout convention: site-major, and the plugin's internal
   arithmetic is fp32/fp64 mixed the same way `chebyshev_fast.f90`'s CPU
   kernels are (see that module's header). Cache/fingerprint lifecycle
   mirrors `cheb_cache_t`: `ensure_context`/`upload_bsr` are only re-run when

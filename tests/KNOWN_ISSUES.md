@@ -285,10 +285,10 @@ are not tracked here; see `docs/DECISIONS.md`.
   agrees to 5e-16 between 1 and 2 ranks, so the difference is upstream of the self-energy step.
 - **Suspected, not tested:** last-bit differences in the DOS under MPI ending the Fermi-level search at a different point within its tolerance.
 
-### Real-space GPU transport moments are not wired to the Fortran side — 2026-12-04
-- **Read:** `compute_moments_stochastic` (`source/recursion_transport.f90`) stops with a fatal when the GPU plugin is ready and when `transport_backend = 'gpu'`. `rsrec_cuda_plugin.f90` binds no `rsrec_cuda_set_velocity` or `rsrec_cuda_stochastic_moments*`, so no resident moments exist and the GPU branches of `calculate_gamma_nm` / `calculate_conductivity_tensor` and `rsrec_reconstruct_conductivity` never run.
-- **Read:** the CUDA engine (`stoch_engine_batch`, `source/cuda/rsrec_gpu.cu`) applies only velocity blocks (`v_a`, `v_b`, `vo`); the CPU Kubo operators `current`, `local`, the torques and `ccor_2c` have no GPU counterpart. It keeps all M left states resident (16 nb^2 kk M bytes in fp64) and runs in fp32 by default; fp32 accuracy for transport was not measured.
-- **Proposal:** bind the C API and upload `kernel_operator_blocks` (same (nb,nb,nnmax,ntype) layout as `rsrec_set_velocity`); plan first, about 150-250 lines.
+### Real-space GPU transport moments have not run on a GPU — 2026-12-04
+- **Built, not run:** `compute_moments_stochastic` sends charge, current, local and torque operators (not `hoh` with non-charge operators, `ccor_2c`, impurity sites or an fp32 CPU reconstruction) to `gpu_backend%stochastic_moments` in fp64. It compiles with nvcc 12.0 (`-DENABLE_CUDA_PLUGIN=ON`); no GPU was available, so no GPU result exists. The CUDA `hoh` velocity lacked the `(h*O)*(v*psi)` term of `velo_hoh_vec_matmul` and now applies it; also unrun.
+- **Check:** the transport rows of `tests/regression/run_gpu_matrix.py` compare `response_total.out` with the CPU legacy route.
+- **Read:** the engine keeps all M left states on the device (16 nb^2 kk M bytes per state in fp64); fp32 transport is not measured.
 
 ### Transport velocity omits the `ccor_2c` blocks that the propagated Hamiltonian contains — 2026-12-04
 - **Read, not run:** `ham_vec_matmul` / `ham_hoh_vec_matmul` add `eecc`/`hallcc` when `ccor_2c` is set; `velo_vec_matmul` and `velo_hoh_vec_matmul` (`source/recursion_transport.f90`) do not, so v differs from i[H, x] for the H used in the Chebyshev recursion. `compute_moments_stochastic` stops on `ccor_2c` only for `response_projection = 'local'` and the on-site torque; the charge and current responses run.

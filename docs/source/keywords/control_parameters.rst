@@ -635,7 +635,11 @@ conductivity (``linear_out``/``linear_in`` transport). Independent of ``cheb_bac
   Runs every ``linear_in``/``linear_out`` operator, with or without ``hoh``, except ``spin_torque`` and
   ``orbital_torque`` with ``hoh``. The other cases (``ccor_2c``, impurity sites, bond vectors that differ
   between sites of one atom type) run ``'legacy'`` and write one warning to the log.
-- ``'gpu'``: reserved; fatal at run time.
+- ``'gpu'``: not used; fatal at run time. GPU transport moments are selected with ``gpu_plugin = .true.``,
+  which takes precedence over ``transport_backend``. The GPU runs the cases of ``'fast_sp'`` except, with
+  ``hoh``, operators other than ``charge``, and except ``cpu_reconstruction_precision = 'fp32'``; it always
+  uses fp64 (``gpu_precision`` does not apply) and batches ``gpu_stochastic_block`` traces per call. The
+  other cases run on the CPU and write one warning to the log.
 
 **Default:** ``'legacy'``
 
@@ -933,9 +937,13 @@ Transport and GPU options (&control, &conductivity)
      - ``.false.``
      - Start from the named elemental files even when a ``<element>_out.nml`` restart
        is present.
-   * - ``cpp_plugin``, ``gpu_moment_download``, ``gpu_stochastic_block``
-     - logical, logical, integer
-     - ``.false.``, ``.false.``, 1
+   * - ``gpu_stochastic_block``
+     - integer
+     - 1
+     - Number of transport traces (atom types or random vectors) the GPU runs as one block.
+   * - ``cpp_plugin``, ``gpu_moment_download``
+     - logical, logical
+     - ``.false.``, ``.false.``
      - Read but not used.
    * - ``response_geometry``
      - character
