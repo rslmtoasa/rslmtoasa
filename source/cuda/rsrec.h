@@ -251,12 +251,13 @@ int rsrec_block_lanczos_targets(rsrec_ctx *ctx, const void *psi0, int lld,
 int rsrec_scalar_lanczos(rsrec_ctx *ctx, int site_j, int lld,
                          double *a_out, double *b2_out);
 
-/* Stochastic / conductivity Chebyshev moment matrix, mirrors the non-hoh
+/* Stochastic / conductivity Chebyshev moments, mirrors the non-hoh
  * path of compute_moments_stochastic for one reference state:
  *   left  : T_{m-1}(H~) |psiref>                       m = 1..lld
  *   right : v_a T_{n-1}(H~) v_b |psiref>               n = 1..lld
- *   mu_nm(:,:,n,m) = sum_k  left_m(k)^H right_n(k)
- *   psiref: (nb, nb, kk),  mu_nm: (nb, nb, lld, lld)
+ *   mu_nm(n,m,l) = sum_k  left_m(k)(:,l)^H right_n(k)(:,l)
+ * Only the diagonal orbital entries (l,l) are formed, the ones Gamma*mu uses.
+ *   psiref: (nb, nb, kk),  mu_nm: (lld, lld, nb), the layout of mu_nm_diag
  * Memory: keeps all lld left states resident (lld*kk*nb*nb*16 bytes). The
  * left/moment/recurrence workspace is context-owned and grows monotonically,
  * so repeated traces do not repeat the cudaMalloc/cudaFree cycle; it is
@@ -264,17 +265,16 @@ int rsrec_scalar_lanczos(rsrec_ctx *ctx, int site_j, int lld,
 int rsrec_stochastic_moments(rsrec_ctx *ctx, const void *psiref, int lld,
                              double a, double b, void *mu_nm);
 
-/* Optimized transport moment request. The backend retains only the diagonal
- * packed U(K,nb) representation on device, indexed by trace_index. If
- * download_host is non-zero the canonical full mu_nm output is also filled;
- * otherwise the full-moment D2H is deliberately avoided. */
+/* Optimized transport moment request. The backend retains the diagonal
+ * moments U(K,nb) = mu_nm(lld,lld,nb) on device, indexed by trace_index. If
+ * download_host is non-zero they are also copied to mu_nm on the host. */
 int rsrec_stochastic_moments_resident(rsrec_ctx *ctx, const void *psiref,
                                       int lld, double a, double b,
                                       int trace_index, int download_host,
                                       void *mu_nm);
 /* Batched random-vector transport request. psiref contains nstates consecutive
  * Fortran (nb,nb,kk) states and mu_nm, when requested, contains the matching
- * nstates consecutive (nb,nb,lld,lld) moment tensors. Each state is retained
+ * nstates consecutive (lld,lld,nb) diagonal moment arrays. Each state is retained
  * at trace_index + state, with exactly the scalar estimator semantics. */
 int rsrec_stochastic_moments_resident_batch(rsrec_ctx *ctx, const void *psiref,
                                             int nstates, int lld, double a,

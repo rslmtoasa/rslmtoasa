@@ -51,6 +51,7 @@
 #include <cstring>
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <string>
 #include <vector>
 
@@ -241,7 +242,7 @@ static int ensure_stochastic_workspace(rsrec_ctx *c, int lld, bool do_hoh,
     const size_t nfield = fieldsz(c) * (size_t)nstates;
     const size_t field_bytes = nfield * sizeof(CT);
     const size_t left_bytes = (size_t)lld * field_bytes;
-    const size_t mu_bytes = (size_t)c->nb * c->nb * (size_t)lld * lld * nstates * sizeof(CT);
+    const size_t mu_bytes = (size_t)c->nb * (size_t)lld * lld * nstates * sizeof(CT);
     const size_t stage_bytes = nfield * sizeof(zc);
 
     /* Capacity-aware preflight. Existing allocations are reused, while a
@@ -296,7 +297,7 @@ static int ensure_structured_stochastic_workspace(rsrec_ctx *c, int lld) {
     auto *ws = &c->stoch_workspace;
     const size_t field_bytes = fieldsz(c) * sizeof(zc);
     const size_t left_bytes = (size_t)lld * field_bytes;
-    const size_t mu_bytes = (size_t)c->nb * c->nb * (size_t)lld * lld * sizeof(zc);
+    const size_t mu_bytes = (size_t)c->nb * (size_t)lld * lld * sizeof(zc);
     if (grow_stochastic_buffer(&ws->R, &ws->field_bytes, field_bytes, "structured R") ||
         grow_stochastic_buffer(&ws->left, &ws->left_bytes, left_bytes, "structured left") ||
         grow_stochastic_buffer(&ws->dmu, &ws->mu_bytes, mu_bytes, "structured mu_nm"))
@@ -322,13 +323,9 @@ static int retain_transport_diagonal(rsrec_ctx *c, CT *dmu, int moments,
     entry.moments = moments;
     entry.precision = (sizeof(CT) == sizeof(fc)) ? 0 : 1;
 
-    const int tpb = 256;
-    const size_t total = K * (size_t)c->nb;
+    /* dmu already has the U(K,nb) layout (see diagonal_moments). */
     const double start = host_seconds();
-    k_pack_transport_diagonal<<<(int)((total + tpb - 1) / tpb), tpb>>>(
-        dmu, moments, c->nb, static_cast<CT *>(entry.u));
-    CUCHK(cudaGetLastError());
-    CUCHK(cudaDeviceSynchronize());
+    CUCHK(cudaMemcpy(entry.u, dmu, bytes, cudaMemcpyDeviceToDevice));
     c->stoch_mu_pack_s += host_seconds() - start;
     c->stoch_mu_pack_bytes += (long long)bytes;
     return 0;
@@ -861,18 +858,44 @@ static const zc Z_ZERO = {0.0, 0.0};
 static const fc C_ONE = {1.0f, 0.0f};
 static const fc C_ZERO = {0.0f, 0.0f};
 
+static cublasStatus_t blas_gemv_sb(cublasHandle_t h, cublasOperation_t ta,
+                                   int m, int n, const zc *al, const zc *A,
+                                   int lda, long long sA, const zc *x,
+                                   long long sx, const zc *be, zc *y, int incy,
+                                   long long sy, int batch) {
+    return cublasZgemvStridedBatched(h, ta, m, n, al, A, lda, sA, x, 1, sx, be,
+                                     y, incy, sy, batch);
+}
+static cublasStatus_t blas_gemv_sb(cublasHandle_t h, cublasOperation_t ta,
+                                   int m, int n, const fc *al, const fc *A,
+                                   int lda, long long sA, const fc *x,
+                                   long long sx, const fc *be, fc *y, int incy,
+                                   long long sy, int batch) {
+    return cublasCgemvStridedBatched(h, ta, m, n, al, A, lda, sA, x, 1, sx, be,
+                                     y, incy, sy, batch);
+}
+
+/* Diagonal transport moments for one right index n (1-based):
+ *   dmu[n-1 + M*(m-1) + M*M*(l + nb*s)] = left_m(:,l,s)^H R(:,l,s),  m = 1..M.
+ * left holds M blocks of `lda` elements (one per m); within a block and in R,
+ * column l of state s starts at (s*nb + l)*ld. Only these diagonal (l,l)
+ * entries enter Gamma*mu, and per state the result is the (M,M,nb) layout
+ * of Fortran mu_nm_diag, which is also the U(K,nb) matrix of the GPU
+ * reconstruction. */
 template <class CT>
-__global__ void k_pack_transport_diagonal(const CT *__restrict__ dmu,
-                                          int moments, int nb,
-                                          CT *__restrict__ U) {
-    const size_t K = (size_t)moments * moments;
-    const size_t total = K * (size_t)nb;
-    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= total) return;
-    const int l = (int)(i / K);
-    const size_t q = i - (size_t)l * K;
-    /* dmu is laid out as Fortran mu(:,:,n,m): q=n+(m-1)*M. */
-    U[i] = dmu[q * (size_t)nb * nb + (size_t)l * (nb + 1)];
+static int diagonal_moments(rsrec_ctx *c, const CT *left, size_t lda,
+                            const CT *R, size_t ld, int moments, int ncols,
+                            int n, CT *dmu) {
+    if (lda > (size_t)INT_MAX || ld > (size_t)INT_MAX)
+        FAIL("stochastic moments: field too large for the 32-bit cuBLAS gemv");
+    CT one, zero;
+    one.x = 1; one.y = 0;
+    zero.x = 0; zero.y = 0;
+    CBCHK(blas_gemv_sb(c->blas, CUBLAS_OP_C, (int)ld, moments, &one, left,
+                       (int)lda, (long long)ld, R, (long long)ld, &zero,
+                       dmu + (n - 1), moments, (long long)moments * moments,
+                       ncols));
+    return 0;
 }
 
 static cublasStatus_t blas_gemm(cublasHandle_t h, cublasOperation_t ta,
@@ -2749,7 +2772,7 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
                         const CT *voa, const CT *vob, bool retain_device,
                         bool download_host, int trace_index) {
     const int nb = c->nb;
-    const size_t bb = (size_t)nb * nb, nf = fieldsz(c);
+    const size_t nf = fieldsz(c);
     const size_t ld = (size_t)nb * c->kk;
     const int nrhs = nb * nstates;
     const size_t nfield = nf * (size_t)nstates;
@@ -2768,7 +2791,7 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
     CT *ho = static_cast<CT *>(ws->ho);
     CT *vtmp = static_cast<CT *>(ws->vtmp);
     zc *stage = static_cast<zc *>(ws->stage);
-    CUCHK(cudaMemset(dmu, 0, bb * (size_t)lld * lld * nstates * sizeof(CT)));
+    CUCHK(cudaMemset(dmu, 0, (size_t)nb * lld * lld * nstates * sizeof(CT)));
 
     /* H~ apply (Chebyshev recurrence operator), hoh-aware. */
     auto matvec = [&](const CT *x1, const CT *x0, CT *yv, RT al, RT be) -> int {
@@ -2788,8 +2811,6 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
                                   (RT)1, (RT)0, (RT)1, (RT)0);
     };
 
-    const CT one = {(RT)1, (RT)0};
-    const CT zero = {(RT)0, (RT)0};
     const int tpb = 256;
     const double h2d_start = host_seconds();
     CUCHK(cudaMemcpy(stage, psiref_h, nfield * sizeof(zc), cudaMemcpyHostToDevice));
@@ -2828,19 +2849,8 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
             CT *t = v0; v0 = v1; v1 = v2; v2 = t;
         }
         if (velo(va, voa, v1, R)) return 1;        /* R = V_a v_n */
-        /* left is m-major, with each m block containing all B states;
-         * R is state-major.  Keep the existing efficient m-batched GEMM
-         * and issue one strided-batched call per state so both operands and
-         * the Fortran (n,m,state) output layout have constant strides. */
-        const size_t per_state_mu = bb * (size_t)lld * lld;
-        for (int s = 0; s < nstates; ++s)
-            CBCHK(blas_gemm_sb(c->blas, CUBLAS_OP_C, CUBLAS_OP_N, nb, nb, (int)ld,
-                               &one, left + (size_t)s * nf, (int)ld,
-                               (long long)nfield,
-                               R + (size_t)s * nf, (int)ld, 0,
-                               &zero, dmu + (size_t)s * per_state_mu +
-                                      bb * (size_t)(n - 1), nb,
-                               (long long)bb * lld, lld));
+        if (diagonal_moments<CT>(c, left, nfield, R, ld, lld, nrhs, n, dmu))
+            return 1;
     }
 
     /* The device recurrence/contractions are the numerical moment stage.
@@ -2848,7 +2858,7 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
      * distinguish arithmetic from host/device traffic. */
     CUCHK(cudaDeviceSynchronize());
     if (retain_device) {
-        const size_t per_state_mu = bb * (size_t)lld * lld;
+        const size_t per_state_mu = (size_t)nb * lld * lld;
         for (int s = 0; s < nstates; ++s)
             if (retain_transport_diagonal(c, dmu + (size_t)s * per_state_mu,
                                           lld, trace_index + s)) return 1;
@@ -2858,7 +2868,7 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
     if (!download_host) return 0;
     /* copy moments back, widening to cplx (fp64) for the Fortran side. */
     std::vector<CT> &h = stochastic_host_moments(ws, static_cast<CT *>(nullptr));
-    h.resize(bb * (size_t)lld * lld * nstates);
+    h.resize((size_t)nb * lld * lld * nstates);
     CUCHK(cudaMemcpy(h.data(), dmu, h.size() * sizeof(CT),
                      cudaMemcpyDeviceToHost));
     c->stoch_d2h_s += host_seconds() - d2h_start;
@@ -2930,7 +2940,7 @@ static int stochastic_moments_impl(rsrec_ctx *c, const void *psiref_,
 
     /* --- structured/FFT backend: original fp64 step64 path (non-hoh) ----- */
     const int nb = c->nb;
-    const size_t bb = (size_t)nb * nb, nf = fieldsz(c);
+    const size_t nf = fieldsz(c);
     const size_t ld = (size_t)nb * c->kk;
 
     if (ensure_structured_stochastic_workspace(c, lld)) return 1;
@@ -2938,7 +2948,7 @@ static int stochastic_moments_impl(rsrec_ctx *c, const void *psiref_,
     zc *left = static_cast<zc *>(ws->left);
     zc *dmu = static_cast<zc *>(ws->dmu);
     zc *R = static_cast<zc *>(ws->R);
-    CUCHK(cudaMemset(dmu, 0, bb * (size_t)lld * lld * sizeof(zc)));
+    CUCHK(cudaMemset(dmu, 0, (size_t)nb * lld * lld * sizeof(zc)));
 
     zc *w0 = c->d_s0, *w1 = c->d_s1, *w2 = c->d_s2, *tmp = c->d_s3;
     const int tpb = 256;
@@ -2983,11 +2993,8 @@ static int stochastic_moments_impl(rsrec_ctx *c, const void *psiref_,
         }
         if (step64(c, 1, v1, nullptr, R, tmp, nb, 1.0, 0.0, 1.0, 0.0))
             return 1;
-        CBCHK(blas_gemm_sb(c->blas, CUBLAS_OP_C, CUBLAS_OP_N, nb, nb, (int)ld,
-                           &Z_ONE, left, (int)ld, (long long)nf,
-                           R, (int)ld, 0,
-                           &Z_ZERO, dmu + bb * (size_t)(n - 1), nb,
-                           (long long)bb * lld, lld));
+        if (diagonal_moments<zc>(c, left, nf, R, ld, lld, nb, n, dmu))
+            return 1;
     }
     CUCHK(cudaDeviceSynchronize());
     if (retain_device && retain_transport_diagonal(c, dmu, lld, trace_index))
@@ -2995,10 +3002,10 @@ static int stochastic_moments_impl(rsrec_ctx *c, const void *psiref_,
     const double d2h_start = host_seconds();
     c->stoch_cheb_s = d2h_start - cheb_start;
     if (!download_host) return 0;
-    CUCHK(cudaMemcpy(mu_, dmu, bb * (size_t)lld * lld * sizeof(zc),
+    CUCHK(cudaMemcpy(mu_, dmu, (size_t)nb * lld * lld * sizeof(zc),
                      cudaMemcpyDeviceToHost));
     c->stoch_d2h_s = host_seconds() - d2h_start;
-    c->stoch_d2h_bytes = (long long)(bb * (size_t)lld * lld * sizeof(zc));
+    c->stoch_d2h_bytes = (long long)((size_t)nb * lld * lld * sizeof(zc));
     return 0;
 }
 
