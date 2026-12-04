@@ -25,6 +25,7 @@ Table of Contents
    constraining_fields
    lda_u_workflow
    orbital_basis
+   bdg_chebyshev_gpu_spec
 
 Overview
 ========

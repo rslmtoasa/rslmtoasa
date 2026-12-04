@@ -188,6 +188,7 @@ module control_mod
       character(len=16) :: gpu_backend
       !> CUDA stochastic Chebyshev arithmetic precision: 'fp32' or 'fp64'.
       !> The Fortran transport arrays and reconstructed output remain FP64.
+      !> BdG (post_processing = 'bdg') always runs its GPU Chebyshev path in fp64.
       character(len=16) :: gpu_precision
       !> Retain the full CUDA stochastic moment download for diagnostics. The
       !> optimized transport route keeps only packed diagonal moments on device.

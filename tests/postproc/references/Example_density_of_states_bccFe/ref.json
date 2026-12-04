@@ -9,26 +9,26 @@
   "text": {
     "dos_kspace.dat": {
       "15": {
-        "1": -1.115385,
+        "1": -1.046215,
         "2": 0.0
       },
       "21": {
-        "1": -0.730769,
+        "1": -0.661599,
         "2": 0.445846
       },
       "30": {
-        "1": -0.153846,
+        "1": -0.084676,
         "2": 21.008703
       }
     }
   },
   "log": {
     "testrun.log": {
-      "canonical_electron_count": 8.87495772,
-      "canonical_band_energy": -1.91165552,
+      "canonical_electron_count": 7.00300989,
+      "canonical_band_energy": -1.83600774,
       "dos_integral": 20.6644,
-      "dos_electron_count": 10.195007,
-      "dos_electron_residual": 1.32
+      "dos_electron_count": 8.7803115,
+      "dos_electron_residual": 1.7773
     }
   }
 }

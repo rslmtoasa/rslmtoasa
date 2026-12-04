@@ -365,9 +365,9 @@ extern "C" void rsrec_destroy(rsrec_ctx *c) {
 
 extern "C" rsrec_ctx *rsrec_create(int kk, int nb, int nnmax, int ntype,
                                    int nmax, int device) {
-    if (kk <= 0 || nb <= 0 || nb > 32 || nnmax <= 0 || ntype <= 0 ||
+    if (kk <= 0 || nb <= 0 || nb > 36 || nnmax <= 0 || ntype <= 0 ||
         nmax < 0 || nmax > kk) {
-        g_err = "rsrec_create: bad dimensions (need 0 < nb <= 32)";
+        g_err = "rsrec_create: bad dimensions (need 0 < nb <= 36)";
         return nullptr;
     }
     rsrec_ctx *c = new rsrec_ctx();
@@ -1039,6 +1039,8 @@ extern "C" int rsrec_set_grid(rsrec_ctx *c, const int *coords,
                               int use_structured) {
     if (!c->have_h) FAIL("set_grid: call set_hamiltonian first");
     if (!use_structured) { c->use_struct = false; return 0; }
+    /* struct_apply launches nb*nb threads per block (limit 1024). */
+    if (c->nb > 32) FAIL("set_grid: structured backend needs nb <= 32");
     const int kk = c->kk, nb = c->nb;
     const size_t bb = (size_t)nb * nb;
 

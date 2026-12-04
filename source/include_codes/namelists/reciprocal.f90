@@ -30,8 +30,8 @@ logical :: fs_use_symmetry_reduction          ! Ignored: FS export is always ful
 !               Conversion: 1 Ry = 13.6057 eV,  1 eV = 0.07350 Ry
 !
 ! Typical values for 3d transition metals (e.g., Fe, Co, Ni):
-!   dos_energy_min = -0.8 Ry   (≈ -11 eV below Fermi level)
-!   dos_energy_max =  0.9 Ry   (≈ +12 eV above Fermi level)
+!   dos_energy_min = -0.8 Ry   (absolute; ≈ -11 eV for E_F ≈ -0.07 Ry)
+!   dos_energy_max =  0.9 Ry   (absolute; ≈ +12 eV for E_F ≈ -0.07 Ry)
 !   gaussian_sigma =  0.02 Ry  (≈ 0.27 eV smearing, for 'gaussian' method)
 !
 ! DOS methods:
@@ -40,7 +40,7 @@ logical :: fs_use_symmetry_reduction          ! Ignored: FS export is always ful
 !   'gaussian'    - Gaussian broadening (smoother, good for quick tests)
 !
 integer :: n_energy_points                 ! Number of DOS energy grid points (e.g., 2000)
-real :: dos_energy_min, dos_energy_max     ! Energy window in Ry (NOT eV!)
+real(rp) :: dos_energy_min, dos_energy_max ! Absolute energy window in Ry (NOT eV!, not relative to Fermi level)
 real :: gaussian_sigma                     ! Gaussian smearing in Ry (only for 'gaussian')
 real :: temperature                        ! Temperature in Kelvin (e.g., 300.0)
 real :: total_electrons                    ! Total valence electrons (for auto_find_fermi)

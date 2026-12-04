@@ -3,6 +3,8 @@ submodule(calculation_mod) calculation_reciprocal
    use alsda_radial_mod, only: alsda_kernel
    use gbt_kspace_mod, only: grand_potential
    use pair_list_mod, only: generate_exchange_pairs
+   use bdg_mod, only: bdg, bdg_reciprocal_source, bdg_iterate, bdg_grand_potential, bdg_find_tc, bdg_report_convergence
+   use bdg_chebyshev_mod, only: bdg_rs_to_cubic_blocks, bdg_rs_cheb_iterate
 
 contains
 
@@ -374,6 +376,7 @@ contains
       type(control), target :: control_obj
       type(lattice), target :: lattice_obj
       type(charge), target :: charge_obj
+      type(energy), target :: energy_obj
       type(hamiltonian), target :: hamiltonian_obj
       type(reciprocal), target :: reciprocal_obj
       integer :: i
@@ -386,6 +389,7 @@ contains
       call lattice_obj%atomlist()
       charge_obj = charge(lattice_obj)
       call charge_obj%bulkmat()
+      energy_obj = energy(lattice_obj)
       hamiltonian_obj = hamiltonian(charge_obj)
       do i = 1, lattice_obj%nrec
          call lattice_obj%symbolic_atoms(i)%build_pot()
@@ -393,6 +397,7 @@ contains
       if (control_obj%nsp == 2 .or. control_obj%nsp == 4) call hamiltonian_obj%build_lsham()
       call hamiltonian_obj%build_bulkham()
       reciprocal_obj = reciprocal(hamiltonian_obj)
+      reciprocal_obj%fermi_level = energy_obj%fermi
       call reciprocal_obj%calculate_density_of_states(hamiltonian_obj, reciprocal_obj%n_energy_points, &
            reciprocal_obj%dos_energy_range, reciprocal_obj%dos_method, reciprocal_obj%gaussian_sigma, &
            reciprocal_obj%temperature, reciprocal_obj%fermi_level, reciprocal_obj%total_electrons, &
@@ -456,6 +461,268 @@ contains
       call reciprocal_obj%generate_mp_mesh()
       call reciprocal_obj%write_kspace_eigenpairs()
    end subroutine post_processing_fermi_surface
+
+   !> @brief Self-consistent singlet pairing gap on the frozen normal state (BdG, on-site kernel).
+   !> @details Same frozen setup as post_processing_fermi_surface on the full-BZ mesh. N_normal is the electron
+   !>          count of the Delta = 0 pass. Writes bdg_state.dat (one line per iteration), bdg_delta.dat and bdg_dos.dat
+   !>          (one extra pass at the final Delta; delta_file restarts from a bdg_delta.dat).
+   !> @param[in] this Calculation object. fname selects the namelist input.
+   module subroutine post_processing_bdg(this)
+      class(calculation), intent(in) :: this
+      type(control), target :: control_obj
+      type(lattice), target :: lattice_obj
+      type(charge), target :: charge_obj
+      type(energy), target :: energy_obj
+      type(hamiltonian), target :: hamiltonian_obj
+      type(reciprocal), target :: reciprocal_obj
+      type(bdg) :: bdg_input
+      type(bdg_reciprocal_source) :: src
+      complex(rp), allocatable :: delta(:, :), chi(:, :), ee_c(:, :, :, :), hall_c(:, :, :, :), hall_empty(:, :, :, :)
+      complex(rp), allocatable :: lsham_empty(:, :, :)
+      real(rp) :: nel(2), dmax, kT, n_normal_rs, mu_curr, omega_s, omega_n, tc_val
+      real(rp), allocatable :: dos_energies(:), dos_out(:, :)
+      integer, allocatable :: rs_type_of(:)
+      integer :: i, L, niter, funit, ios, site, orb
+      real(rp) :: re_im(4)
+      character(len=512) :: line
+      logical :: has_lsham, tc_found, bdg_converged_flag
+
+      control_obj = control(this%fname)
+      lattice_obj = lattice(control_obj)
+      call lattice_obj%build_data()
+      call lattice_obj%bravais()
+      call lattice_obj%structb(.true.)
+      call lattice_obj%atomlist()
+      charge_obj = charge(lattice_obj)
+      call charge_obj%bulkmat()
+      energy_obj = energy(lattice_obj)
+      mu_curr = energy_obj%fermi
+      hamiltonian_obj = hamiltonian(charge_obj)
+      do i = 1, lattice_obj%nrec
+         call lattice_obj%symbolic_atoms(i)%build_pot()
+      end do
+      has_lsham = (control_obj%nsp == 2 .or. control_obj%nsp == 4)
+      if (has_lsham) call hamiltonian_obj%build_lsham()
+      call hamiltonian_obj%build_bulkham()
+      if (lattice_obj%nmax > 0) call hamiltonian_obj%build_locham()
+
+      reciprocal_obj = reciprocal(hamiltonian_obj)
+      bdg_input = bdg(reciprocal_obj)
+      kT = reciprocal_obj%temperature*kB_Ry_per_K
+      if (reciprocal_obj%temperature >= 299.0_rp .and. rank == 0) call g_logger%warning( &
+         'bdg: temperature >= 299 K (default 300 K); set &reciprocal temperature below Tc for superconducting runs', &
+         __FILE__, __LINE__)
+
+      allocate (delta(norb, lattice_obj%nrec), chi(norb, lattice_obj%nrec))
+      allocate (dos_energies(bdg_input%n_dos), dos_out(bdg_input%n_dos, lattice_obj%ntype))
+      if (bdg_input%n_dos == 1) then
+         dos_energies(1) = 0.0_rp
+      else
+         do i = 1, bdg_input%n_dos
+            dos_energies(i) = -bdg_input%dos_window + 2.0_rp*bdg_input%dos_window*(i - 1)/(bdg_input%n_dos - 1)
+         end do
+      end if
+
+      if (bdg_input%solver == 'kspace') then
+         if (reciprocal_obj%reciprocal_mode /= 'ham_only') call g_logger%fatal( &
+            "post_processing_bdg: reciprocal_mode must be 'ham_only' (generalized S(k) is not supported).", __FILE__, __LINE__)
+         if (reciprocal_obj%has_nonzero_q_gbt()) call g_logger%fatal( &
+            'post_processing_bdg: a GBT spiral (nonzero q) is not supported.', __FILE__, __LINE__)
+         if (hamiltonian_obj%imported_effective) call g_logger%fatal( &
+            'post_processing_bdg: an imported effective Hamiltonian is not supported.', __FILE__, __LINE__)
+         if (any(abs(reciprocal_obj%k_offset) > 1.0e-12_rp)) call g_logger%fatal( &
+            'post_processing_bdg: k_offset must be zero (mesh must be closed under k -> -k).', __FILE__, __LINE__)
+         if (reciprocal_obj%auto_find_fermi .and. rank == 0) call g_logger%warning( &
+            'bdg: &reciprocal auto_find_fermi is ignored; using &energy fermi', __FILE__, __LINE__)
+         reciprocal_obj%fermi_level = energy_obj%fermi
+         reciprocal_obj%use_symmetry_reduction = .false.
+         call reciprocal_obj%generate_mp_mesh()
+         call src%init(reciprocal_obj)
+         if (bdg_input%fs_refine > 1) call src%refine_fermi_surface(energy_obj%fermi, bdg_input%fs_refine, bdg_input%fs_window)
+      end if
+
+      ! Read/seed initial delta before any sweep so delta_file errors fail immediately.
+      allocate (rs_type_of(lattice_obj%nrec))
+      do i = 1, lattice_obj%nrec
+         rs_type_of(i) = lattice_obj%iz(lattice_obj%irec(i))
+      end do
+      delta = (0.0_rp, 0.0_rp)
+      if (len_trim(bdg_input%delta_file) > 0) then
+         if (rank == 0) then
+            open (newunit=funit, file=trim(bdg_input%delta_file), action='read', status='old', iostat=ios)
+            if (ios /= 0) call g_logger%fatal('bdg: cannot open delta_file '//trim(bdg_input%delta_file), __FILE__, __LINE__)
+            read (funit, '(a)', iostat=ios) line
+            do i = 1, lattice_obj%nrec
+               do L = 1, norb
+                  read (funit, *, iostat=ios) site, orb, re_im
+                  if (ios /= 0 .or. site /= i .or. orb /= L) call g_logger%fatal( &
+                     'bdg: delta_file needs nrec x norb rows (site, orbital, Re, Im, Re, Im)', __FILE__, __LINE__)
+                  delta(L, i) = cmplx(re_im(1), re_im(2), rp)
+               end do
+            end do
+            do
+               read (funit, '(a)', iostat=ios) line
+               if (ios /= 0) exit
+               if (len_trim(line) > 0) call g_logger%fatal('bdg: delta_file has more than nrec x norb rows', __FILE__, __LINE__)
+            end do
+            close (funit)
+         end if
+#ifdef USE_MPI
+         if (numprocs > 1) call MPI_BCAST(delta, size(delta), MPI_DOUBLE_COMPLEX, 0, MPI_COMM_WORLD, ierr)
+#endif
+      else
+         do i = 1, lattice_obj%nrec
+            do L = 1, norb
+               if (any(bdg_input%kmat(L, :, rs_type_of(i)) /= 0.0_rp)) delta(L, i) = cmplx(bdg_input%delta_seed, 0.0_rp, rp)
+            end do
+         end do
+      end if
+
+      if (bdg_input%solver == 'chebyshev') then
+         if (hamiltonian_obj%hoh) call g_logger%fatal( &
+            'post_processing_bdg: solver = "chebyshev" does not support higher-order (hoh) Hamiltonians.', __FILE__, __LINE__)
+         if ((bdg_input%adjust_mu .or. bdg_input%find_tc .or. bdg_input%write_triplet) .and. rank == 0) then
+            call g_logger%warning( &
+               'bdg(chebyshev): adjust_mu, find_tc, and write_triplet are supported only for solver = "kspace" and will be ignored', &
+               __FILE__, __LINE__)
+         end if
+         allocate (hall_empty(size(hamiltonian_obj%ee, 1), size(hamiltonian_obj%ee, 2), 1, 0))
+         allocate (lsham_empty(size(hamiltonian_obj%ee, 1), size(hamiltonian_obj%ee, 2), lattice_obj%ntype))
+         lsham_empty = (0.0_rp, 0.0_rp)
+         if (lattice_obj%nmax > 0 .and. allocated(hamiltonian_obj%hall)) then
+            if (has_lsham .and. allocated(hamiltonian_obj%lsham)) then
+               call bdg_rs_to_cubic_blocks(hamiltonian_obj%ee, hamiltonian_obj%hall, hamiltonian_obj%lsham, &
+                                           lattice_obj%iz, lattice_obj%nmax, .true., ee_c, hall_c)
+            else
+               call bdg_rs_to_cubic_blocks(hamiltonian_obj%ee, hamiltonian_obj%hall, lsham_empty, &
+                                           lattice_obj%iz, lattice_obj%nmax, .false., ee_c, hall_c)
+            end if
+         else
+            if (has_lsham .and. allocated(hamiltonian_obj%lsham)) then
+               call bdg_rs_to_cubic_blocks(hamiltonian_obj%ee, hall_empty, hamiltonian_obj%lsham, &
+                                           lattice_obj%iz, 0, .true., ee_c, hall_c)
+            else
+               call bdg_rs_to_cubic_blocks(hamiltonian_obj%ee, hall_empty, lsham_empty, &
+                                           lattice_obj%iz, 0, .false., ee_c, hall_c)
+            end if
+         end if
+         if (bdg_input%cheb_scale <= 0.0_rp) then
+            call hamiltonian_obj%compute_hamiltonian_bounds(.false.)
+            if (hamiltonian_obj%bounds%e_max > hamiltonian_obj%bounds%e_min) then
+               bdg_input%cheb_scale = 1.05_rp*(max(abs(hamiltonian_obj%bounds%e_min - energy_obj%fermi), &
+                                                   abs(hamiltonian_obj%bounds%e_max - energy_obj%fermi)) &
+                                               + maxval(abs(delta)) + 0.05_rp)
+            end if
+         end if
+         call bdg_rs_cheb_iterate(ee_c, hall_c, lattice_obj%nn, lattice_obj%iz, lattice_obj%irec, &
+                                  lattice_obj%kk, lattice_obj%nmax, lattice_obj%ntype, energy_obj%fermi, kT, &
+                                  bdg_input%kmat, rs_type_of, bdg_input%mix, bdg_input%tol, bdg_input%tol_rel, &
+                                  bdg_input%anderson_m, bdg_input%max_iter, bdg_input%cheb_moments, bdg_input%cheb_kernel, &
+                                  bdg_input%cheb_scale, delta, chi, nel, n_normal_rs, niter, dmax, dos_energies, dos_out, &
+                                  bdg_converged_flag, use_gpu=control_obj%gpu_plugin)
+         if (bdg_input%max_iter > 0) call bdg_report_convergence(bdg_converged_flag, niter, dmax, delta, bdg_input%tol)
+      else
+         if (bdg_input%max_iter > 0) then
+            call src%enable_hk_cache()
+            src%n_normal = src%normal_electrons(energy_obj%fermi, kT)
+            call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
+            call bdg_iterate(src, src%wk_local, mu_curr, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
+                             src%spin_of, bdg_input%mix, bdg_input%tol, bdg_input%max_iter, delta, chi, nel, niter, dmax, &
+                             anderson_m=bdg_input%anderson_m, tol_rel=bdg_input%tol_rel, paired=src%paired_local, &
+                             use_gpu=(reciprocal_obj%reciprocal_backend == 'cuda'), &
+                             adjust_mu=bdg_input%adjust_mu, n_target=src%n_normal, mu_out=mu_curr, &
+                             converged=bdg_converged_flag)
+            if (bdg_input%adjust_mu .and. rank == 0) then
+               call g_logger%info('bdg: adjusted mu = '//real2str(mu_curr, '(ES16.8)')//' Ry (dmu = '// &
+                                  real2str(mu_curr - energy_obj%fermi, '(ES12.4)')//' Ry)', __FILE__, __LINE__)
+            end if
+            call bdg_report_convergence(bdg_converged_flag, niter, dmax, delta, bdg_input%tol)
+         else
+            call src%write_state_header()
+         end if
+
+         ! One pass at the final delta: DOS, optional triplet spectrum, and the chi written below.
+         allocate (src%dos_energies(bdg_input%n_dos), src%dos(bdg_input%n_dos, lattice_obj%ntype))
+         src%dos_energies = dos_energies
+         src%dos = 0.0_rp
+         src%dos_sigma = bdg_input%dos_sigma
+         src%dos_on = .true.
+         if (bdg_input%write_triplet) then
+            allocate (src%triplet_spec(bdg_input%n_dos, 4))
+            src%triplet_spec = (0.0_rp, 0.0_rp)
+            src%triplet_on = .true.
+         end if
+         call bdg_iterate(src, src%wk_local, mu_curr, kT, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, &
+                          src%spin_of, bdg_input%mix, bdg_input%tol, 0, delta, chi, nel, niter, dmax, paired=src%paired_local, &
+                          use_gpu=(reciprocal_obj%reciprocal_backend == 'cuda'))
+         call src%dos_reduce()
+         dos_out = src%dos
+         ! Later dOmega and Tc solves must not add to the spectra collected above.
+         src%dos_on = .false.
+         src%triplet_on = .false.
+         if (bdg_input%write_triplet .and. rank == 0) then
+            open (newunit=funit, file='bdg_triplet.dat', action='write', status='replace')
+            write (funit, '(a)') '# E-mu[eV] Re_F0 Im_F0 Re_Fz Im_Fz Re_Fuu Im_Fuu Re_Fdd Im_Fdd [1/eV/cell]'
+            do i = 1, bdg_input%n_dos
+               write (funit, '(9es25.16e3)') dos_energies(i)*ry2ev, &
+                  real(src%triplet_spec(i, 1), rp)/ry2ev, aimag(src%triplet_spec(i, 1))/ry2ev, &
+                  real(src%triplet_spec(i, 2), rp)/ry2ev, aimag(src%triplet_spec(i, 2))/ry2ev, &
+                  real(src%triplet_spec(i, 3), rp)/ry2ev, aimag(src%triplet_spec(i, 3))/ry2ev, &
+                  real(src%triplet_spec(i, 4), rp)/ry2ev, aimag(src%triplet_spec(i, 4))/ry2ev
+            end do
+            close (funit)
+         end if
+         if (bdg_input%max_iter == 0 .and. len_trim(bdg_input%delta_file) == 0 .and. all(delta == (0.0_rp, 0.0_rp))) then
+            src%n_normal = sum(nel)
+            call g_logger%info('bdg: N_normal = '//real2str(src%n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
+         end if
+         if (maxval(abs(delta)) > 0.0_rp) then
+            call bdg_grand_potential(src, src%wk_local, mu_curr, kT, bdg_input%kmat, src%type_of, &
+                                     src%site_of, src%orb_of, src%spin_of, delta, omega_s, paired=src%paired_local)
+            call bdg_grand_potential(src, src%wk_local, mu_curr, kT, bdg_input%kmat, src%type_of, &
+                                     src%site_of, src%orb_of, src%spin_of, delta*0.0_rp, omega_n, paired=src%paired_local)
+            if (rank == 0) call g_logger%info('bdg: Omega_S = '//real2str(omega_s, '(ES16.8)')//' Ry, dOmega = '// &
+                                              real2str(omega_s - omega_n, '(ES12.4)')//' Ry', __FILE__, __LINE__)
+         end if
+         if (bdg_input%find_tc) then
+            call bdg_find_tc(src, src%wk_local, mu_curr, bdg_input%kmat, src%type_of, src%site_of, src%orb_of, src%spin_of, &
+                             bdg_input%tc_min, bdg_input%tc_max, bdg_input%tc_tol, tc_val, tc_found, paired=src%paired_local)
+            if (rank == 0) then
+               if (tc_found) then
+                  call g_logger%info('bdg: Tc = '//real2str(tc_val, '(F12.4)')//' K', __FILE__, __LINE__)
+               else
+                  call g_logger%warning('bdg: Tc not bracketed in ['//real2str(bdg_input%tc_min, '(F10.3)')//','// &
+                                        real2str(bdg_input%tc_max, '(F10.3)')//'] K', __FILE__, __LINE__)
+               end if
+            end if
+         end if
+      end if
+
+      if (rank == 0) then
+         open (newunit=funit, file='bdg_delta.dat', action='write', status='replace')
+         write (funit, '(a)') '# site orbital Re_Delta[Ry] Im_Delta[Ry] Re_chi Im_chi'
+         do i = 1, lattice_obj%nrec
+            do L = 1, norb
+               write (funit, '(2i6,4es24.16)') i, L, real(delta(L, i), rp), aimag(delta(L, i)), real(chi(L, i), rp), &
+                  aimag(chi(L, i))
+            end do
+         end do
+         close (funit)
+
+         open (newunit=funit, file='bdg_dos.dat', action='write', status='replace')
+         write (funit, '(a,i0,a)') '# E-mu[eV] DOS_total[states/eV/cell] DOS_type1..DOS_type', lattice_obj%ntype, &
+            ' [states/eV/cell]'
+         do i = 1, bdg_input%n_dos
+            write (funit, '(es25.16e3)', advance='no') dos_energies(i)*ry2ev
+            write (funit, '(es25.16e3)', advance='no') sum(dos_out(i, :))/ry2ev
+            do L = 1, lattice_obj%ntype
+               write (funit, '(es25.16e3)', advance='no') dos_out(i, L)/ry2ev
+            end do
+            write (funit, '(a)') ''
+         end do
+         close (funit)
+      end if
+   end subroutine post_processing_bdg
 
    !> @brief Spin-response post-processing: frozen ground state, d moments, U, and chi(q, omega) for the q list.
    !> @details Builds the same bulk stack as post_processing_fermi_surface, takes E_F from &energy

@@ -55,6 +55,8 @@ struct rslmto_reciprocal_cuda_context {
     cudaStream_t stream = nullptr;
     cusolverDnHandle_t solver = nullptr;
     syevjInfo_t jacobi_params = nullptr;
+    cusolverDnParams_t xsyev_params = nullptr;   /* created on first ZHEEV_BATCHED use */
+    std::vector<char> host_work;                 /* XsyevBatched host workspace */
     int solver_strategy = RSLMTO_RECIPROCAL_CUDA_ZHEEVD_SERIAL;
     int workspace_n = 0;
     int workspace_batch = 0;
@@ -376,6 +378,26 @@ extern "C" int rslmto_reciprocal_cuda_prepare_operator(
     return 1;
 }
 
+extern "C" int rslmto_reciprocal_cuda_set_solver_strategy(
+    rslmto_reciprocal_cuda_context *context, int strategy) {
+    if (!context) {
+        set_error("rslmto_reciprocal_cuda_set_solver_strategy: null context");
+        return -1;
+    }
+    if (strategy < RSLMTO_RECIPROCAL_CUDA_ZHEEVD_SERIAL || strategy > RSLMTO_RECIPROCAL_CUDA_ZHEEV_BATCHED) {
+        set_error("rslmto_reciprocal_cuda_set_solver_strategy: unknown strategy");
+        return 1;
+    }
+#ifndef RSLMTO_HAVE_XSYEV_BATCHED
+    if (strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEV_BATCHED) {
+        set_error("rslmto_reciprocal_cuda_set_solver_strategy: cusolverDnXsyevBatched not in this CUDA toolkit");
+        return 1;
+    }
+#endif
+    context->solver_strategy = strategy;
+    return 0;
+}
+
 extern "C" int rslmto_reciprocal_cuda_solver_strategy_supported(
     rslmto_reciprocal_cuda_context *context,
     int n,
@@ -397,6 +419,47 @@ extern "C" int rslmto_reciprocal_cuda_solver_strategy_supported(
     return 0;
 }
 
+/* cuSOLVER workspace size for the selected fp64 strategy, in cuDoubleComplex
+ * elements (XsyevBatched reports bytes; its host workspace is sized here). */
+static int query_lwork(rslmto_reciprocal_cuda_context *context, int strategy, int n,
+                       int batch_size, int request_eigenvectors, int *lwork) {
+    const cusolverEigMode_t jobz = request_eigenvectors ? CUSOLVER_EIG_MODE_VECTOR : CUSOLVER_EIG_MODE_NOVECTOR;
+    cusolverStatus_t status;
+    const char *name;
+    *lwork = 0;
+    if (strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEVJ_BATCHED) {
+        name = "cusolverDnZheevjBatched_bufferSize";
+        status = cusolverDnZheevjBatched_bufferSize(
+            context->solver, jobz, CUBLAS_FILL_MODE_UPPER, n, context->device_hamiltonians, n,
+            context->device_eigenvalues, lwork, context->jacobi_params, batch_size);
+#ifdef RSLMTO_HAVE_XSYEV_BATCHED
+    } else if (strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEV_BATCHED) {
+        name = "cusolverDnXsyevBatched_bufferSize";
+        status = CUSOLVER_STATUS_SUCCESS;
+        if (!context->xsyev_params) status = cusolverDnCreateParams(&context->xsyev_params);
+        std::size_t device_bytes = 0, host_bytes = 0;
+        if (status == CUSOLVER_STATUS_SUCCESS)
+            status = cusolverDnXsyevBatched_bufferSize(
+                context->solver, context->xsyev_params, jobz, CUBLAS_FILL_MODE_UPPER, n,
+                CUDA_C_64F, context->device_hamiltonians, n, CUDA_R_64F, context->device_eigenvalues,
+                CUDA_C_64F, &device_bytes, &host_bytes, batch_size);
+        *lwork = static_cast<int>(std::max<std::size_t>(1, (device_bytes + sizeof(cuDoubleComplex) - 1) /
+                                                               sizeof(cuDoubleComplex)));
+        context->host_work.resize(host_bytes);
+#endif
+    } else {
+        name = "cusolverDnZheevd_bufferSize";
+        status = cusolverDnZheevd_bufferSize(
+            context->solver, jobz, CUBLAS_FILL_MODE_UPPER, n, context->device_hamiltonians, n,
+            context->device_eigenvalues, lwork);
+    }
+    if (status != CUSOLVER_STATUS_SUCCESS || *lwork < 1) {
+        set_solver_error(name, status);
+        return 1;
+    }
+    return 0;
+}
+
 extern "C" int rslmto_reciprocal_cuda_solve_zheevd_batch(
     rslmto_reciprocal_cuda_context *context,
     int n,
@@ -410,7 +473,8 @@ extern "C" int rslmto_reciprocal_cuda_solve_zheevd_batch(
         return 1;
     }
     if (context->solver_strategy != RSLMTO_RECIPROCAL_CUDA_ZHEEVD_SERIAL &&
-        context->solver_strategy != RSLMTO_RECIPROCAL_CUDA_ZHEEVJ_BATCHED) {
+        context->solver_strategy != RSLMTO_RECIPROCAL_CUDA_ZHEEVJ_BATCHED &&
+        context->solver_strategy != RSLMTO_RECIPROCAL_CUDA_ZHEEV_BATCHED) {
         set_error("rslmto_reciprocal_cuda_solve_zheevd_batch: selected strategy is FP32");
         return 2;
     }
@@ -420,6 +484,9 @@ extern "C" int rslmto_reciprocal_cuda_solve_zheevd_batch(
         return 1;
     }
     const int strategy = context->solver_strategy;
+    const char *solver_name = strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEVJ_BATCHED ? "cusolverDnZheevjBatched"
+                              : strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEV_BATCHED ? "cusolverDnXsyevBatched"
+                                                                                 : "cusolverDnZheevd";
     const int support = rslmto_reciprocal_cuda_solver_strategy_supported(
         context, n, batch_size, request_eigenvectors);
     if (support != 0) return support > 0 ? 2 : 1;
@@ -473,23 +540,7 @@ extern "C" int rslmto_reciprocal_cuda_solve_zheevd_batch(
         context->workspace_info_capacity_bytes = static_cast<std::size_t>(batch_size) * sizeof(int);
 
         int lwork = 0;
-        cusolverStatus_t solver_status;
-        if (strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEVJ_BATCHED) {
-            solver_status = cusolverDnZheevjBatched_bufferSize(
-                context->solver,
-                request_eigenvectors ? CUSOLVER_EIG_MODE_VECTOR : CUSOLVER_EIG_MODE_NOVECTOR,
-                CUBLAS_FILL_MODE_UPPER, n, context->device_hamiltonians, n,
-                context->device_eigenvalues, &lwork, context->jacobi_params, batch_size);
-        } else {
-            solver_status = cusolverDnZheevd_bufferSize(
-                context->solver, request_eigenvectors ? CUSOLVER_EIG_MODE_VECTOR : CUSOLVER_EIG_MODE_NOVECTOR,
-                CUBLAS_FILL_MODE_UPPER, n, context->device_hamiltonians, n,
-                context->device_eigenvalues, &lwork);
-        }
-        if (solver_status != CUSOLVER_STATUS_SUCCESS || lwork < 1) {
-            set_solver_error(strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEVJ_BATCHED
-                                 ? "cusolverDnZheevjBatched_bufferSize"
-                                 : "cusolverDnZheevd_bufferSize", solver_status);
+        if (query_lwork(context, strategy, n, batch_size, request_eigenvectors, &lwork) != 0) {
             release_solver_workspace(context);
             return 1;
         }
@@ -517,27 +568,8 @@ extern "C" int rslmto_reciprocal_cuda_solve_zheevd_batch(
     if (n > context->workspace_query_n || batch_size > context->workspace_query_batch ||
         jobz != context->workspace_jobz) {
         int lwork = 0;
-        cusolverStatus_t solver_status;
-        if (strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEVJ_BATCHED) {
-            solver_status = cusolverDnZheevjBatched_bufferSize(
-                context->solver,
-                request_eigenvectors ? CUSOLVER_EIG_MODE_VECTOR : CUSOLVER_EIG_MODE_NOVECTOR,
-                CUBLAS_FILL_MODE_UPPER, n, context->device_hamiltonians, n,
-                context->device_eigenvalues, &lwork, context->jacobi_params, batch_size);
-        } else {
-            solver_status = cusolverDnZheevd_bufferSize(
-                context->solver,
-                request_eigenvectors ? CUSOLVER_EIG_MODE_VECTOR : CUSOLVER_EIG_MODE_NOVECTOR,
-                CUBLAS_FILL_MODE_UPPER, n, context->device_hamiltonians, n,
-                context->device_eigenvalues, &lwork);
-        }
         ++context->workspace_query_count;
-        if (solver_status != CUSOLVER_STATUS_SUCCESS || lwork < 1) {
-            set_solver_error(strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEVJ_BATCHED
-                                 ? "cusolverDnZheevjBatched_bufferSize"
-                                 : "cusolverDnZheevd_bufferSize", solver_status);
-            return 1;
-        }
+        if (query_lwork(context, strategy, n, batch_size, request_eigenvectors, &lwork) != 0) return 1;
         context->workspace_query_n = std::max(context->workspace_query_n, n);
         context->workspace_query_batch = std::max(context->workspace_query_batch, batch_size);
         if (lwork > context->workspace_lwork) {
@@ -600,6 +632,17 @@ extern "C" int rslmto_reciprocal_cuda_solve_zheevd_batch(
             CUBLAS_FILL_MODE_UPPER, n, device_matrices, n,
             context->device_eigenvalues, context->device_work, context->workspace_lwork,
             context->device_info, context->jacobi_params, batch_size);
+#ifdef RSLMTO_HAVE_XSYEV_BATCHED
+    } else if (strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEV_BATCHED) {
+        solver_status = cusolverDnXsyevBatched(
+            context->solver, context->xsyev_params,
+            request_eigenvectors ? CUSOLVER_EIG_MODE_VECTOR : CUSOLVER_EIG_MODE_NOVECTOR,
+            CUBLAS_FILL_MODE_UPPER, n, CUDA_C_64F, device_matrices, n, CUDA_R_64F, context->device_eigenvalues,
+            CUDA_C_64F, context->device_work,
+            static_cast<std::size_t>(context->workspace_lwork) * sizeof(cuDoubleComplex),
+            context->host_work.empty() ? nullptr : context->host_work.data(), context->host_work.size(),
+            context->device_info, batch_size);
+#endif
     } else {
         for (int ibatch = 0; ibatch < batch_size; ++ibatch) {
             solver_status = cusolverDnZheevd(
@@ -612,9 +655,7 @@ extern "C" int rslmto_reciprocal_cuda_solve_zheevd_batch(
         }
     }
     if (solver_status != CUSOLVER_STATUS_SUCCESS) {
-        set_solver_error(strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEVJ_BATCHED
-                             ? "cusolverDnZheevjBatched"
-                             : "cusolverDnZheevd", solver_status);
+        set_solver_error(solver_name, solver_status);
         return 1;
     }
     if (context->timing_events_ready) {
@@ -675,9 +716,7 @@ extern "C" int rslmto_reciprocal_cuda_solve_zheevd_batch(
     for (int ibatch = 0; ibatch < batch_size; ++ibatch) {
         if (context->host_info[static_cast<std::size_t>(ibatch)] != 0) {
             g_reciprocal_cuda_error =
-                std::string(strategy == RSLMTO_RECIPROCAL_CUDA_ZHEEVJ_BATCHED
-                                ? "cusolverDnZheevjBatched"
-                                : "cusolverDnZheevd") +
+                std::string(solver_name) +
                 ": solver info[" + std::to_string(ibatch) + "]=" +
                 std::to_string(context->host_info[static_cast<std::size_t>(ibatch)]);
             return 1;
@@ -911,6 +950,9 @@ extern "C" void rslmto_reciprocal_cuda_destroy(
     destroy_timing_events(context);
     if (context->jacobi_params) {
         cusolverDnDestroySyevjInfo(context->jacobi_params);
+    }
+    if (context->xsyev_params) {
+        cusolverDnDestroyParams(context->xsyev_params);
     }
     if (context->solver) {
         cusolverDnDestroy(context->solver);

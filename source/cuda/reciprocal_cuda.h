@@ -20,7 +20,8 @@ enum rslmto_reciprocal_cuda_solver_strategy {
     RSLMTO_RECIPROCAL_CUDA_ZHEEVD_SERIAL = 0,       /* fp64_zheevd */
     RSLMTO_RECIPROCAL_CUDA_ZHEEVJ_BATCHED = 1,      /* fp64_zheevj_batched */
     RSLMTO_RECIPROCAL_CUDA_CHEEVD_SERIAL = 2,       /* fp32_cheevd */
-    RSLMTO_RECIPROCAL_CUDA_CHEEVJ_BATCHED = 3       /* fp32_cheevj_batched */
+    RSLMTO_RECIPROCAL_CUDA_CHEEVJ_BATCHED = 3,      /* fp32_cheevj_batched */
+    RSLMTO_RECIPROCAL_CUDA_ZHEEV_BATCHED = 4        /* fp64 cusolverDnXsyevBatched, any n */
 };
 
 int rslmto_reciprocal_cuda_device_count(int *count);
@@ -29,6 +30,9 @@ const char *rslmto_reciprocal_cuda_last_error(void);
 
 int rslmto_reciprocal_cuda_prepare_operator(
     rslmto_reciprocal_cuda_context *context, int operator_generation);
+/* Returns 0 on success, 1 for an unknown strategy, -1 for a null context. */
+int rslmto_reciprocal_cuda_set_solver_strategy(
+    rslmto_reciprocal_cuda_context *context, int strategy);
 /* Returns 0 when the selected strategy can accept this request, 1 when the
  * request is explicitly unsupported, and -1 for invalid/uninitialized state.
  * In particular, cuSOLVER ZheevjBatched requires n <= 32. */

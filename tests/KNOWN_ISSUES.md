@@ -551,9 +551,62 @@ the archive tags.
 - **Measured, same finite difference for an Fe impurity in an Fe host (first order, hoh off, nsp = 1, block recursion, rc = 80, host = converged bulk at U = 2, E_F fixed at the bulk's -0.083263 Ry, `hubbard_u_general(2,3)` varied on the impurity, U = 1.8, 2.0, 2.2, 25 to 74 steps, Diff 1.2e-9 to 1.6e-9; bulk at the same rc and settings for comparison):** bulk FD 0.05424312 against E_Hub/U 0.05442266, relative -3.3e-3 (as at the other settings); impurity FD 0.05383704 against 0.05442260, relative -1.08e-2. At U = 2 the impurity state equals the bulk one (|dE_Hub| 1.2e-7 Ry, |dm| 8e-6 muB, |dN| 3.7e-6), so the embedding itself reproduces the bulk. The cluster charge still changes with U (dN/dU = -0.01685 e/eV); adding E_F dN/dU (+1.40e-3 Ry/eV) moves the prediction away from the FD (relative -3.7e-2), so the term that reduced the B2FeCo gap does not help here. The Fe-in-Fe gap is 3 times the bulk one and 7 times smaller than the B2FeCo one.
 - **Not verified:** why B2FeCo (+7.75e-2 raw with the host E_F) differs from Fe in Fe (-1.08e-2). Untested guesses: an energy term between the two inequivalent cluster types (charge transfer, electrostatics) that is not stationary; the Co site's non-U response. `hoh` was not run on a cluster; on bulk bcc Fe it is routed and its finite difference is -2.5e-3 (U = 1.8/2.2), see `docs/validation/fixed_ldau/ENERGY_ACCOUNTING.md`. The first-order bulk at rc = 20 stops at iteration 1 in the s-occupation guard (q0 = 1.89, capacity 1), so the equals-bulk test's rc = 20 deck needs hoh.
 
-## Input reading and output findings
+## BdG (`post_processing = 'bdg'`)
 
-Found during the main_rc release-candidate review (2026-11-15), by reading the code; none of these was run.
+### k-space solver: stopping rule, Tc finder and dOmega gaps — 2026-12-03
+- **Verified by reading:** the decay warning (`source/bdg.f90:1190`) tests max|Delta| after mixing, while `bdg_converged`
+  (`:1171`) uses max|Delta_new| before mixing, so a run can stop at |Delta| about tol without the warning; no test
+  exercises the warning. With `tol_rel = 0` a slow decay near Tc stops on the absolute rule alone.
+- **Verified by reading:** `bdg_find_tc` (`:1384`) assumes one crossing of 1 between `tc_min` and `tc_max`, uses the
+  superconducting mu at every T, and the caller logs the same "Tc not bracketed" message whether the system is
+  superconducting at `tc_max` or not at `tc_min` (`source/calculation_reciprocal.f90:694`). Unit case (2b) uses
+  identical bands, so it reduces to the 1x1 case by construction.
+- **Verified by reading:** the dOmega double counting uses the pseudoinverse of K, so Delta components outside the
+  range of K (possible only through `delta_file`) are dropped without a message. **Suspected:** the 1e-10 tolerance of
+  the BCS closed-form unit check applies to a difference of sums of order 0.1 Ry and may fail on another BLAS.
+- **Verified by reading:** no external check of the (k, -k) halving at nonzero Delta with a complex or SOC H(k)
+  (route (i) compares 1 and 2 ranks); `fs_refine` route check (h1) compares with the code's own 6^3 run; the defaults
+  `tol_rel = 1e-5`, halving and spin-block decoupling are on with no way to turn them off; `fs_refine` screens only the
+  cell centre while `bdg.rst` says any band within `fs_window`; `k_orb_scale` is in no test and `bdg.rst` still says
+  K is the same for all m of a shell.
+- **Reported by the developer's local GPU run (2026-12-04), not reproduced here:** on the k-space deck of the local
+  GPU/CPU parity script, Anderson mixing (`anderson_m > 0`) drove Delta to about 1e-17 Ry, while linear mixing on the
+  same deck kept a finite gap. Delta = 0 is always a fixed point, and Anderson mixing can converge onto it. Not checked:
+  whether the "Delta decayed" warning fired in that run, and the deck settings.
+
+### Real-space Chebyshev solver: coverage and scale — 2026-12-03
+- **Verified (route (j) and `bdg.rst` hop table):** open clusters stop at physical temperatures (rc = 120 supports
+  10 hops against 153 needed at 3000 K), so only fully periodic cells run. No test covers an inhomogeneous cell with
+  `nmax > 0`, several recursion sites, SCF mixing (route (j) uses `max_iter = 0`), the Jackson kernel against the
+  eps bound, or low T.
+- **Reported by the developer's local run, not reproduced here:** halving the moment count (eps = 1e-3, 154 moments)
+  gives max|dchi| 2.66e-8 against the route (j) tolerance 1.27e-6, so (j) does not detect a wrong moment count; the
+  M_req unit check re-derives the formula (by construction).
+- **Verified by reading:** the scale is not a guaranteed spectral bound: by default a 25-step Lanczos from the first
+  recursion site, otherwise `hamiltonian%bounds`, which leave out `hall`. Spectra outside [-a, a] are caught by the
+  moment guard at 1 + 1e-8. The docs still describe the scale as Gershgorin.
+- **Verified by reading:** `dos_sigma`, `fs_refine` and `fs_window` are ignored without a message on this path, and
+  dOmega is not computed. `edge_hops` (`source/bdg_chebyshev.f90:727`) stops one hop earlier than needed.
+  **Suspected:** a small periodic cell whose neighbour vectors map to the same site leaves an empty slot and stops
+  with "increase rc".
+- **Reported by the developer's local run (2026-12-04), untriaged:** a hand-built two-site deck (simple-cubic `file`
+  lattice with two Fe atoms, periodic 6x6x6 cell, `ntype = 2` with type 2 unused) stops on the moment-overflow guard
+  with max|mu| = 1.36e28 at a = 4.87 Ry, M = 1128, on the CPU. The deck is the main suspect: a is 4.87 Ry against
+  1.32 Ry for primitive bcc Fe. Not checked: a known-good two-site deck, and the k-space band width of the same deck.
+
+### GPU paths and duplicated code — 2026-12-03
+- **Verified by reading:** the batched k-space loop runs only with an active device (`source/bdg.f90:1034-1038`); on a
+  CPU build the "gpu O2xb" unit case takes the normal path, so the batch chunk indexing is only exercised on GPU hosts.
+  No test runs the real-space GPU path.
+- **Verified by reading:** a final k chunk with one matrix switches the cuSOLVER strategy and reallocates the device
+  workspace twice per pass (`source/cuda/reciprocal_cuda.cpp:507-512`).
+- **Verified by reading, cleanup candidates:** 15 hand-written `zheev`/`zgeev` calls in `bdg.f90` instead of
+  `hermitian_eigensystem`; a separate Chebyshev SCF loop, matrix-free pairing signs and three scale routes in
+  `bdg_chebyshev.f90`; k-space C interfaces re-declared in `bdg_gpu.f90`; `ctx%device` written but never read.
+- **Measured (cloud container, 4 cores, `ctest -L '^quick$' -j4`):** `UnitBdg` took 7.5, 11.6 and 13.4 s and once
+  timed out at 30 s; alone it takes 2.6-3.0 s. Not diagnosed beyond load from the parallel quick tier.
+
+## Input reading and output findings
 
 ### `control%print_state` writes uninitialised values — 2026-11-15
 - **Read:** `source/control.f90` `print_state` copies the object into the namelist locals before `write(nml=control)` but never copies `recur`, `lmax`, `random_vec_num`, `cond_ll`, `cond_calctype`, `linear_in` or `linear_out`; it also calls `close(newunit)` at the end on the `unit=` and stdout paths, where `newunit` was never opened. `print_state_formatted` omits the same keys.
@@ -613,6 +666,7 @@ Found during the main_rc release-candidate review (2026-11-15), by reading the c
 
 ### LdaURefKsBulkNsp2SocUTilted: max |delta| 6.71e-10 against tolerance 1e-10, also with the unchanged main binary — 2026-11-19
 - **Measured:** `reference_rows.py ks_soc_u2_x` gives 6.71e-10 with main and with this branch (the row sets `use_symmetry_reduction = .false.`); the stored reference is not from this platform. **Not checked:** a `ks_soc_u2_x.linux-x86_64.json` variant (not written).
+- **Measured 2026-11-28 (cloud container, gfortran 13.3, Release, MPI ON):** 6.47e-10, identical at `c6e1bb4` and `09bfa1f`.
 
 ### lmax_basis = 3: L_d, L_f, `hcpx` n = 16 and the strux `cy` table were wrong (fixed in part) — 2026-11-19
 - Fixed in 9e38c42b, 59d55f9d, 260827e5 (L matrices, `hcpx`, `cy`, k-space symmetry at lmax = 3; checks `UnitOrbitalRotation`, `UnitStruxLmax3PairBlocks`).

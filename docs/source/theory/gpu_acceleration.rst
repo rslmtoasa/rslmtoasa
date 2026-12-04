@@ -101,6 +101,8 @@ setting; ``'fp64'`` is meant for cross-checks. The run logs the precision in use
   in one measurement) and needs more device memory.
 - The scalar Lanczos recursion always runs in fp64, whatever ``gpu_precision``
   says.
+- BdG (``post_processing = 'bdg'``) runs its GPU Chebyshev path in fp64,
+  whatever ``gpu_precision`` says.
 - ``cheb_backend = 'fast_dp'`` also gives fp64 for the GPU block-Lanczos
   recursion, as before. The log line then says so.
 
