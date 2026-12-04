@@ -26,10 +26,12 @@ module bdg_chebyshev_mod
 
    public :: bdg_cheb_kernel
    public :: bdg_cheb_fermi_coeffs
+   public :: bdg_cheb_moment_coeffs
    public :: bdg_rs_to_cubic_blocks
    public :: bdg_rs_gershgorin_scale
    public :: bdg_rs_cheb_site_moments
    public :: bdg_rs_cheb_reconstruct
+   public :: bdg_rs_cheb_scf_moments
    public :: bdg_rs_cheb_iterate
    public :: bdg_rs_build_nambu_blocks
    public :: bdg_cheb_required_moments
@@ -154,6 +156,143 @@ contains
       end do
       !$omp end parallel do
    end subroutine bdg_cheb_fermi_coeffs
+
+   !> @brief Damped Chebyshev coefficients of f_T(a*x), (a*x+mu)*f_T(a*x), and (a*x+mu)^2*f_T(a*x) on [-1, 1].
+   subroutine bdg_cheb_moment_coeffs(a, mu, kT, n_mom, kernel_name, c0, c1, c2)
+      real(rp), intent(in) :: a, mu, kT
+      integer, intent(in) :: n_mom
+      character(len=*), intent(in) :: kernel_name
+      real(rp), intent(out) :: c0(n_mom), c1(n_mom), c2(n_mom)
+      real(rp), allocatable :: g(:), theta(:), f0(:), f1(:), f2(:)
+      integer :: nq, j, m
+      real(rp) :: inv_nq, e_abs, fv, s0, s1, s2, cm, fac
+
+      if (a <= 0.0_rp) call g_logger%fatal('[bdg_chebyshev.bdg_cheb_moment_coeffs]: a must be > 0', __FILE__, __LINE__)
+      if (n_mom < 2) call g_logger%fatal('[bdg_chebyshev.bdg_cheb_moment_coeffs]: n_mom must be >= 2', __FILE__, __LINE__)
+
+      allocate (g(n_mom))
+      call bdg_cheb_kernel(n_mom, kernel_name, g)
+
+      nq = max(4*n_mom, 4096)
+      allocate (theta(nq), f0(nq), f1(nq), f2(nq))
+      inv_nq = 1.0_rp/real(nq, rp)
+      do j = 1, nq
+         theta(j) = pi*(real(j, rp) - 0.5_rp)*inv_nq
+         e_abs = a*cos(theta(j)) + mu
+         fv = fermi_dirac_occupation(a*cos(theta(j)), 0.0_rp, kT)
+         f0(j) = fv
+         f1(j) = e_abs*fv
+         f2(j) = e_abs*e_abs*fv
+      end do
+
+      c0 = 0.0_rp
+      c1 = 0.0_rp
+      c2 = 0.0_rp
+      !$omp parallel do default(shared) private(m, j, s0, s1, s2, cm, fac)
+      do m = 0, n_mom - 1
+         s0 = 0.0_rp
+         s1 = 0.0_rp
+         s2 = 0.0_rp
+         if (m == 0) then
+            do j = 1, nq
+               s0 = s0 + f0(j)
+               s1 = s1 + f1(j)
+               s2 = s2 + f2(j)
+            end do
+            fac = inv_nq*g(1)
+         else
+            do j = 1, nq
+               cm = cos(real(m, rp)*theta(j))
+               s0 = s0 + f0(j)*cm
+               s1 = s1 + f1(j)*cm
+               s2 = s2 + f2(j)*cm
+            end do
+            fac = 2.0_rp*inv_nq*g(m + 1)
+         end if
+         c0(m + 1) = s0*fac
+         c1(m + 1) = s1*fac
+         c2(m + 1) = s2*fac
+      end do
+      !$omp end parallel do
+   end subroutine bdg_cheb_moment_coeffs
+
+   !> @brief Shifted Fermi-Dirac Chebyshev coefficients of f_T(a*x - dmu) on [-1, 1] (for Delta = 0 mu solve).
+   subroutine cheb_fermi_shifted_coeffs(a, dmu, kT, n_mom, kernel_name, coeffs)
+      real(rp), intent(in) :: a, dmu, kT
+      integer, intent(in) :: n_mom
+      character(len=*), intent(in) :: kernel_name
+      real(rp), intent(out) :: coeffs(n_mom)
+      real(rp), allocatable :: g(:), theta(:), fval(:)
+      integer :: nq, j, m
+      real(rp) :: inv_nq, s, fac
+
+      allocate (g(n_mom))
+      call bdg_cheb_kernel(n_mom, kernel_name, g)
+      nq = max(4*n_mom, 4096)
+      allocate (theta(nq), fval(nq))
+      inv_nq = 1.0_rp/real(nq, rp)
+      do j = 1, nq
+         theta(j) = pi*(real(j, rp) - 0.5_rp)*inv_nq
+         fval(j) = fermi_dirac_occupation(a*cos(theta(j)), dmu, kT)
+      end do
+      !$omp parallel do default(shared) private(m, j, s, fac)
+      do m = 0, n_mom - 1
+         s = 0.0_rp
+         if (m == 0) then
+            do j = 1, nq
+               s = s + fval(j)
+            end do
+            fac = inv_nq*g(1)
+         else
+            do j = 1, nq
+               s = s + fval(j)*cos(real(m, rp)*theta(j))
+            end do
+            fac = 2.0_rp*inv_nq*g(m + 1)
+         end if
+         coeffs(m + 1) = s*fac
+      end do
+      !$omp end parallel do
+   end subroutine cheb_fermi_shifted_coeffs
+
+   !> @brief Damped Chebyshev coefficients of -df_T/dE = f_T(1 - f_T)/kT (even in x) for thermal dN/dmu.
+   subroutine cheb_dfermi_coeffs(a, kT, n_mom, kernel_name, dcoeffs)
+      real(rp), intent(in) :: a, kT
+      integer, intent(in) :: n_mom
+      character(len=*), intent(in) :: kernel_name
+      real(rp), intent(out) :: dcoeffs(n_mom)
+      real(rp), allocatable :: g(:), theta(:), dfval(:)
+      integer :: nq, j, m
+      real(rp) :: inv_nq, fv, s, fac
+
+      allocate (g(n_mom))
+      call bdg_cheb_kernel(n_mom, kernel_name, g)
+      nq = max(4*n_mom, 4096)
+      allocate (theta(nq), dfval(nq))
+      inv_nq = 1.0_rp/real(nq, rp)
+      do j = 1, nq
+         theta(j) = pi*(real(j, rp) - 0.5_rp)*inv_nq
+         fv = fermi_dirac_occupation(a*cos(theta(j)), 0.0_rp, kT)
+         dfval(j) = fv*(1.0_rp - fv)/kT
+      end do
+      dcoeffs = 0.0_rp
+      !$omp parallel do default(shared) private(m, j, s, fac)
+      do m = 0, n_mom - 1, 2
+         s = 0.0_rp
+         if (m == 0) then
+            do j = 1, nq
+               s = s + dfval(j)
+            end do
+            fac = inv_nq*g(1)
+         else
+            do j = 1, nq
+               s = s + dfval(j)*cos(real(m, rp)*theta(j))
+            end do
+            fac = 2.0_rp*inv_nq*g(m + 1)
+         end if
+         dcoeffs(m + 1) = s*fac
+      end do
+      !$omp end parallel do
+   end subroutine cheb_dfermi_coeffs
 
    !> @brief Fold lsham into on-site slots and convert ee/hall blocks to the real cubic basis once.
    subroutine bdg_rs_to_cubic_blocks(ee, hall, lsham, iz, nmax, has_lsham, ee_c, hall_c)
@@ -594,6 +733,73 @@ contains
       end if
    end subroutine bdg_rs_cheb_reconstruct
 
+   !> @brief Extract normal-channel ASA band moments (q0, cg, q2), spinor moment, and eband from site Chebyshev moments.
+   !> @details Reuses mu_mom already computed by bdg_rs_cheb_site_moments with zero additional SpMVs.
+   subroutine bdg_rs_cheb_scf_moments(mu_mom, c0, c1, c2, mu, norb_in, q0_i, cg_i, q2_i, spin_mom_i, eband_i)
+      complex(rp), intent(in) :: mu_mom(:, :, :)
+      real(rp), intent(in) :: c0(:), c1(:), c2(:), mu
+      integer, intent(in) :: norb_in
+      real(rp), intent(out) :: q0_i(:, :), cg_i(:, :), q2_i(:, :), spin_mom_i(3), eband_i
+      integer :: n_mom, nl, L, ll, m, p_up, p_dn
+      real(rp) :: q1_i(size(q0_i, 1), 2), m2_i(size(q0_i, 1), 2)
+      real(rp) :: d0_u, d1_u, d2_u, d0_d, d1_d, d2_d, r_u, r_d
+      complex(rp) :: p_du
+
+      n_mom = size(mu_mom, 3)
+      nl = size(q0_i, 1)
+      q0_i = 0.0_rp
+      q1_i = 0.0_rp
+      m2_i = 0.0_rp
+      spin_mom_i = 0.0_rp
+
+      do L = 1, norb_in
+         ll = int(sqrt(real(L - 1, rp))) + 1
+         p_up = L
+         p_dn = norb_in + L
+         d0_u = 0.0_rp
+         d1_u = 0.0_rp
+         d2_u = 0.0_rp
+         d0_d = 0.0_rp
+         d1_d = 0.0_rp
+         d2_d = 0.0_rp
+         p_du = (0.0_rp, 0.0_rp)
+         do m = 1, n_mom
+            r_u = real(mu_mom(p_up, p_up, m), rp)
+            r_d = real(mu_mom(p_dn, p_dn, m), rp)
+            d0_u = d0_u + c0(m)*r_u
+            d1_u = d1_u + c1(m)*r_u
+            d2_u = d2_u + c2(m)*r_u
+            d0_d = d0_d + c0(m)*r_d
+            d1_d = d1_d + c1(m)*r_d
+            d2_d = d2_d + c2(m)*r_d
+            if (c0(m) /= 0.0_rp) p_du = p_du + c0(m)*mu_mom(p_dn, p_up, m)
+         end do
+         q0_i(ll, 1) = q0_i(ll, 1) + d0_u
+         q1_i(ll, 1) = q1_i(ll, 1) + d1_u
+         m2_i(ll, 1) = m2_i(ll, 1) + d2_u
+         q0_i(ll, 2) = q0_i(ll, 2) + d0_d
+         q1_i(ll, 2) = q1_i(ll, 2) + d1_d
+         m2_i(ll, 2) = m2_i(ll, 2) + d2_d
+         spin_mom_i(1) = spin_mom_i(1) + 2.0_rp*real(p_du, rp)
+         spin_mom_i(2) = spin_mom_i(2) + 2.0_rp*aimag(p_du)
+         spin_mom_i(3) = spin_mom_i(3) + (d0_u - d0_d)
+      end do
+
+      eband_i = sum(q1_i)
+      cg_i = mu
+      q2_i = 0.0_rp
+      do ll = 1, nl
+         if (q0_i(ll, 1) > 1.0e-12_rp) then
+            cg_i(ll, 1) = q1_i(ll, 1)/q0_i(ll, 1)
+            q2_i(ll, 1) = max(0.0_rp, m2_i(ll, 1) - q0_i(ll, 1)*cg_i(ll, 1)**2)
+         end if
+         if (q0_i(ll, 2) > 1.0e-12_rp) then
+            cg_i(ll, 2) = q1_i(ll, 2)/q0_i(ll, 2)
+            q2_i(ll, 2) = max(0.0_rp, m2_i(ll, 2) - q0_i(ll, 2)*cg_i(ll, 2)**2)
+         end if
+      end do
+   end subroutine bdg_rs_cheb_scf_moments
+
    !> @brief Broadcast site-resolved Delta(norb, nrec) onto every cluster site 1..kk.
    subroutine map_delta_to_cluster(delta, irec, iz, kk, ntype, delta_site)
       complex(rp), intent(in) :: delta(:, :)
@@ -665,7 +871,9 @@ contains
    !> @brief Self-consistent real-space Chebyshev BdG driver with MPI parallelization over nrec sites.
    subroutine bdg_rs_cheb_iterate(ee_c, hall_c, nn, iz, irec, kk, nmax, ntype, mu, kT, kmat, type_of, &
                                   mix, tol, tol_rel, anderson_m, max_iter, n_mom_in, kernel_name, scale_in, &
-                                  delta, chi, nel, n_normal, niter, dmax, dos_energies, dos, converged, use_gpu)
+                                  delta, chi, nel, n_normal, niter, dmax, dos_energies, dos, converged, use_gpu, &
+                                  adjust_mu, n_target, mu_out, q0_out, cg_out, q2_out, spin_mom_out, eband_out, &
+                                  compute_dos, write_state)
       complex(rp), intent(in) :: ee_c(:, :, :, :), hall_c(:, :, :, :)
       integer, intent(in) :: nn(:, :), iz(:), irec(:), kk, nmax, ntype, type_of(:)
       real(rp), intent(in) :: mu, kT, kmat(:, :, :), mix, tol, tol_rel, scale_in
@@ -678,13 +886,18 @@ contains
       real(rp), intent(in) :: dos_energies(:)
       real(rp), intent(out) :: dos(:, :)
       logical, intent(out) :: converged
-      logical, intent(in), optional :: use_gpu
-      integer :: nrec, first, last, cnt, i, iter, nv, n_hist, m_eff, t, n_mom, m_req, hops, ios
-      real(rp) :: a, nel_i(2), dnorm, gb_mom
+      logical, intent(in), optional :: use_gpu, adjust_mu, compute_dos, write_state
+      real(rp), intent(in), optional :: n_target
+      real(rp), intent(out), optional :: mu_out, q0_out(:, :, :), cg_out(:, :, :), q2_out(:, :, :)
+      real(rp), intent(out), optional :: spin_mom_out(:, :), eband_out
+      integer :: nrec, first, last, cnt, i, iter, nv, n_hist, m_eff, t, n_mom, m_req, hops, ios, L, m, ipass
+      real(rp) :: a, nel_i(2), dnorm, gb_mom, mu_curr, n_tgt, dn_dmu, dn, slope, dmu_step
+      real(rp) :: mu_prev, nel_prev, eband_i, eband_loc, mu_tol, dmu_solve
       complex(rp), allocatable :: delta_site(:, :), delta_new(:, :), mu_mom(:, :, :)
       complex(rp), allocatable :: delta_type(:, :), ee_nambu(:, :, :, :), hall_nambu(:, :, :, :)
-      real(rp), allocatable :: coeffs(:), x_cur(:), f_cur(:), x_nxt(:), hist_x(:, :), hist_f(:, :), dos_i(:)
-      logical :: on_gpu
+      real(rp), allocatable :: coeffs(:), dcoeffs(:), c0(:), c1(:), c2(:), tr_ee(:)
+      real(rp), allocatable :: x_cur(:), f_cur(:), x_nxt(:), hist_x(:, :), hist_f(:, :), dos_i(:)
+      logical :: on_gpu, do_adjust_mu, do_dos, do_state, want_moments, have_prev_mu, zero_coupling
       character(len=:), allocatable :: hops_str
       type(rsrec_cuda_backend) :: gpu
       complex(rp), allocatable :: psi0(:, :, :)
@@ -696,9 +909,20 @@ contains
       allocate (delta_site(norb, kk), delta_new(norb, nrec))
       allocate (dos_i(size(dos_energies)), delta_type(norb, ntype))
 
-      ! GPU: the shared rsrec backend (device policy and failures as for every gpu_plugin route), always fp64.
       on_gpu = .false.
       if (present(use_gpu)) on_gpu = use_gpu
+      do_adjust_mu = .false.
+      if (present(adjust_mu)) do_adjust_mu = adjust_mu
+      do_dos = .true.
+      if (present(compute_dos)) do_dos = compute_dos
+      do_state = .true.
+      if (present(write_state)) do_state = write_state
+      want_moments = present(q0_out) .and. present(cg_out) .and. present(q2_out) .and. &
+                     present(spin_mom_out) .and. present(eband_out)
+      mu_curr = mu
+      zero_coupling = all(kmat == 0.0_rp)
+
+      ! GPU: the shared rsrec backend (device policy and failures as for every gpu_plugin route), always fp64.
       if (on_gpu) then
          if (.not. bdg_rs_gpu_delta_ok(irec, iz, nmax, ntype)) call g_logger%fatal('bdg(chebyshev): the GPU path '// &
             'has one on-site Delta per type beyond nmax = '//int2str(nmax)//', but several recursion sites of one '// &
@@ -713,7 +937,8 @@ contains
       if (scale_in > 0.0_rp) then
          a = scale_in
       else
-         a = bdg_rs_lanczos_scale(irec(1), nb, ee_c, hall_c, nn, iz, kk, nmax, mu, delta)
+         a = bdg_rs_lanczos_scale(irec(1), nb, ee_c, hall_c, nn, iz, kk, nmax, mu_curr, delta)
+         if (do_adjust_mu) a = a + 0.15_rp
       end if
       m_req = bdg_cheb_required_moments(a, kT)
       n_mom = n_mom_in
@@ -734,44 +959,35 @@ contains
       if (ios /= 0) call g_logger%fatal('bdg(chebyshev): cannot allocate '//int2str(n_mom)//' moments ('// &
          real2str(gb_mom, '(ES10.3)')//' GB per rank); raise the temperature', __FILE__, __LINE__)
       call bdg_cheb_fermi_coeffs(a, kT, n_mom, kernel_name, coeffs)
+      if (do_adjust_mu) then
+         allocate (dcoeffs(n_mom), tr_ee(n_mom))
+         call cheb_dfermi_coeffs(a, kT, n_mom, kernel_name, dcoeffs)
+      end if
       hops_str = 'none (periodic)'
       if (hops < huge(1)) hops_str = int2str(hops)
-      if (rank == 0) call g_logger%info('bdg(chebyshev): n_mom='//int2str(n_mom)//' (M_req='//int2str(m_req)// &
-                                        ') kernel='//trim(kernel_name)//' scale='//real2str(a, '(F10.5)')// &
-                                        ' Ry, cluster edge hops='//hops_str//', moments '// &
-                                        real2str(gb_mom, '(ES10.3)')//' GB per rank', __FILE__, __LINE__)
+      if (rank == 0 .and. do_state) call g_logger%info('bdg(chebyshev): n_mom='//int2str(n_mom)// &
+         ' (M_req='//int2str(m_req)//') kernel='//trim(kernel_name)//' scale='//real2str(a, '(F10.5)')// &
+         ' Ry, cluster edge hops='//hops_str//', moments '//real2str(gb_mom, '(ES10.3)')//' GB per rank', &
+         __FILE__, __LINE__)
 
       n_normal = 0.0_rp
       niter = 0
       dmax = 0.0_rp
       converged = .false.
+      mu_tol = max(1.0e-7_rp, 10.0_rp*tol)
 
-      if (max_iter > 0) then
-         ! Normal-state reference electron count (Delta = 0)
-         delta_site = (0.0_rp, 0.0_rp)
-         call gpu_upload(delta_site)
-         nel = 0.0_rp
-         do i = first, last
-            call compute_site_moments(irec(i), delta_site, mu_mom)
-            call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, kernel_name, norb, chi(:, i), nel_i)
-            nel = nel + nel_i
-         end do
-#ifdef USE_MPI
-         if (numprocs > 1) call MPI_ALLREDUCE(MPI_IN_PLACE, nel, 2, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
-#endif
-         n_normal = sum(nel)
-         if (rank == 0) call g_logger%info('bdg: N_normal = '//real2str(n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
+      if (present(n_target)) then
+         n_tgt = n_target
+         n_normal = n_target
+      else
+         n_tgt = 0.0_rp
+      end if
 
-         nv = 2*size(delta)
-         m_eff = max(0, anderson_m)
-         allocate (x_cur(nv), f_cur(nv), x_nxt(nv))
-         if (m_eff > 0) allocate (hist_x(nv, m_eff), hist_f(nv, m_eff))
-         n_hist = 0
-
-         do iter = 1, max_iter
-            call map_delta_to_cluster(delta, irec, iz, kk, ntype, delta_site)
+      if (max_iter > 0 .and. .not. zero_coupling) then
+         if (.not. present(n_target)) then
+            ! Normal-state reference electron count (Delta = 0)
+            delta_site = (0.0_rp, 0.0_rp)
             call gpu_upload(delta_site)
-            chi = (0.0_rp, 0.0_rp)
             nel = 0.0_rp
             do i = first, last
                call compute_site_moments(irec(i), delta_site, mu_mom)
@@ -779,9 +995,46 @@ contains
                nel = nel + nel_i
             end do
 #ifdef USE_MPI
+            if (numprocs > 1) call MPI_ALLREDUCE(MPI_IN_PLACE, nel, 2, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
+            n_normal = sum(nel)
+            n_tgt = n_normal
+            if (rank == 0) call g_logger%info('bdg: N_normal = '//real2str(n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
+         end if
+
+         nv = 2*size(delta)
+         m_eff = max(0, anderson_m)
+         allocate (x_cur(nv), f_cur(nv), x_nxt(nv))
+         if (m_eff > 0) allocate (hist_x(nv, m_eff), hist_f(nv, m_eff))
+         n_hist = 0
+         have_prev_mu = .false.
+         mu_prev = mu_curr
+         nel_prev = n_tgt
+
+         do iter = 1, max_iter
+            call map_delta_to_cluster(delta, irec, iz, kk, ntype, delta_site)
+            call gpu_upload(delta_site)
+            chi = (0.0_rp, 0.0_rp)
+            nel = 0.0_rp
+            dn_dmu = 0.0_rp
+            do i = first, last
+               call compute_site_moments(irec(i), delta_site, mu_mom)
+               call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, kernel_name, norb, chi(:, i), nel_i)
+               nel = nel + nel_i
+               if (do_adjust_mu) then
+                  do m = 1, n_mom
+                     if (dcoeffs(m) == 0.0_rp) cycle
+                     do L = 1, nb
+                        dn_dmu = dn_dmu + dcoeffs(m)*real(mu_mom(L, L, m), rp)
+                     end do
+                  end do
+               end if
+            end do
+#ifdef USE_MPI
             if (numprocs > 1) then
                call MPI_ALLREDUCE(MPI_IN_PLACE, chi, size(chi), MPI_DOUBLE_COMPLEX, MPI_SUM, MPI_COMM_WORLD, ierr)
                call MPI_ALLREDUCE(MPI_IN_PLACE, nel, 2, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+               if (do_adjust_mu) call MPI_ALLREDUCE(MPI_IN_PLACE, dn_dmu, 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
             end if
 #endif
             call bdg_gap(kmat, type_of, chi, delta_new)
@@ -797,40 +1050,143 @@ contains
                delta = (1.0_rp - mix)*delta + mix*delta_new
             end if
             niter = iter
-            call bdg_write_state_row(iter, dmax, sum(nel) - n_normal, delta, chi, type_of, ntype)
-            converged = bdg_converged(dmax, dnorm, tol, tol_rel)
+            if (do_state) call bdg_write_state_row(iter, dmax, sum(nel) - n_normal, delta, chi, type_of, ntype)
+
+            dn = n_tgt - sum(nel)
+            converged = bdg_converged(dmax, dnorm, tol, tol_rel) .and. ((.not. do_adjust_mu) .or. abs(dn) <= mu_tol)
             if (converged) exit
+
+            if (do_adjust_mu .and. abs(dn) > 1.0e-12_rp) then
+               slope = max(dn_dmu, 10.0_rp*real(nrec, rp))
+               if (have_prev_mu .and. abs(mu_curr - mu_prev) > 1.0e-12_rp) then
+                  if ((sum(nel) - nel_prev)/(mu_curr - mu_prev) > 0.5_rp*real(nrec, rp)) then
+                     slope = min(200.0_rp*real(nrec, rp), (sum(nel) - nel_prev)/(mu_curr - mu_prev))
+                  end if
+               end if
+               dmu_step = max(-0.02_rp*a, min(0.02_rp*a, dn/slope))
+               mu_prev = mu_curr
+               nel_prev = sum(nel)
+               have_prev_mu = .true.
+               mu_curr = mu_curr + dmu_step
+            end if
          end do
       else
-         call bdg_write_state_header(ntype)
+         if (zero_coupling) delta = (0.0_rp, 0.0_rp)
+         if (do_state) call bdg_write_state_header(ntype)
+         if (do_adjust_mu .and. present(n_target)) then
+            ! Delta = 0 exact chemical-potential solve via shifted Fermi coefficients on tr_ee(m) (zero extra SpMVs)
+            delta_site = (0.0_rp, 0.0_rp)
+            do ipass = 1, 2
+               call gpu_upload(delta_site)
+               tr_ee = 0.0_rp
+               do i = first, last
+                  call compute_site_moments(irec(i), delta_site, mu_mom)
+                  do m = 1, n_mom
+                     do L = 1, nb
+                        tr_ee(m) = tr_ee(m) + real(mu_mom(L, L, m), rp)
+                     end do
+                  end do
+               end do
+#ifdef USE_MPI
+               if (numprocs > 1) call MPI_ALLREDUCE(MPI_IN_PLACE, tr_ee, n_mom, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+#endif
+               call solve_dmu_from_trace(tr_ee, a, kT, n_mom, kernel_name, n_tgt, dmu_solve)
+               mu_curr = mu_curr + dmu_solve
+               if (abs(dmu_solve) <= 0.03_rp*a) exit
+            end do
+         end if
+         converged = .true.
       end if
 
-      ! Final pass at converged/given delta: populate final chi, nel, and electron-projected LDOS
+      ! Final pass at converged/given (delta, mu_curr): populate chi, nel, optional LDOS, and optional ASA SCF moments
       call map_delta_to_cluster(delta, irec, iz, kk, ntype, delta_site)
       call gpu_upload(delta_site)
+      if (want_moments) then
+         allocate (c0(n_mom), c1(n_mom), c2(n_mom))
+         call bdg_cheb_moment_coeffs(a, mu_curr, kT, n_mom, kernel_name, c0, c1, c2)
+         q0_out = 0.0_rp
+         cg_out = 0.0_rp
+         q2_out = 0.0_rp
+         spin_mom_out = 0.0_rp
+         eband_loc = 0.0_rp
+      end if
       chi = (0.0_rp, 0.0_rp)
       nel = 0.0_rp
       dos = 0.0_rp
       do i = first, last
          call compute_site_moments(irec(i), delta_site, mu_mom)
-         call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, kernel_name, norb, chi(:, i), nel_i, dos_energies, dos_i)
+         if (do_dos) then
+            call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, kernel_name, norb, chi(:, i), nel_i, dos_energies, dos_i)
+            dos(:, type_of(i)) = dos(:, type_of(i)) + dos_i
+         else
+            call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, kernel_name, norb, chi(:, i), nel_i)
+         end if
          nel = nel + nel_i
-         dos(:, type_of(i)) = dos(:, type_of(i)) + dos_i
+         if (want_moments) then
+            call bdg_rs_cheb_scf_moments(mu_mom, c0, c1, c2, mu_curr, norb, &
+                                         q0_out(i, :, :), cg_out(i, :, :), q2_out(i, :, :), spin_mom_out(:, i), eband_i)
+            eband_loc = eband_loc + eband_i
+         end if
       end do
 #ifdef USE_MPI
       if (numprocs > 1) then
          call MPI_ALLREDUCE(MPI_IN_PLACE, chi, size(chi), MPI_DOUBLE_COMPLEX, MPI_SUM, MPI_COMM_WORLD, ierr)
          call MPI_ALLREDUCE(MPI_IN_PLACE, nel, 2, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
-         call MPI_ALLREDUCE(MPI_IN_PLACE, dos, size(dos), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+         if (do_dos) call MPI_ALLREDUCE(MPI_IN_PLACE, dos, size(dos), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+         if (want_moments) then
+            call MPI_ALLREDUCE(MPI_IN_PLACE, q0_out, size(q0_out), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+            call MPI_ALLREDUCE(MPI_IN_PLACE, cg_out, size(cg_out), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+            call MPI_ALLREDUCE(MPI_IN_PLACE, q2_out, size(q2_out), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+            call MPI_ALLREDUCE(MPI_IN_PLACE, spin_mom_out, size(spin_mom_out), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+            call MPI_ALLREDUCE(MPI_IN_PLACE, eband_loc, 1, MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+         end if
       end if
 #endif
-      if (max_iter == 0) then
+      if (want_moments) eband_out = eband_loc
+      if (present(mu_out)) mu_out = mu_curr
+      if (max_iter == 0 .and. .not. present(n_target)) then
          n_normal = sum(nel)
          if (rank == 0) call g_logger%info('bdg: N_normal = '//real2str(n_normal, '(F16.10)')//' electrons', __FILE__, __LINE__)
       end if
       if (on_gpu) call gpu%destroy()
 
    contains
+
+      subroutine solve_dmu_from_trace(tr_in, a_in, kT_in, nm, kname, n_goal, dmu_res)
+         real(rp), intent(in) :: tr_in(:), a_in, kT_in, n_goal
+         integer, intent(in) :: nm
+         character(len=*), intent(in) :: kname
+         real(rp), intent(out) :: dmu_res
+         real(rp) :: lo, hi, mid, n_lo, n_hi, n_mid, ctmp(nm)
+         integer :: it
+
+         lo = -0.5_rp*a_in
+         hi = 0.5_rp*a_in
+         call cheb_fermi_shifted_coeffs(a_in, lo, kT_in, nm, kname, ctmp)
+         n_lo = dot_product(ctmp, tr_in)
+         call cheb_fermi_shifted_coeffs(a_in, hi, kT_in, nm, kname, ctmp)
+         n_hi = dot_product(ctmp, tr_in)
+         if (n_lo > n_goal) then
+            dmu_res = lo
+            return
+         end if
+         if (n_hi < n_goal) then
+            dmu_res = hi
+            return
+         end if
+         do it = 1, 60
+            mid = 0.5_rp*(lo + hi)
+            call cheb_fermi_shifted_coeffs(a_in, mid, kT_in, nm, kname, ctmp)
+            n_mid = dot_product(ctmp, tr_in)
+            if (abs(n_mid - n_goal) <= 1.0e-11_rp .or. abs(hi - lo) <= 1.0e-12_rp) exit
+            if (n_mid < n_goal) then
+               lo = mid
+            else
+               hi = mid
+            end if
+         end do
+         dmu_res = 0.5_rp*(lo + hi)
+      end subroutine solve_dmu_from_trace
 
       !> Uploads the Nambu blocks of d_site for one pass over the sites.
       subroutine gpu_upload(d_site)
@@ -850,7 +1206,7 @@ contains
                end if
             end if
          end do
-         call bdg_rs_build_nambu_blocks(nb, norb, ee_c, hall_c, nmax, mu, delta_type, d_site, ee_nambu, hall_nambu)
+         call bdg_rs_build_nambu_blocks(nb, norb, ee_c, hall_c, nmax, mu_curr, delta_type, d_site, ee_nambu, hall_nambu)
          if (nmax > 0) then
             call gpu%set_hamiltonian(ee_nambu, hall=hall_nambu, nn=nn, iz=iz, nmax=nmax)
          else
@@ -858,10 +1214,10 @@ contains
          end if
       end subroutine gpu_upload
 
-      subroutine compute_site_moments(site_i, d_site, mu_out)
+      subroutine compute_site_moments(site_i, d_site, mu_out_loc)
          integer, intent(in) :: site_i
          complex(rp), intent(in) :: d_site(:, :)
-         complex(rp), intent(out) :: mu_out(:, :, :)
+         complex(rp), intent(out) :: mu_out_loc(:, :, :)
          real(rp) :: max_mu
          integer :: p
 
@@ -869,12 +1225,12 @@ contains
             do p = 1, 2*nb
                psi0(p, p, site_i) = (1.0_rp, 0.0_rp)
             end do
-            call gpu%chebyshev_moments(psi0, (n_mom - 2)/2, a, 0.0_rp, mu_out)
+            call gpu%chebyshev_moments(psi0, (n_mom - 2)/2, a, 0.0_rp, mu_out_loc)
             psi0(:, :, site_i) = (0.0_rp, 0.0_rp)
          else
-            call bdg_rs_cheb_site_moments(site_i, nb, norb, ee_c, hall_c, nn, iz, kk, nmax, mu, d_site, a, n_mom, mu_out)
+            call bdg_rs_cheb_site_moments(site_i, nb, norb, ee_c, hall_c, nn, iz, kk, nmax, mu_curr, d_site, a, n_mom, mu_out_loc)
          end if
-         max_mu = maxval(abs(mu_out))
+         max_mu = maxval(abs(mu_out_loc))
          ! |<p|T_m(H/a)|q>| <= 1 when the spectrum lies in [-a, a]; 1e-8 allows fp64 round-off of the recurrence.
          if (.not. (max_mu <= 1.0_rp + 1.0e-8_rp)) call g_logger%fatal( &
             'bdg(chebyshev): Chebyshev moment overflow (max|mu| = '//real2str(max_mu, '(ES10.2)')// &

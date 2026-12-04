@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 exe, deck_dir, scratch_dir, mpiexec = sys.argv[1:5]
+part = sys.argv[5] if len(sys.argv) > 5 else "main"
 N_DOS = 201
 
 
@@ -30,10 +31,11 @@ def prep_dir(name):
     return d
 
 
-def run_case(work_dir, input_text, ranks=1):
+def run_case(work_dir, input_text, ranks=1, single_blas=False):
     (work_dir / "input.nml").write_text(input_text)
     cmd = [exe] if ranks == 1 else [mpiexec, "-n", str(ranks), exe]
-    r = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True)
+    env = dict(os.environ, OPENBLAS_NUM_THREADS="1") if single_blas else None
+    r = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True, env=env)
     (work_dir / "run.log").write_text(r.stdout + "\n--- STDERR ---\n" + r.stderr)
     return r
 
@@ -74,6 +76,86 @@ def make_base_deck(nsp=1, temp=300.0, nk=6, nstep=20, conv_thr="1.0e-8"):
 
 
 failures = []
+
+if part == "cheb":
+    # --- Gate 4: Real-space Chebyshev BdG-SCF on periodic 6^3 cell vs commensurate 6^3 k-space BdG-SCF (T = 6000 K) ---
+    base_6000 = make_base_deck(nsp=1, temp=6000.0, nk=6, nstep=20, conv_thr="1.0e-5").replace(
+        "nstep = 20", "nstep = 20\nforce_nonmagnetic(1) = .true.")
+    pbc_6000 = base_6000.replace("&lattice\n", "&lattice\npbc = .true.\nb1 = .true.\nb2 = .true.\nb3 = .true.\n"
+                                 "n1 = 6\nn2 = 6\nn3 = 6\n")
+    bdg_k0 = f"\n&bdg\nlambda(3, 3, 1) = 0.0\nn_dos = {N_DOS}\n/\n"
+    bdg_c0 = f"\n&bdg\nlambda(3, 3, 1) = 0.0\nsolver = 'chebyshev'\ncheb_kernel = 'none'\nn_dos = {N_DOS}\n/\n"
+
+    # (4a) Converged Delta = 0 SCF: periodic 6^3 RS-Chebyshev vs commensurate 6^3 k-space
+    d_k0 = prep_dir("g4a_kspace_zero")
+    r_k0 = run_case(d_k0, base_6000.replace("nstep = 20", "nstep = 20\nuse_bdg = .true.") + bdg_k0)
+    if r_k0.returncode:
+        sys.exit(f"scf_route.py: Gate 4a k-space zero failed, see {d_k0}/run.log")
+    ef_k0, et_k0, _, conv_k0, ql_k0 = parse_scf_state(d_k0, r_k0.stdout)
+
+    d_c0 = prep_dir("g4a_cheb_zero")
+    r_c0 = run_case(d_c0, pbc_6000.replace("nstep = 20", "nstep = 20\nuse_bdg = .true.") + bdg_c0, single_blas=True)
+    if r_c0.returncode:
+        sys.exit(f"scf_route.py: Gate 4a Chebyshev zero failed, see {d_c0}/run.log")
+    ef_c0, et_c0, _, conv_c0, ql_c0 = parse_scf_state(d_c0, r_c0.stdout)
+    d_ef_0 = abs(ef_c0 - ef_k0)
+    d_et_0 = abs(et_c0 - et_k0)
+    d_ql_0 = max(abs(a - b) for a, b in zip(ql_c0, ql_k0))
+    print(f"(4a) RS Chebyshev 6^3 vs k-space 6^3 (Delta=0, 6000 K): conv=({conv_k0},{conv_c0})"
+          f"  |dEF|={d_ef_0:.2e}  |dEtot|={d_et_0:.2e}  max|dql|={d_ql_0:.2e}")
+    if not conv_k0 or not conv_c0 or d_ef_0 > 1.0e-5 or d_et_0 > 1.0e-5 or d_ql_0 > 1.0e-5:
+        failures.append("g4a_cheb_zero")
+
+    # (4b) Coupled finite-Delta SCF (lambda = 1.8 eV, 6000 K, 2 outer steps from converged normal state)
+    bdg_ksc = (
+        f"\n&bdg\nlambda(3, 3, 1) = 1.8\ndelta_seed = 0.20\nmix = 0.8\nanderson_m = 0\n"
+        f"tol = 1.0e-5\ntol_rel = 1.0e-4\nmax_iter = 25\nn_dos = {N_DOS}\n/\n"
+    )
+    bdg_csc = bdg_ksc.replace("max_iter = 25", "max_iter = 25\nsolver = 'chebyshev'\ncheb_kernel = 'none'")
+    base_2 = base_6000.replace("nstep = 20", "nstep = 2\nuse_bdg = .true.")
+    pbc_2 = pbc_6000.replace("nstep = 20", "nstep = 2\nuse_bdg = .true.")
+
+    d_ksc = prep_dir("g4b_kspace_sc")
+    shutil.copy2(d_k0 / "Fe_out.nml", d_ksc / "Fe.nml")
+    r_ksc = run_case(d_ksc, base_2 + bdg_ksc)
+    if r_ksc.returncode:
+        sys.exit(f"scf_route.py: Gate 4b k-space SC failed, see {d_ksc}/run.log")
+    ef_ksc, et_ksc, _, _, ql_ksc = parse_scf_state(d_ksc, r_ksc.stdout)
+    del_ksc = read_delta(d_ksc)
+    max_del_ksc = max(abs(x) for x in del_ksc)
+
+    d_csc = prep_dir("g4b_cheb_sc")
+    shutil.copy2(d_c0 / "Fe_out.nml", d_csc / "Fe.nml")
+    r_csc = run_case(d_csc, pbc_2 + bdg_csc, single_blas=True)
+    if r_csc.returncode:
+        sys.exit(f"scf_route.py: Gate 4b Chebyshev SC failed, see {d_csc}/run.log")
+    ef_csc, et_csc, _, _, ql_csc = parse_scf_state(d_csc, r_csc.stdout)
+    del_csc = read_delta(d_csc)
+    max_del_csc = max(abs(x) for x in del_csc)
+    dos_rows_csc = len((d_csc / "bdg_dos.dat").read_text().splitlines()) - 1
+
+    d_ef_sc = abs(ef_csc - ef_ksc)
+    d_et_sc = abs(et_csc - et_ksc)
+    d_ql_sc = max(abs(a - b) for a, b in zip(ql_csc, ql_ksc))
+    d_del_sc = max(abs(a - b) for a, b in zip(del_csc, del_ksc))
+    ef_fb = abs(ef_csc - ef_c0)
+    print(f"(4b) RS Chebyshev 6^3 vs k-space 6^3 (SC 6000 K, lam=1.8 eV, 2 outer steps):"
+          f"  max|Delta|=({max_del_ksc:.4e},{max_del_csc:.4e}) Ry  |EF_shift|={ef_fb:.2e}"
+          f"  |dEF|={d_ef_sc:.2e}  |dEtot|={d_et_sc:.2e}  max|dql|={d_ql_sc:.2e}"
+          f"  max|dDelta|={d_del_sc:.2e}  DOS rows={dos_rows_csc}")
+    if (max_del_csc < 1.0e-2 or ef_fb < 1.0e-3 or d_ef_sc > 1.0e-4 or d_et_sc > 1.0e-4
+            or d_ql_sc > 1.0e-4 or d_del_sc > 1.0e-4 or dos_rows_csc != N_DOS):
+        failures.append("g4b_cheb_sc")
+
+    # (4c) Open-cluster edge-hops guard
+    d_edge = prep_dir("g4c_cheb_edge")
+    r_edge = run_case(d_edge, base_6000.replace("nstep = 20", "nstep = 1\nuse_bdg = .true.") + bdg_c0, single_blas=True)
+    edge_ok = r_edge.returncode != 0 and "the cluster supports" in (r_edge.stdout + r_edge.stderr)
+    print(f"(4c) RS Chebyshev guard: edge_hops_stop={edge_ok}")
+    if not edge_ok:
+        failures.append("g4c_edge")
+
+    sys.exit("scf_route.py: failed " + ",".join(failures) if failures else 0)
 
 # --- Gate 1: Delta = 0 exact limit vs ordinary use_kspace = .true. (nsp = 1 and nsp = 2 SOC) ---
 for nsp_val in (1, 2):
