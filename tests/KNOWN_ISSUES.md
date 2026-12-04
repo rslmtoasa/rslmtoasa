@@ -569,6 +569,10 @@ the archive tags.
   `tol_rel = 1e-5`, halving and spin-block decoupling are on with no way to turn them off; `fs_refine` screens only the
   cell centre while `bdg.rst` says any band within `fs_window`; `k_orb_scale` is in no test and `bdg.rst` still says
   K is the same for all m of a shell.
+- **Reported by the developer's local GPU run (2026-12-04), not reproduced here:** on the k-space deck of the local
+  GPU/CPU parity script, Anderson mixing (`anderson_m > 0`) drove Delta to about 1e-17 Ry, while linear mixing on the
+  same deck kept a finite gap. Delta = 0 is always a fixed point, and Anderson mixing can converge onto it. Not checked:
+  whether the "Delta decayed" warning fired in that run, and the deck settings.
 
 ### Real-space Chebyshev solver: coverage and scale — 2026-12-03
 - **Verified (route (j) and `bdg.rst` hop table):** open clusters stop at physical temperatures (rc = 120 supports
@@ -585,6 +589,10 @@ the archive tags.
   dOmega is not computed. `edge_hops` (`source/bdg_chebyshev.f90:727`) stops one hop earlier than needed.
   **Suspected:** a small periodic cell whose neighbour vectors map to the same site leaves an empty slot and stops
   with "increase rc".
+- **Reported by the developer's local run (2026-12-04), untriaged:** a hand-built two-site deck (simple-cubic `file`
+  lattice with two Fe atoms, periodic 6x6x6 cell, `ntype = 2` with type 2 unused) stops on the moment-overflow guard
+  with max|mu| = 1.36e28 at a = 4.87 Ry, M = 1128, on the CPU. The deck is the main suspect: a is 4.87 Ry against
+  1.32 Ry for primitive bcc Fe. Not checked: a known-good two-site deck, and the k-space band width of the same deck.
 
 ### GPU paths and duplicated code — 2026-12-03
 - **Verified by reading:** the batched k-space loop runs only with an active device (`source/bdg.f90:1034-1038`); on a
