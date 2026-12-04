@@ -303,9 +303,10 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Not measured:** fp32 transport, larger decks, more than 2 ranks.
 - **Read:** the engine keeps all M left states on the device (16 nb^2 kk M bytes per state in fp64).
 
-### Transport velocity omits the `ccor_2c` blocks that the propagated Hamiltonian contains — 2026-12-04
-- **Read, not run:** `ham_vec_matmul` / `ham_hoh_vec_matmul` add `eecc`/`hallcc` when `ccor_2c` is set; `velo_vec_matmul` and `velo_hoh_vec_matmul` (`source/recursion_transport.f90`) do not, so v differs from i[H, x] for the H used in the Chebyshev recursion. `compute_moments_stochastic` stops on `ccor_2c` only for `response_projection = 'local'` and the on-site torque; the charge and current responses run.
-- **Not checked:** the size of the effect on any deck.
+### Transport velocity omitted the `ccor_2c` blocks of the propagated Hamiltonian (fixed) — 2026-12-04
+- **Fixed:** `velo_vec_matmul`, `velo_hoh_vec_matmul` and `build_realspace_velocity_operators` (k-space route) add the `eecc`/`hallcc` hopping, so v = i[H, x] for the H the recursion or H(k) uses; with `hoh` the term stays out of the h*O products, as in `ham_hoh_vec_matmul`.
+- **Check:** `UnitVelocityCommutator` (five-site open chain): max |v - i[H,x]| / max |i[H,x]| 0 without and 1.6e-16 with `hoh`; without the fix 0.59 and 0.41, and 0.59 for the k-space blocks. This is a consistency check between production routines, not a reference value.
+- **Not checked:** the size of the change on a physical `ccor_2c` conductivity deck (none is in the tests). `fast_sp`, the GPU route and the Stage-1 projection still refuse `ccor_2c`.
 
 ### `random_vec` conductivity divides a per-site average by the cell measure — 2026-12-04
 - **Read:** the random vectors are normalized over all `kk` cluster sites (`psiref / sqrt(kk)`), so each trace estimates Tr/kk; `response_normalization` then weights by `1/(measure*nvec)`. For a cell with more than one atom this is smaller than the cell trace by the number of atoms per cell; in a non-periodic cluster the surface sites enter the average. The code comment and `tests/benchmarks/response_units/README.md` already state that this normalization is not established.

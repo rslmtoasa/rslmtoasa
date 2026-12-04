@@ -184,6 +184,10 @@ contains
                         end if
                         call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%hall(:, :, ineigh, k), nb, &
                                    psi_in(:, :, nnmap), nb, cone, psi_out(:, :, k), nb)
+                        ! ccor_2c hopping is part of the propagated H, so it enters v = i[H, x].
+                        if (this%hamiltonian%ccor_2c) &
+                           call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%hallcc(:, :, ineigh, k), nb, &
+                                      psi_in(:, :, nnmap), nb, cone, psi_out(:, :, k), nb)
                         this%idum(k) = 1
                      end if
                   end if
@@ -213,6 +217,10 @@ contains
                      end if
                      call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%ee(:, :, ineigh, ih), nb, &
                                 psi_in(:, :, nnmap), nb, cone, psi_out(:, :, k), nb)
+                     ! ccor_2c hopping is part of the propagated H, so it enters v = i[H, x].
+                     if (this%hamiltonian%ccor_2c) &
+                        call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%eecc(:, :, ineigh, ih), nb, &
+                                   psi_in(:, :, nnmap), nb, cone, psi_out(:, :, k), nb)
                      this%idum(k) = 1
                   end if
                end if
@@ -255,6 +263,9 @@ contains
       psi1(:, :, :) = (0.0_rp, 0.0_rp)
       psi2(:, :, :) = (0.0_rp, 0.0_rp)
       hohpsi(:, :, :) = (0.0_rp, 0.0_rp)
+      ! ccor_2c is added to H after the hoh term (ham_hoh_vec_matmul), so its velocity is a separate
+      ! term in psi_out and stays out of the h*O products, which use psi2.
+      if (this%hamiltonian%ccor_2c) psi_out(:, :, :) = (0.0_rp, 0.0_rp)
 
       ! First pass: v*psi and h*psi, as in the original velocity routine.
 
@@ -284,6 +295,9 @@ contains
                         end if
                         call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%hall(:, :, ineigh, k), nb, &
                                    psi_in(:, :, nnmap), nb, cone, psi2(:, :, k), nb)
+                        if (this%hamiltonian%ccor_2c) &
+                           call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%hallcc(:, :, ineigh, k), nb, &
+                                      psi_in(:, :, nnmap), nb, cone, psi_out(:, :, k), nb)
                         this%idum(k) = 1
                      end if
                   end if
@@ -318,6 +332,9 @@ contains
                      end if
                      call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%ee(:, :, ineigh, ih), nb, &
                                 psi_in(:, :, nnmap), nb, cone, psi2(:, :, k), nb)
+                     if (this%hamiltonian%ccor_2c) &
+                        call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%eecc(:, :, ineigh, ih), nb, &
+                                   psi_in(:, :, nnmap), nb, cone, psi_out(:, :, k), nb)
                      this%idum(k) = 1
                   end if
                end if
@@ -411,8 +428,12 @@ contains
       end do
       !$omp end parallel do
 
-      ! Complete velocity: v*psi - v*o*h*psi - h*o*v*psi.
-      psi_out(:, :, :) = psi2(:, :, :) - hohpsi(:, :, :)
+      ! Complete velocity: v*psi - v*o*h*psi - h*o*v*psi (+ v_cc*psi with ccor_2c).
+      if (this%hamiltonian%ccor_2c) then
+         psi_out(:, :, :) = psi_out(:, :, :) + psi2(:, :, :) - hohpsi(:, :, :)
+      else
+         psi_out(:, :, :) = psi2(:, :, :) - hohpsi(:, :, :)
+      end if
       this%izero(:) = input_map(:)
       psi2(:, :, :) = (0.0_rp, 0.0_rp)
    end subroutine velo_hoh_vec_matmul

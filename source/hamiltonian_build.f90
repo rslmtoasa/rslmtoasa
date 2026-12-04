@@ -1025,6 +1025,11 @@ contains
                   call zgemm('n', 'n', nb, nb, nb, cone, this%v_a(:, :, m, ntype), nb, this%obarm(:, :, ji), nb, czero, this%vo_a(:, :, m, ntype), nb)
                   call zgemm('n', 'n', nb, nb, nb, cone, this%v_b(:, :, m, ntype), nb, this%obarm(:, :, ji), nb, czero, this%vo_b(:, :, m, ntype), nb)
                end if
+               ! ccor_2c hopping is part of H(k) (reciprocal_fourier), so it enters v = i[H, x]; not the hoh vo products.
+               if (this%ccor_2c) then
+                  this%v_a(:, :, m, ntype) = this%v_a(:, :, m, ntype) + (1 / i_unit) * dot_a * this%eecc(:, :, m, ntype)
+                  this%v_b(:, :, m, ntype) = this%v_b(:, :, m, ntype) + (1 / i_unit) * dot_b * this%eecc(:, :, m, ntype) * veloscale
+               end if
             end if
          end do
       end do
