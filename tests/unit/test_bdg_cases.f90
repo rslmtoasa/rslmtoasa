@@ -5,9 +5,9 @@ program test_bdg_cases
    use test_bdg_mod
    implicit none
 
-   character(len=6), parameter :: cases(16) = [character(len=6) :: 'o1', 'o1b', 'o2', 'o2x', 'o3', 'o4', 'kmat', 'dos', 'part', 'mix', 'ph', 'cheb', 'gpu', 'thermo', 'trip', 'ysr']
-   logical, parameter :: expect_fatal(16) = [.false., .false., .false., .false., .false., .false., .false., .false., .true., .false., .false., .false., .false., .false., .false., .false.]
-   character(len=1), parameter :: workdirs(16) = [character(len=1) :: '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '']
+   character(len=6), parameter :: cases(17) = [character(len=6) :: 'o1', 'o1b', 'o2', 'o2x', 'o3', 'o4', 'kmat', 'dos', 'part', 'mix', 'ph', 'cheb', 'gpu', 'thermo', 'trip', 'ysr', 'scfmom']
+   logical, parameter :: expect_fatal(17) = [.false., .false., .false., .false., .false., .false., .false., .false., .true., .false., .false., .false., .false., .false., .false., .false., .false.]
+   character(len=1), parameter :: workdirs(17) = [character(len=1) :: '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '']
    character(len=64) :: which
    character(len=512) :: dir
 
@@ -50,6 +50,8 @@ program test_bdg_cases
          call test_bdg_trip()
       case ('ysr')
          call test_bdg_ysr()
+      case ('scfmom')
+         call test_bdg_scfmom()
       case default
          write (*, '(a,a)') 'unknown sub-case ', trim(which)
          error stop 2

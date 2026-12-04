@@ -1283,7 +1283,7 @@ contains
       omega = qp_sum + om_dc
    end subroutine bdg_grand_potential
 
-   !> @brief Adjust chemical potential mu at fixed Delta so N(mu, Delta) = n_target via safeguarded bisection.
+   !> @brief Adjust chemical potential mu at fixed Delta so N(mu, Delta) = n_target via safeguarded secant/bisection.
    subroutine bdg_solve_mu(src, wk, kT, site_of, orb_of, spin_of, delta, n_target, mu, nel, paired)
       class(bdg_hamiltonian_source), intent(inout) :: src
       real(rp), intent(in) :: wk(:), kT, n_target
@@ -1292,17 +1292,36 @@ contains
       real(rp), intent(inout) :: mu
       real(rp), intent(out) :: nel(2)
       logical, intent(in), optional :: paired(:)
-      complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), work(:), chi_tmp(:, :)
-      real(rp), allocatable :: evals(:), rwork(:)
+      complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), hred(:, :), work(:), work_r(:), chi_tmp(:, :)
+      real(rp), allocatable :: evals(:), evals_r(:), rwork(:), rwork_r(:)
+      integer, allocatable :: up_idx(:), dn_idx(:), partner(:)
       complex(rp) :: wquery(1)
-      real(rp) :: mu_lo, mu_hi, mu_mid, n_lo, n_hi, n_mid, step
-      integer :: n, n2, lwork, info, it
+      real(rp) :: mu_lo, mu_hi, mu_mid, n_lo, n_hi, n_mid, step, spin_offdiag
+      integer :: n, n2, nh, lwork, lwork_r, info, it, a, j, l
+      logical :: can_split
       external :: zheev
 
       n = size(site_of)
       n2 = 2*n
       allocate (hk(n, n), hmk(n, n), hbdg(n2, n2), evals(n2), rwork(max(1, 3*n2 - 2)))
-      allocate (chi_tmp(size(delta, 1), size(delta, 2)))
+      allocate (chi_tmp(size(delta, 1), size(delta, 2)), partner(n))
+      call build_partner_map(site_of, orb_of, spin_of, partner)
+      nh = count(spin_of == 1)
+      can_split = (2*nh == n)
+      if (can_split) then
+         allocate (up_idx(nh), dn_idx(nh), hred(n, n), evals_r(n), rwork_r(max(1, 3*n - 2)))
+         j = 0
+         do a = 1, n
+            if (spin_of(a) == 1) then
+               j = j + 1
+               up_idx(j) = a
+               dn_idx(j) = partner(a)
+            end if
+         end do
+         call zheev('V', 'U', n, hred, n, evals_r, wquery, -1, rwork_r, info)
+         lwork_r = max(1, int(real(wquery(1), rp)))
+         allocate (work_r(lwork_r))
+      end if
       call zheev('V', 'U', n2, hbdg, n2, evals, wquery, -1, rwork, info)
       lwork = max(1, int(real(wquery(1), rp)))
       allocate (work(lwork))
@@ -1310,7 +1329,7 @@ contains
       n_mid = eval_n_at_mu(mu, nel)
       if (abs(n_mid - n_target) <= 1.0e-10_rp) return
 
-      step = max(1.0e-4_rp, 2.0_rp*max(kT, maxval(abs(delta))))
+      step = 1.0e-4_rp
       if (n_mid < n_target) then
          mu_lo = mu; n_lo = n_mid
          mu_hi = mu + step; n_hi = eval_n_at_mu(mu_hi, nel)
@@ -1339,7 +1358,14 @@ contains
       end if
 
       do it = 1, 60
-         mu_mid = 0.5_rp*(mu_lo + mu_hi)
+         if (n_hi > n_lo + 1.0e-15_rp) then
+            mu_mid = mu_lo + (mu_hi - mu_lo)*(n_target - n_lo)/(n_hi - n_lo)
+            if (mu_mid <= mu_lo + 0.05_rp*(mu_hi - mu_lo) .or. mu_mid >= mu_hi - 0.05_rp*(mu_hi - mu_lo)) then
+               mu_mid = 0.5_rp*(mu_lo + mu_hi)
+            end if
+         else
+            mu_mid = 0.5_rp*(mu_lo + mu_hi)
+         end if
          n_mid = eval_n_at_mu(mu_mid, nel)
          if (abs(n_mid - n_target) <= 1.0e-10_rp .or. abs(mu_hi - mu_lo) <= 1.0e-13_rp) then
             mu = mu_mid
@@ -1360,7 +1386,7 @@ contains
          real(rp), intent(in) :: mu_val
          real(rp), intent(out) :: nel_out(2)
          integer :: ik
-         logical :: is_pair
+         logical :: is_pair, split_k
 
          chi_tmp = (0.0_rp, 0.0_rp)
          nel_out = 0.0_rp
@@ -1368,11 +1394,30 @@ contains
             is_pair = .false.
             if (present(paired)) is_pair = paired(ik)
             call src%hk(ik, hk, hmk)
-            call bdg_assemble(hk, hmk, mu_val, delta, site_of, orb_of, spin_of, hbdg)
-            call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
-            if (info /= 0) call g_logger%fatal('[bdg.bdg_solve_mu]: zheev failed with info='//int2str(info), &
-                                               __FILE__, __LINE__)
-            call bdg_accumulate(evals, hbdg, wk(ik), kT, site_of, orb_of, spin_of, chi_tmp, nel_out, ph_pair=is_pair)
+            split_k = .false.
+            if (can_split) then
+               spin_offdiag = 0.0_rp
+               do l = 1, nh
+                  do j = 1, nh
+                     spin_offdiag = max(spin_offdiag, abs(hk(up_idx(j), dn_idx(l))), abs(hmk(up_idx(j), dn_idx(l))))
+                  end do
+               end do
+               split_k = (spin_offdiag <= 1.0e-15_rp)
+            end if
+            if (split_k) then
+               call solve_collinear_block(src, ik, hk, hmk, mu_val, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
+                                          hred, evals_r, work_r, lwork_r, rwork_r, chi_tmp, nel_out)
+               if (is_pair) then
+                  call solve_collinear_block(src, ik, hmk, hk, mu_val, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
+                                             hred, evals_r, work_r, lwork_r, rwork_r, chi_tmp, nel_out)
+               end if
+            else
+               call bdg_assemble(hk, hmk, mu_val, delta, site_of, orb_of, spin_of, hbdg)
+               call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
+               if (info /= 0) call g_logger%fatal('[bdg.bdg_solve_mu]: zheev failed with info='//int2str(info), &
+                                                  __FILE__, __LINE__)
+               call bdg_accumulate(evals, hbdg, wk(ik), kT, site_of, orb_of, spin_of, chi_tmp, nel_out, ph_pair=is_pair)
+            end if
          end do
          call src%reduce(chi_tmp, nel_out)
          ntot = sum(nel_out)

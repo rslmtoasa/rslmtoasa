@@ -1032,4 +1032,86 @@ contains
       call finish()
    end subroutine test_bdg_ysr
 
+   !> Verifies bdg_compute_scf_moments: exact Delta=0 normal-state identity and (k, -k) halving invariance (including m_y).
+   subroutine test_bdg_scfmom()
+      type(model_source) :: src
+      integer :: site_of(4), orb_of(4), spin_of(4), ik, m, a, b, ll, sp
+      real(rp) :: mu, kT, wk_full(2), wk_half(1), eband_f, eband_h, eband_ref
+      real(rp) :: q0_f(1, 2, 2), cg_f(1, 2, 2), q2_f(1, 2, 2), sm_f(3, 1)
+      real(rp) :: q0_h(1, 2, 2), cg_h(1, 2, 2), q2_h(1, 2, 2), sm_h(3, 1)
+      real(rp) :: q0_r(1, 2, 2), q1_r(1, 2, 2), m2_r(1, 2, 2), cg_r(1, 2, 2), q2_r(1, 2, 2), sm_r(3, 1)
+      real(rp) :: ev(4), f, wt
+      complex(rp) :: hk(4, 4), hmk(4, 4), vec(4, 4), delta(2, 1), u, d, ud
+
+      ! 1 site, 2 orbitals (L=1 s-shell, L=2 p-shell), 2 spins -> n = 4, asymmetric eps(k) /= eps(-k) + complex h_x, h_y, h_z
+      allocate (src%eps(2, 4), src%h0(4, 4))
+      src%eps(1, :) = [-0.25_rp, 0.10_rp, -0.15_rp, 0.22_rp]
+      src%eps(2, :) = [-0.08_rp, 0.30_rp, -0.32_rp, 0.05_rp]
+      src%h0 = (0.0_rp, 0.0_rp)
+      ! Complex transverse Zeeman (h_x + i h_y) so all 3 spin components (m_x, m_y, m_z) are nonzero
+      src%h0(1, 3) = cmplx(0.06_rp, -0.05_rp, rp); src%h0(3, 1) = conjg(src%h0(1, 3))
+      src%h0(2, 4) = cmplx(-0.04_rp, 0.07_rp, rp); src%h0(4, 2) = conjg(src%h0(2, 4))
+      src%h0(1, 2) = cmplx(0.03_rp, 0.02_rp, rp); src%h0(2, 1) = conjg(src%h0(1, 2))
+      src%h0(3, 4) = cmplx(0.03_rp, -0.02_rp, rp); src%h0(4, 3) = conjg(src%h0(3, 4))
+
+      site_of = [1, 1, 1, 1]
+      orb_of = [1, 2, 1, 2]
+      spin_of = [1, 1, 2, 2]
+      mu = 0.02_rp
+      kT = 0.05_rp
+      wk_full = [0.5_rp, 0.5_rp]
+      wk_half = [0.5_rp]
+
+      ! (1) Nonzero complex Delta: halved (k,-k) must match full 2-k-point moments and all 3 spin components
+      delta(:, 1) = [cmplx(0.09_rp, 0.03_rp, rp), cmplx(0.04_rp, -0.05_rp, rp)]
+      call bdg_compute_scf_moments(src, wk_full, mu, kT, site_of, orb_of, spin_of, delta, &
+                                   q0_f, cg_f, q2_f, sm_f, eband_f, paired=[.false., .false.])
+      call bdg_compute_scf_moments(src, wk_half, mu, kT, site_of, orb_of, spin_of, delta, &
+                                   q0_h, cg_h, q2_h, sm_h, eband_h, paired=[.true.])
+      call report('scfmom ph q0', maxval(abs(q0_h - q0_f)), 1.0e-13_rp)
+      call report('scfmom ph cg', maxval(abs(cg_h - cg_f)), 1.0e-13_rp)
+      call report('scfmom ph q2', maxval(abs(q2_h - q2_f)), 1.0e-13_rp)
+      call report('scfmom ph spin_mom', maxval(abs(sm_h - sm_f)), 1.0e-13_rp)
+      call report('scfmom ph eband', abs(eband_h - eband_f), 1.0e-13_rp)
+      call report('scfmom my nonzero', merge(0.0_rp, 1.0_rp, abs(sm_f(2, 1)) > 1.0e-3_rp), 0.5_rp)
+
+      ! (2) Delta = 0: must match direct normal-state diagonalization of H(k) and H(-k)
+      delta = (0.0_rp, 0.0_rp)
+      call bdg_compute_scf_moments(src, wk_half, mu, kT, site_of, orb_of, spin_of, delta, &
+                                   q0_h, cg_h, q2_h, sm_h, eband_h, paired=[.true.])
+      q0_r = 0.0_rp; q1_r = 0.0_rp; m2_r = 0.0_rp; sm_r = 0.0_rp
+      do ik = 1, 2
+         call src%hk(ik, hk, hmk)
+         vec = hk
+         call hermitian_eigensystem(vec, ev)
+         do m = 1, 4
+            f = fermi_dirac_occupation(ev(m), mu, kT)
+            do a = 1, 4
+               ll = int(sqrt(real(orb_of(a) - 1, rp))) + 1
+               sp = spin_of(a)
+               wt = wk_full(ik)*f*abs(vec(a, m))**2
+               q0_r(1, ll, sp) = q0_r(1, ll, sp) + wt
+               q1_r(1, ll, sp) = q1_r(1, ll, sp) + wt*ev(m)
+               m2_r(1, ll, sp) = m2_r(1, ll, sp) + wt*ev(m)**2
+               if (sp == 1) then
+                  b = a + 2
+                  u = vec(a, m); d = vec(b, m); ud = conjg(u)*d
+                  sm_r(1, 1) = sm_r(1, 1) + wk_full(ik)*f*2.0_rp*real(ud, rp)
+                  sm_r(2, 1) = sm_r(2, 1) + wk_full(ik)*f*2.0_rp*aimag(ud)
+                  sm_r(3, 1) = sm_r(3, 1) + wk_full(ik)*f*(abs(u)**2 - abs(d)**2)
+               end if
+            end do
+         end do
+      end do
+      eband_ref = sum(q1_r)
+      cg_r = q1_r/q0_r
+      q2_r = max(0.0_rp, m2_r - q0_r*cg_r**2)
+      call report('scfmom d=0 q0', maxval(abs(q0_h - q0_r)), 1.0e-13_rp)
+      call report('scfmom d=0 cg', maxval(abs(cg_h - cg_r)), 1.0e-13_rp)
+      call report('scfmom d=0 q2', maxval(abs(q2_h - q2_r)), 1.0e-13_rp)
+      call report('scfmom d=0 spin_mom', maxval(abs(sm_h - sm_r)), 1.0e-13_rp)
+      call report('scfmom d=0 eband', abs(eband_h - eband_ref), 1.0e-13_rp)
+      call finish()
+   end subroutine test_bdg_scfmom
+
 end module test_bdg_mod
