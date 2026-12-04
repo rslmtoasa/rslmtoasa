@@ -541,9 +541,9 @@ contains
       real(rp) :: gpu_gemm_seconds, gpu_result_d2h_seconds
       integer(c_long_long) :: gpu_gamma_h2d_bytes, gpu_gamma_block_bytes, gpu_result_d2h_bytes
       integer :: gpu_energy_block
-      integer(int64) :: gpu_complex_bytes
+      integer(int64) :: gpu_complex_bytes, k_bytes
       logical :: use_gpu_reconstruction
-      logical :: use_cpu_fp32_reconstruction
+      logical :: use_cpu_fp32_reconstruction, random_sum
       character(len=48), allocatable :: output_debug(:), output_total(:), output_type(:,:)
       character(len=304), allocatable :: output_orb_real(:), output_orb_im(:)
       character(len=304), allocatable :: output_type_orb_real(:,:), output_type_orb_im(:,:)
@@ -595,6 +595,8 @@ contains
          loop_over = this%control%random_vec_num
       end select  
 
+      ! Gamma*mu is linear in mu and random_vec only reports the trace sum: reconstruct the summed moments once.
+      random_sum = trim(this%control%cond_calctype) == 'random_vec'
       use_gpu_reconstruction = .false.
       if (associated(this%recursion%gpu_backend)) then
          use_gpu_reconstruction = this%recursion%gpu_backend%resident_moments_available(loop_over)
@@ -622,9 +624,12 @@ contains
             gamma_sp = cmplx(reshape(this%gamma_nm, [ne, k_cond]), kind=real32)
          else
             allocate(gamma_work(ne, m_cond))
-            ! Full (nb,nb,M,M) moments are reduced to the (M,M,nb) diagonal layout of mu_nm_diag.
-            if (.not. allocated(this%recursion%mu_nm_diag)) allocate(mu_full_diag(m_cond, m_cond, nb))
-            call g_kpm_profile%set_reconstruction_bytes(0_int64, 0_int64, &
+            ! Full (nb,nb,M,M) moments are reduced to the (M,M,nb) diagonal layout of mu_nm_diag;
+            ! random_vec sums its traces there.
+            if (.not. allocated(this%recursion%mu_nm_diag) .or. random_sum) allocate(mu_full_diag(m_cond, m_cond, nb))
+            k_bytes = 0_int64
+            if (allocated(mu_full_diag)) k_bytes = size(mu_full_diag, kind=int64)*int(storage_size(mu_full_diag)/8, int64)
+            call g_kpm_profile%set_reconstruction_bytes(0_int64, k_bytes, &
                factor_bytes=(size(this%gamma_poly, kind=int64) + size(this%gamma_phase, kind=int64) + &
                              size(gamma_work, kind=int64))*int(storage_size(gamma_work)/8, int64))
          end if
@@ -668,18 +673,26 @@ contains
          call g_kpm_profile%stop('P_result_unpack')
       else
       call g_kpm_profile%start('P_reconstruction_total')
-      do ntype = 1, loop_over
+      do ntype = 1, merge(1, loop_over, random_sum)
+         call g_kpm_profile%start('D_mu_pack')
          if (allocated(mu_diag)) then
-            call g_kpm_profile%start('D_mu_pack')
-            call pack_gamma_mu_diagonal(this%recursion%mu_nm_stochastic(:, :, :, :, ntype), mu_diag)
-            call g_kpm_profile%stop('D_mu_pack')
+            if (random_sum) then
+               call pack_gamma_mu_diagonal(sum(this%recursion%mu_nm_stochastic, dim=5), mu_diag)
+            else
+               call pack_gamma_mu_diagonal(this%recursion%mu_nm_stochastic(:, :, :, :, ntype), mu_diag)
+            end if
+         else if (allocated(this%recursion%mu_nm_diag) .and. random_sum) then
+            mu_full_diag = sum(this%recursion%mu_nm_diag, dim=4)
          else if (allocated(mu_full_diag)) then
-            call g_kpm_profile%start('D_mu_pack')
             do l2 = 1, nb
-               mu_full_diag(:, :, l2) = this%recursion%mu_nm_stochastic(l2, l2, :, :, ntype)
+               if (random_sum) then
+                  mu_full_diag(:, :, l2) = sum(this%recursion%mu_nm_stochastic(l2, l2, :, :, :), dim=3)
+               else
+                  mu_full_diag(:, :, l2) = this%recursion%mu_nm_stochastic(l2, l2, :, :, ntype)
+               end if
             end do
-            call g_kpm_profile%stop('D_mu_pack')
          end if
+         call g_kpm_profile%stop('D_mu_pack')
 
          ! Do not wrap this call in an outer OpenMP region.  BLAS owns the
          ! parallelism for this dense reconstruction, avoiding nested
