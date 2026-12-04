@@ -263,7 +263,7 @@ are not tracked here; see `docs/DECISIONS.md`.
 ### GPU branch of `chebyshev_green_core` indexed with the global atom range (fixed, not rerun on a GPU) — 2026-11-13, 2026-12-04
 - **Read:** the `do_gpu` branch passed `mu_n(:,:,:,start_atom:end_atom)` and `g0(:,:,1:nv,start_atom:end_atom)` to `chebyshev_dos`, while the moments of atom `i` sit at the local slot `g2l_map(i) = i - start_atom + 1` and the CPU branch uses `1:n_local`.
 - **Reproduced (developer workstation, 2x RTX A4000, 2026-12-04):** conductivity deck, one atom type, `gpu_plugin = .true.`, `mpirun -np 2`: rank 1 owns no atom and `rsrec_cuda_chebyshev_dos` stopped with "bad sizes" (called from `finish_conductivity_moments`, after the transport moments).
-- **Fixed:** the GPU branch slices `1:n_local` and returns when a rank owns no atom, as the CPU branch does. The fix has not run on a GPU; rerun the 2-rank case.
+- **Fixed:** the GPU branch slices `1:n_local` and returns when a rank owns no atom, as the CPU branch does. Rerun on the same workstation (62d1b2f, `random_vec` deck, `mpirun -np 2`, one device per rank): exit 0, output byte-identical to the single-rank GPU run.
 
 ### Persistent `mu_ng` removed; legacy readers remain — 2026-11-13
 - **Verified:** `recursion%mu_ng` is no longer allocated. The only readers are `density_of_states.f90` (the `chebyshev_dos` routines; no callers found by grep) and `bands.f90` `calculate_moments_chebgauss` (its only call in `calculation.f90` is commented out).
@@ -298,10 +298,10 @@ are not tracked here; see `docs/DECISIONS.md`.
   agrees to 5e-16 between 1 and 2 ranks, so the difference is upstream of the self-energy step.
 - **Suspected, not tested:** last-bit differences in the DOS under MPI ending the Fermi-level search at a different point within its tolerance.
 
-### Real-space GPU transport moments have not run on a GPU — 2026-12-04
-- **Built, not run:** `compute_moments_stochastic` sends charge, current, local and torque operators (not `hoh` with non-charge operators, `ccor_2c`, impurity sites or an fp32 CPU reconstruction) to `gpu_backend%stochastic_moments` in fp64. It compiles with nvcc 12.0 (`-DENABLE_CUDA_PLUGIN=ON`); no GPU was available, so no GPU result exists. The CUDA `hoh` velocity lacked the `(h*O)*(v*psi)` term of `velo_hoh_vec_matmul` and now applies it; also unrun.
-- **Check:** the transport rows of `tests/regression/run_gpu_matrix.py` compare `response_total.out` with the CPU legacy route.
-- **Read:** the engine keeps all M left states on the device (16 nb^2 kk M bytes per state in fp64); fp32 transport is not measured.
+### Real-space GPU transport moments: first GPU measurements — 2026-12-04
+- **Measured (developer workstation, 2x RTX A4000, nvcc 13.3, c83accf):** `run_gpu_matrix.py` transport rows, GPU fp64 against CPU legacy `response_total.out`, max |difference| over max |CPU|: spin sigma^z_yx 1.45e-15 (Re up to 62.5 S/cm); charge sigma_xx 5.9e-16 without and 7.7e-16 with `hoh` (Re up to 3882 and 5917 S/cm; `hoh` changes the CPU result by up to 5584 S/cm, so the `hoh` velocity term of 72e17f2 is exercised). `random_vec` (4 vectors, triad bcc Fe 6^3): `gpu_stochastic_block` 1 and 4 and `mpirun -np 2` byte-identical; against the CPU 1.8e-12 on values up to 3794. Moment phase 2.01 s CPU, 0.24 s GPU, 0.16 s with blocks of 4 (one small deck).
+- **Not measured:** fp32 transport, larger decks, more than 2 ranks.
+- **Read:** the engine keeps all M left states on the device (16 nb^2 kk M bytes per state in fp64).
 
 ### Transport velocity omits the `ccor_2c` blocks that the propagated Hamiltonian contains — 2026-12-04
 - **Read, not run:** `ham_vec_matmul` / `ham_hoh_vec_matmul` add `eecc`/`hallcc` when `ccor_2c` is set; `velo_vec_matmul` and `velo_hoh_vec_matmul` (`source/recursion_transport.f90`) do not, so v differs from i[H, x] for the H used in the Chebyshev recursion. `compute_moments_stochastic` stops on `ccor_2c` only for `response_projection = 'local'` and the on-site torque; the charge and current responses run.
