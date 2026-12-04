@@ -3279,7 +3279,7 @@ static int reconstruct_transport_impl(rsrec_ctx *c, const double *energy,
             const double sx = std::sqrt(1.0 - w * w);
             const double ax = std::acos(w);
             h_denom[ie] = (RT)((1.0 - w * w) * (1.0 - w * w));
-            double tn0 = 1.0, tn1 = w;
+            double t_prev = 1.0, t_cur = w;   /* T_{n-2}, T_{n-1} once n >= 2 */
             for (int n = 0; n < moments; ++n) {
                 const double order = (double)n;
                 const std::complex<double> cn =
@@ -3290,18 +3290,12 @@ static int reconstruct_transport_impl(rsrec_ctx *c, const double *energy,
                     std::exp(std::complex<double>(0.0, -order * ax));
                 h_cn[ie + (size_t)be * n] = host_complex<CT>(cn.real(), cn.imag());
                 h_cm[ie + (size_t)be * n] = host_complex<CT>(cm.real(), cm.imag());
-                const double tv = n == 0 ? tn0 : (n == 1 ? tn1 : 0.0);
+                double tv = n == 0 ? 1.0 : w;
                 if (n >= 2) {
-                    /* Build T_n without changing the production recurrence. */
-                    double ta = tn0, tb = tn1, tc = 0.0;
-                    for (int j = 2; j <= n; ++j) {
-                        tc = 2.0 * w * tb - ta;
-                        ta = tb; tb = tc;
-                    }
-                    h_cheb[ie + (size_t)be * n] = (RT)tc;
-                } else {
-                    h_cheb[ie + (size_t)be * n] = (RT)tv;
+                    tv = 2.0 * w * t_cur - t_prev;
+                    t_prev = t_cur; t_cur = tv;
                 }
+                h_cheb[ie + (size_t)be * n] = (RT)tv;
             }
         }
         const double basis_elapsed = host_seconds() - basis_start;
