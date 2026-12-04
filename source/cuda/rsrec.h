@@ -73,7 +73,7 @@ int rsrec_set_hamiltonian(rsrec_ctx *ctx, const void *ee, const void *hall,
  * Same neighbour structure as ee, per-type, no lsham term:
  * v_a, v_b: (nb, nb, nnmax, ntype) complex(rp).
  * vo_a, vo_b: velocity orthogonalisation operators for the hoh velocity apply
- *   (out = v*psi - vo*(h_bare*psi)); pass NULL to disable. On-site shell-1 of
+ *   (out = v*psi - (h*O)*(v*psi) - vo*(h_bare*psi)); pass NULL to disable. On-site shell-1 of
  *   vo is zeroed on upload to match velo_hoh_vec_matmul. */
 int rsrec_set_velocity(rsrec_ctx *ctx, const void *v_a, const void *v_b,
                        const void *vo_a, const void *vo_b);

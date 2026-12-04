@@ -1496,18 +1496,22 @@ static int step_apply_hoh(rsrec_ctx *c, const CT *bare, const CT *bare_imp,
 }
 
 /* Velocity apply with hoh orthogonalisation, mirroring velo_hoh_vec_matmul:
- *   out = v*x - vo*(h_bare*x)
+ *   out = v*x - (h*O)*(v*x) - vo*(h_bare*x),  with h*O the eeo blocks
  * vo carries the on-site block already zeroed at upload (velo_hoh applies vo
  * off-site only). Velocity operators are UNSCALED (inva=1, bsc=0), like the
  * non-hoh velocity apply. Reuses step_apply entirely (no new kernel); `tmp`
  * is caller-provided (nfield) scratch. */
 template <class CT, class RT>
 static int step_velo_hoh(rsrec_ctx *c, const CT *v_op, const CT *vo_op,
-                         const CT *bare, const CT *bare_imp, CT *tmp,
-                         const CT *x1, CT *y, int nrhs) {
-    /* out = v*x1 */
-    if (step_apply<CT, RT>(c, v_op, nullptr, 0, x1, nullptr, y, nrhs,
+                         const CT *bare, const CT *bare_imp, const CT *eeo,
+                         const CT *eeo_imp, CT *tmp, const CT *x1, CT *y,
+                         int nrhs) {
+    /* tmp = v*x1 */
+    if (step_apply<CT, RT>(c, v_op, nullptr, 0, x1, nullptr, tmp, nrhs,
                            (RT)1, (RT)0, (RT)1, (RT)0)) return 1;
+    /* out = -(h*O)*tmp + tmp, the (h*O)*(v*x1) term incl. the on-site block */
+    if (step_apply<CT, RT>(c, eeo, eeo_imp, c->nmax > 0, tmp, tmp, y, nrhs,
+                           (RT)-1, (RT)1, (RT)1, (RT)0)) return 1;
     /* tmp = h_bare*x1 */
     if (step_apply<CT, RT>(c, bare, bare_imp, c->nmax > 0, x1, nullptr, tmp, nrhs,
                            (RT)1, (RT)0, (RT)1, (RT)0)) return 1;
@@ -2806,7 +2810,7 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
     auto velo = [&](const CT *v_op, const CT *vo_op, const CT *x1, CT *yv) -> int {
         if (do_hoh)
             return step_velo_hoh<CT, RT>(c, v_op, vo_op, h_bare, h_bare_imp,
-                                         vtmp, x1, yv, nrhs);
+                                         h_eeo, h_eeo_imp, vtmp, x1, yv, nrhs);
         return step_apply<CT, RT>(c, v_op, nullptr, 0, x1, nullptr, yv, nrhs,
                                   (RT)1, (RT)0, (RT)1, (RT)0);
     };
