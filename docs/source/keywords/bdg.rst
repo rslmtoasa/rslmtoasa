@@ -207,3 +207,28 @@ open cluster cannot supply. For bulk use ``solver = 'kspace'``. The real-space r
 inhomogeneous systems; for bulk cross-checks use a periodic cluster (``pbc = .true.``,
 ``b1 = b2 = b3 = .true.``, ``n1``, ``n2``, ``n3`` in ``&lattice``), which has no truncated edge and
 matches k-space on the commensurate Gamma-centred mesh (``tests/bdg/route.py`` check (j)).
+
+Coupled Kohn-Sham-BdG SCF (``use_bdg = .true.``)
+================================================
+
+Setting ``use_bdg = .true.`` in ``&self`` (:ref:`keywords/scf_settings`) promotes the BdG solver
+from frozen-potential post-processing into a full Kohn-Sham-BdG self-consistency loop inside
+``self%run`` (implemented in ``source/self_bdg.f90``). At each outer SCF iteration:
+
+1. A warm-started inner BdG solve converges the pairing field :math:`\Delta` and chemical potential
+   :math:`\mu` (enforcing charge neutrality :math:`N(\mu, \Delta) = N_\mathrm{val}`) at the current
+   normal-state Hamiltonian :math:`H^{(n)}`.
+2. Normal-channel ASA band moments (:math:`q_0`, :math:`c_g`, :math:`q_2`), spinor moments
+   :math:`\mathbf{m}_i`, and band energy are extracted from the converged BdG eigensystem
+   (``solver = 'kspace'`` via ``bdg_compute_scf_moments``) or directly from the Nambu Chebyshev
+   moments (``solver = 'chebyshev'`` via ``bdg_rs_cheb_scf_moments``, with no extra SpMVs).
+3. The moments are mixed by ``self%mix`` and fed into the radial LMTO-ASA potential solver
+   (``run_scf`` / ``atomsc``), updating the potential parameters and Hamiltonian for the next outer
+   iteration until both the ASA potential and :math:`\Delta` converge jointly.
+
+Upon convergence, ``bdg_delta.dat`` and ``bdg_dos.dat`` (plus optional ``bdg_triplet.dat``,
+:math:`\Delta\Omega`, and :math:`T_c` for ``solver = 'kspace'``) are written on the final accepted
+potential. Current scope guards: bulk (``calctype = 'B'``), collinear ``nsp = 1`` or ``nsp = 2``
+(with SOC), Fermi-Dirac smearing (``dos_method = 'gaussian'``; ``'blochl'`` stops), no Hubbard U/V,
+no GBT spiral, and ``k_offset = 0`` for ``solver = 'kspace'``.
+

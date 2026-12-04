@@ -105,6 +105,7 @@ add_library(${PROJECT_NAME} STATIC
     safe_alloc.f90
     self.f90
     self_reciprocal.f90
+    self_bdg.f90
     ldau_diagnostics.f90
     bounds.f90
     spglib_interface.f90

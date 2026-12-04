@@ -36,7 +36,7 @@ module bdg_mod
    public :: bdg_reciprocal_source, bdg_hamiltonian_source, bdg_assemble, bdg_accumulate, bdg_gap, bdg_iterate
    public :: bdg_dos_accumulate, bdg_triplet_accumulate, anderson_step
    public :: bdg_grand_pot_term, bdg_grand_potential, bdg_solve_mu, bdg_find_tc, bdg_converged, bdg_report_convergence
-   public :: bdg_to_cubic, bdg_write_state_header, bdg_write_state_row
+   public :: bdg_to_cubic, bdg_write_state_header, bdg_write_state_row, bdg_compute_scf_moments
 
    !> @brief Supplies the normal-state Hamiltonian at k and -k for one k index.
    !> @details reduce (sum chi and nel over ranks, after each k sweep) and report (once per iteration after
@@ -1283,7 +1283,7 @@ contains
       omega = qp_sum + om_dc
    end subroutine bdg_grand_potential
 
-   !> @brief Adjust chemical potential mu at fixed Delta so N(mu, Delta) = n_target via safeguarded bisection.
+   !> @brief Adjust chemical potential mu at fixed Delta so N(mu, Delta) = n_target via safeguarded secant/bisection.
    subroutine bdg_solve_mu(src, wk, kT, site_of, orb_of, spin_of, delta, n_target, mu, nel, paired)
       class(bdg_hamiltonian_source), intent(inout) :: src
       real(rp), intent(in) :: wk(:), kT, n_target
@@ -1292,17 +1292,36 @@ contains
       real(rp), intent(inout) :: mu
       real(rp), intent(out) :: nel(2)
       logical, intent(in), optional :: paired(:)
-      complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), work(:), chi_tmp(:, :)
-      real(rp), allocatable :: evals(:), rwork(:)
+      complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), hred(:, :), work(:), work_r(:), chi_tmp(:, :)
+      real(rp), allocatable :: evals(:), evals_r(:), rwork(:), rwork_r(:)
+      integer, allocatable :: up_idx(:), dn_idx(:), partner(:)
       complex(rp) :: wquery(1)
-      real(rp) :: mu_lo, mu_hi, mu_mid, n_lo, n_hi, n_mid, step
-      integer :: n, n2, lwork, info, it
+      real(rp) :: mu_lo, mu_hi, mu_mid, n_lo, n_hi, n_mid, step, spin_offdiag
+      integer :: n, n2, nh, lwork, lwork_r, info, it, a, j, l
+      logical :: can_split
       external :: zheev
 
       n = size(site_of)
       n2 = 2*n
       allocate (hk(n, n), hmk(n, n), hbdg(n2, n2), evals(n2), rwork(max(1, 3*n2 - 2)))
-      allocate (chi_tmp(size(delta, 1), size(delta, 2)))
+      allocate (chi_tmp(size(delta, 1), size(delta, 2)), partner(n))
+      call build_partner_map(site_of, orb_of, spin_of, partner)
+      nh = count(spin_of == 1)
+      can_split = (2*nh == n)
+      if (can_split) then
+         allocate (up_idx(nh), dn_idx(nh), hred(n, n), evals_r(n), rwork_r(max(1, 3*n - 2)))
+         j = 0
+         do a = 1, n
+            if (spin_of(a) == 1) then
+               j = j + 1
+               up_idx(j) = a
+               dn_idx(j) = partner(a)
+            end if
+         end do
+         call zheev('V', 'U', n, hred, n, evals_r, wquery, -1, rwork_r, info)
+         lwork_r = max(1, int(real(wquery(1), rp)))
+         allocate (work_r(lwork_r))
+      end if
       call zheev('V', 'U', n2, hbdg, n2, evals, wquery, -1, rwork, info)
       lwork = max(1, int(real(wquery(1), rp)))
       allocate (work(lwork))
@@ -1310,7 +1329,7 @@ contains
       n_mid = eval_n_at_mu(mu, nel)
       if (abs(n_mid - n_target) <= 1.0e-10_rp) return
 
-      step = max(1.0e-4_rp, 2.0_rp*max(kT, maxval(abs(delta))))
+      step = 1.0e-4_rp
       if (n_mid < n_target) then
          mu_lo = mu; n_lo = n_mid
          mu_hi = mu + step; n_hi = eval_n_at_mu(mu_hi, nel)
@@ -1339,7 +1358,14 @@ contains
       end if
 
       do it = 1, 60
-         mu_mid = 0.5_rp*(mu_lo + mu_hi)
+         if (n_hi > n_lo + 1.0e-15_rp) then
+            mu_mid = mu_lo + (mu_hi - mu_lo)*(n_target - n_lo)/(n_hi - n_lo)
+            if (mu_mid <= mu_lo + 0.05_rp*(mu_hi - mu_lo) .or. mu_mid >= mu_hi - 0.05_rp*(mu_hi - mu_lo)) then
+               mu_mid = 0.5_rp*(mu_lo + mu_hi)
+            end if
+         else
+            mu_mid = 0.5_rp*(mu_lo + mu_hi)
+         end if
          n_mid = eval_n_at_mu(mu_mid, nel)
          if (abs(n_mid - n_target) <= 1.0e-10_rp .or. abs(mu_hi - mu_lo) <= 1.0e-13_rp) then
             mu = mu_mid
@@ -1360,7 +1386,7 @@ contains
          real(rp), intent(in) :: mu_val
          real(rp), intent(out) :: nel_out(2)
          integer :: ik
-         logical :: is_pair
+         logical :: is_pair, split_k
 
          chi_tmp = (0.0_rp, 0.0_rp)
          nel_out = 0.0_rp
@@ -1368,11 +1394,30 @@ contains
             is_pair = .false.
             if (present(paired)) is_pair = paired(ik)
             call src%hk(ik, hk, hmk)
-            call bdg_assemble(hk, hmk, mu_val, delta, site_of, orb_of, spin_of, hbdg)
-            call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
-            if (info /= 0) call g_logger%fatal('[bdg.bdg_solve_mu]: zheev failed with info='//int2str(info), &
-                                               __FILE__, __LINE__)
-            call bdg_accumulate(evals, hbdg, wk(ik), kT, site_of, orb_of, spin_of, chi_tmp, nel_out, ph_pair=is_pair)
+            split_k = .false.
+            if (can_split) then
+               spin_offdiag = 0.0_rp
+               do l = 1, nh
+                  do j = 1, nh
+                     spin_offdiag = max(spin_offdiag, abs(hk(up_idx(j), dn_idx(l))), abs(hmk(up_idx(j), dn_idx(l))))
+                  end do
+               end do
+               split_k = (spin_offdiag <= 1.0e-15_rp)
+            end if
+            if (split_k) then
+               call solve_collinear_block(src, ik, hk, hmk, mu_val, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
+                                          hred, evals_r, work_r, lwork_r, rwork_r, chi_tmp, nel_out)
+               if (is_pair) then
+                  call solve_collinear_block(src, ik, hmk, hk, mu_val, kT, wk(ik), delta, site_of, orb_of, up_idx, dn_idx, &
+                                             hred, evals_r, work_r, lwork_r, rwork_r, chi_tmp, nel_out)
+               end if
+            else
+               call bdg_assemble(hk, hmk, mu_val, delta, site_of, orb_of, spin_of, hbdg)
+               call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
+               if (info /= 0) call g_logger%fatal('[bdg.bdg_solve_mu]: zheev failed with info='//int2str(info), &
+                                                  __FILE__, __LINE__)
+               call bdg_accumulate(evals, hbdg, wk(ik), kT, site_of, orb_of, spin_of, chi_tmp, nel_out, ph_pair=is_pair)
+            end if
          end do
          call src%reduce(chi_tmp, nel_out)
          ntot = sum(nel_out)
@@ -1579,5 +1624,170 @@ contains
          end if
       end do
    end subroutine bdg_triplet_accumulate_collinear
+
+   !> @brief Compute normal-channel ASA band moments (q0, cg, q2), spinor moments, and band energy from a BdG state.
+   !> @details At Delta = 0 this matches reciprocal%calculate_band_moments() and compute_kspace_spin_moments_spinor()
+   !>          on the same full-BZ k-mesh (including (k, -k) halving via the particle-hole mirror).
+   subroutine bdg_compute_scf_moments(src, wk, mu, kT, site_of, orb_of, spin_of, delta, &
+                                      q0, cg, q2, spin_mom, eband, paired, use_gpu)
+      class(bdg_hamiltonian_source), intent(inout) :: src
+      real(rp), intent(in) :: wk(:), mu, kT
+      integer, intent(in) :: site_of(:), orb_of(:), spin_of(:)
+      complex(rp), intent(in) :: delta(:, :)
+      real(rp), intent(out) :: q0(:, :, :), cg(:, :, :), q2(:, :, :), spin_mom(:, :), eband
+      logical, intent(in), optional :: paired(:), use_gpu
+      integer, parameter :: gpu_chunk_max = 256
+      complex(rp), allocatable :: hk(:, :), hmk(:, :), hbdg(:, :), work(:)
+      complex(rp), allocatable :: h_chunk(:, :, :), v_chunk(:, :, :)
+      real(rp), allocatable :: evals(:), rwork(:), w_chunk(:, :), q1(:, :, :), m2(:, :, :)
+      integer, allocatable :: shell_of(:), partner(:)
+      complex(rp) :: wquery(1), u, d, ud
+      real(rp) :: f, wt_e, wt_h, ep, em
+      integer :: n, n2, nk, ik, k0, k1, nb_chunk, ib, m, a, b, s, ll, sp, lwork, info, nl, nsite
+      logical :: is_pair, batch_mode
+      type(bdg_gpu_context) :: gpu_ctx
+      external :: zheev
+
+      n = size(site_of)
+      n2 = 2*n
+      nk = size(wk)
+      nsite = size(q0, 1)
+      nl = size(q0, 2)
+      allocate (hk(n, n), hmk(n, n), hbdg(n2, n2), evals(n2), rwork(max(1, 3*n2 - 2)))
+      allocate (q1(nsite, nl, 2), m2(nsite, nl, 2), shell_of(n), partner(n))
+      do a = 1, n
+         shell_of(a) = int(sqrt(real(orb_of(a) - 1, rp))) + 1
+      end do
+      call build_partner_map(site_of, orb_of, spin_of, partner)
+
+      batch_mode = .false.
+      if (present(use_gpu)) batch_mode = use_gpu
+      if (batch_mode) then
+         call bdg_gpu_init(gpu_ctx, .true.)
+         batch_mode = gpu_ctx%active
+      end if
+
+      if (.not. batch_mode) then
+         call zheev('V', 'U', n2, hbdg, n2, evals, wquery, -1, rwork, info)
+         lwork = max(1, int(real(wquery(1), rp)))
+         allocate (work(lwork))
+      end if
+
+      q0 = 0.0_rp
+      q1 = 0.0_rp
+      m2 = 0.0_rp
+      spin_mom = 0.0_rp
+
+      if (batch_mode .and. nk > 0) then
+         nb_chunk = min(gpu_chunk_max, nk)
+         allocate (h_chunk(n2, n2, nb_chunk), v_chunk(n2, n2, nb_chunk), w_chunk(n2, nb_chunk))
+         do k0 = 1, nk, nb_chunk
+            k1 = min(nk, k0 + nb_chunk - 1)
+            do ik = k0, k1
+               ib = ik - k0 + 1
+               call src%hk(ik, hk, hmk)
+               call bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, h_chunk(:, :, ib))
+            end do
+            call bdg_gpu_solve_batch(gpu_ctx, n2, k1 - k0 + 1, h_chunk(:, :, 1:k1 - k0 + 1), &
+                                     w_chunk(:, 1:k1 - k0 + 1), v_chunk(:, :, 1:k1 - k0 + 1))
+            do ik = k0, k1
+               ib = ik - k0 + 1
+               is_pair = .false.
+               if (present(paired)) is_pair = paired(ik)
+               call accum_k_moments(wk(ik), w_chunk(:, ib), v_chunk(:, :, ib), is_pair)
+            end do
+         end do
+         deallocate (h_chunk, v_chunk, w_chunk)
+      else
+         do ik = 1, nk
+            is_pair = .false.
+            if (present(paired)) is_pair = paired(ik)
+            call src%hk(ik, hk, hmk)
+            call bdg_assemble(hk, hmk, mu, delta, site_of, orb_of, spin_of, hbdg)
+            call zheev('V', 'U', n2, hbdg, n2, evals, work, lwork, rwork, info)
+            if (info /= 0) call g_logger%fatal('[bdg.bdg_compute_scf_moments]: zheev failed with info='//int2str(info), &
+                                               __FILE__, __LINE__)
+            call accum_k_moments(wk(ik), evals, hbdg, is_pair)
+         end do
+      end if
+      if (batch_mode) call bdg_gpu_destroy(gpu_ctx)
+
+#ifdef USE_MPI
+      if (numprocs > 1) then
+         call MPI_ALLREDUCE(MPI_IN_PLACE, q0, size(q0), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, q1, size(q1), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, m2, size(m2), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, spin_mom, size(spin_mom), MPI_DOUBLE_PRECISION, MPI_SUM, MPI_COMM_WORLD, ierr)
+      end if
+#endif
+      eband = sum(q1)
+      cg = mu
+      q2 = 0.0_rp
+      do sp = 1, 2
+         do ll = 1, nl
+            do s = 1, nsite
+               if (q0(s, ll, sp) > 1.0e-12_rp) then
+                  cg(s, ll, sp) = q1(s, ll, sp)/q0(s, ll, sp)
+                  q2(s, ll, sp) = max(0.0_rp, m2(s, ll, sp) - q0(s, ll, sp)*cg(s, ll, sp)**2)
+               end if
+            end do
+         end do
+      end do
+
+   contains
+
+      subroutine accum_k_moments(wk_i, ev, vec, ph_pair)
+         real(rp), intent(in) :: wk_i, ev(:)
+         complex(rp), intent(in) :: vec(:, :)
+         logical, intent(in) :: ph_pair
+
+         do m = 1, n2
+            f = fermi_dirac_occupation(ev(m), 0.0_rp, kT)
+            ep = ev(m) + mu
+            em = -ev(m) + mu
+            if (f > 1.0e-15_rp) then
+               do a = 1, n
+                  s = site_of(a)
+                  ll = shell_of(a)
+                  sp = spin_of(a)
+                  wt_e = wk_i*f*abs(vec(a, m))**2
+                  q0(s, ll, sp) = q0(s, ll, sp) + wt_e
+                  q1(s, ll, sp) = q1(s, ll, sp) + wt_e*ep
+                  m2(s, ll, sp) = m2(s, ll, sp) + wt_e*ep*ep
+                  if (sp == 1) then
+                     b = partner(a)
+                     u = vec(a, m)
+                     d = vec(b, m)
+                     ud = conjg(u)*d
+                     spin_mom(1, s) = spin_mom(1, s) + wk_i*f*2.0_rp*real(ud, rp)
+                     spin_mom(2, s) = spin_mom(2, s) + wk_i*f*2.0_rp*aimag(ud)
+                     spin_mom(3, s) = spin_mom(3, s) + wk_i*f*(real(conjg(u)*u, rp) - real(conjg(d)*d, rp))
+                  end if
+               end do
+            end if
+            if (ph_pair .and. (1.0_rp - f) > 1.0e-15_rp) then
+               do a = 1, n
+                  s = site_of(a)
+                  ll = shell_of(a)
+                  sp = spin_of(a)
+                  wt_h = wk_i*(1.0_rp - f)*abs(vec(n + a, m))**2
+                  q0(s, ll, sp) = q0(s, ll, sp) + wt_h
+                  q1(s, ll, sp) = q1(s, ll, sp) + wt_h*em
+                  m2(s, ll, sp) = m2(s, ll, sp) + wt_h*em*em
+                  if (sp == 1) then
+                     b = partner(a)
+                     u = vec(n + a, m)
+                     d = vec(n + b, m)
+                     ud = conjg(u)*d
+                     ! Particle-hole mirror at -k has u_{-k} = v_k^*, which conjugates (u^* d) and flips m_y.
+                     spin_mom(1, s) = spin_mom(1, s) + wk_i*(1.0_rp - f)*2.0_rp*real(ud, rp)
+                     spin_mom(2, s) = spin_mom(2, s) - wk_i*(1.0_rp - f)*2.0_rp*aimag(ud)
+                     spin_mom(3, s) = spin_mom(3, s) + wk_i*(1.0_rp - f)*(real(conjg(u)*u, rp) - real(conjg(d)*d, rp))
+                  end if
+               end do
+            end if
+         end do
+      end subroutine accum_k_moments
+   end subroutine bdg_compute_scf_moments
 
 end module bdg_mod

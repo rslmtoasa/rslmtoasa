@@ -492,6 +492,12 @@ if(RUN_UNIT_TESTS)
     rslmto_add_test(NAME BdgRouteCheb TIER standard LABELS bdg mpi
       COMMAND "${PY}" "${TestDIR}/bdg/route.py" "${TestBinary}" "${TestDIR}/postproc/cases/density_of_states/bccFe"
         "${CMAKE_BINARY_DIR}/Testing/bdg/route_cheb" "${MPIEXEC_EXECUTABLE}" cheb)
+    rslmto_add_test(NAME BdgScfRoute TIER standard LABELS bdg mpi scf
+      COMMAND "${PY}" "${TestDIR}/bdg/scf_route.py" "${TestBinary}" "${TestDIR}/postproc/cases/density_of_states/bccFe"
+        "${CMAKE_BINARY_DIR}/Testing/bdg/scf_route" "${MPIEXEC_EXECUTABLE}")
+    rslmto_add_test(NAME BdgScfRouteCheb TIER standard LABELS bdg mpi scf chebyshev
+      COMMAND "${PY}" "${TestDIR}/bdg/scf_route.py" "${TestBinary}" "${TestDIR}/postproc/cases/density_of_states/bccFe"
+        "${CMAKE_BINARY_DIR}/Testing/bdg/scf_route_cheb" "${MPIEXEC_EXECUTABLE}" cheb)
   endif()
 
   # --- spin response -----------------------------------------------------------------------

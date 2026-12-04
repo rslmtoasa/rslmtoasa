@@ -410,6 +410,12 @@ Magnetic seed and per-atom options (&self)
      - -1.0
      - Fixed-U convergence target for the U potential; values ``<= 0`` use 1e-7 Ry,
        values above 1 stop the run.
+   * - ``use_bdg``
+     - logical
+     - ``.false.``
+     - Enable coupled Kohn–Sham–BdG self-consistency inside ``self%run``, reading pairing
+       parameters from ``&bdg`` and feeding superconducting normal-state ASA band moments
+       into the radial potential solver.
    * - ``rb(i)``
      - integer (nrec)
      - 2

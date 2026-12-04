@@ -1,5 +1,6 @@
 logical :: ws_all, rigid_band, orbital_polarization, mixmag_all, mix_all, magnetic_mixing, freeze, all_inequivalent, fix_soc
 logical :: use_kspace !< Use k-space diagonalization instead of recursion for SCF
+logical :: use_bdg !< Coupled Kohn-Sham-BdG self-consistency inside self%run
 logical :: magnetic_seed_enable !< Apply a temporary symmetry-breaking B_fsm seed.
 logical :: magnetic_seed_active !< Runtime state; not intended for input.
 integer :: nstep, init
@@ -14,7 +15,7 @@ logical :: cold !< Cold start: perform ASA to extract potential parameters.
 
 namelist /self/ ws_all, all_inequivalent, &
    mix_all, magnetic_mixing, mixmag_all, freeze, orbital_polarization, &
-   rigid_band, rb, nstep, init, soc_scale, use_kspace, &
+   rigid_band, rb, nstep, init, soc_scale, use_kspace, use_bdg, &
    conv_thr, ws, mixmag, fix_soc , cold, &
    r05_p_tolerance, r05_v_tolerance, &
    magnetic_seed_enable, magnetic_seed_steps, magnetic_seed_field, force_nonmagnetic

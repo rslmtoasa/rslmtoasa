@@ -330,7 +330,7 @@ contains
       call save_state(lattice_obj%symbolic_atoms)
       call dispatch_hamiltonian_export(hamiltonian_obj, energy_obj)
 
-      if (this%do_sigma .and. self_obj%use_kspace) then
+      if (this%do_sigma .and. (self_obj%use_kspace .or. self_obj%use_bdg)) then
          if (rank == 0) call g_logger%warning( &
             'Skipping do_sigma: the self-energy Green function is available on the real-space route only.', __FILE__, __LINE__)
       else if (this%do_sigma) then
@@ -341,9 +341,9 @@ contains
          call sigma_obj%write('gloc_sigma.dat')
       end if
 
-      if (self_obj%use_kspace) then
+      if (self_obj%use_kspace .or. self_obj%use_bdg) then
          if (rank == 0) call g_logger%warning( &
-            'Skipping orbital quadrupoles: the real-space Green-function diagnostic is unavailable in k-space mode.', &
+            'Skipping orbital quadrupoles: the real-space Green-function diagnostic is unavailable in k-space/BdG mode.', &
             __FILE__, __LINE__)
       else
          call bands_obj%calculate_orbital_quadrupoles()

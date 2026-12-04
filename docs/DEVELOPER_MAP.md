@@ -266,11 +266,13 @@ See [Hamiltonian export and import](HAMILTONIAN_EXPORT.md) for input and file co
   reciprocal execution-backend interface, with the GPU tests
   `ReciprocalCuda{ArbitraryK,Lifecycle,Eigensolver,Lehmann}`. Not yet audited on
   `fable_v4b`, and not used by the spin response (B4).
-- **BdG kernels** (`bdg.f90`, `bdg_chebyshev.f90`, `bdg_gpu.f90`): plain-array `bdg_assemble`,
-  `bdg_accumulate`, `bdg_gap`, `bdg_grand_potential`, `bdg_find_tc`, `bdg_triplet_accumulate`, and the
-  shared k-space iteration `bdg_iterate` (via `bdg_hamiltonian_source`) plus the real-space KPM Chebyshev
-  driver `bdg_rs_cheb_iterate` and CUDA/OpenMP batch bridge `bdg_gpu_mod`; the oracle tests and route
-  use the same kernels.
+- **BdG kernels and coupled SCF** (`bdg.f90`, `bdg_chebyshev.f90`, `bdg_gpu.f90`, `self_bdg.f90`): plain-array `bdg_assemble`,
+  `bdg_accumulate`, `bdg_gap`, `bdg_grand_potential`, `bdg_find_tc`, `bdg_triplet_accumulate`, `bdg_compute_scf_moments`,
+  and the shared k-space iteration `bdg_iterate` (via `bdg_hamiltonian_source`) plus the real-space KPM Chebyshev
+  driver `bdg_rs_cheb_iterate` / `bdg_rs_cheb_scf_moments` and CUDA/OpenMP batch bridge `bdg_gpu_mod`. Coupled
+  Kohn–Sham–BdG SCF (`use_bdg = .true.` in `&self`) lives in `submodule(self_mod) self_bdg` (`self_bdg.f90`) for both
+  `solver = 'kspace'` and `solver = 'chebyshev'`, feeding normal-channel ASA moments (`q0`, `cg`, `q2`) and spinor
+  moments into `self%mix` and the radial ASA solver (`BdgScfRoute`, `BdgScfRouteCheb` in `tests/bdg/scf_route.py`).
 - **Spin-response kernels** (`spin_response.f90`): plain-array procedures
   (amplitudes, `accumulate_chi0`, `u_juelich`, `solve_dyson`, ...) that the
   analytic tests call directly; see the B11 recipe below.

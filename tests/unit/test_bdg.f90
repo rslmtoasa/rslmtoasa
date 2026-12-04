@@ -581,49 +581,99 @@ contains
    !> Full-cluster BdG reference for the real-space Chebyshev checks: ed_bdg_matrix diagonalized with LAPACK and
    !> occupied with an explicit Fermi function (no BdG kernel or fermi_dirac_occupation).
    !> chi(L, s) = sum_m u_up(m) v_dn(m)^* (1 - f(E_m)), nel(:, s) = sum_m f(E_m) |u_(up, dn)(m)|^2.
-   subroutine ed_bdg_reference(h_full, mu, kT, delta_site, nb_c, chi, nel, min_abs_eval)
+   subroutine ed_bdg_reference(h_full, mu, kT, delta_site, nb_c, chi, nel, min_abs_eval, &
+                               q0_ed, cg_ed, q2_ed, spin_ed, eband_ed)
       complex(rp), intent(in) :: h_full(:, :), delta_site(:, :)
       real(rp), intent(in) :: mu, kT
       integer, intent(in) :: nb_c
       complex(rp), intent(out) :: chi(:, :)
       real(rp), intent(out) :: nel(:, :)
       real(rp), intent(out), optional :: min_abs_eval
+      real(rp), intent(out), optional :: q0_ed(:, :, :), cg_ed(:, :, :), q2_ed(:, :, :), spin_ed(:, :), eband_ed
       complex(rp), allocatable :: h_bdg(:, :)
-      real(rp), allocatable :: evals(:)
-      integer :: n_tot, norb, s, L, p, q, m
-      real(rp) :: f
+      real(rp), allocatable :: evals(:), q1_ed(:, :, :), m2_ed(:, :, :)
+      integer :: n_tot, norb, s, L, ll, p, q, m, nl_ed, ns_ed
+      real(rp) :: f, ep, wu, wd
+      complex(rp) :: ud
+      logical :: want_mom
 
       n_tot = size(h_full, 1)
       norb = nb_c/2
+      ns_ed = size(delta_site, 2)
+      want_mom = present(q0_ed) .and. present(cg_ed) .and. present(q2_ed) .and. present(spin_ed) .and. present(eband_ed)
       allocate (h_bdg(2*n_tot, 2*n_tot), evals(2*n_tot))
       call ed_bdg_matrix(h_full, mu, delta_site, nb_c, h_bdg)
       call hermitian_eigensystem(h_bdg, evals)
       if (present(min_abs_eval)) min_abs_eval = minval(abs(evals))
       chi = (0.0_rp, 0.0_rp)
       nel = 0.0_rp
+      if (want_mom) then
+         nl_ed = size(q0_ed, 2)
+         allocate (q1_ed(ns_ed, nl_ed, 2), m2_ed(ns_ed, nl_ed, 2))
+         q0_ed = 0.0_rp
+         q1_ed = 0.0_rp
+         m2_ed = 0.0_rp
+         spin_ed = 0.0_rp
+      end if
       do m = 1, 2*n_tot
          f = 1.0_rp/(1.0_rp + exp(evals(m)/kT))
-         do s = 1, size(delta_site, 2)
+         ep = evals(m) + mu
+         do s = 1, ns_ed
             do L = 1, norb
                p = (s - 1)*nb_c + L
                q = (s - 1)*nb_c + norb + L
-               nel(1, s) = nel(1, s) + f*abs(h_bdg(p, m))**2
-               nel(2, s) = nel(2, s) + f*abs(h_bdg(q, m))**2
+               wu = f*abs(h_bdg(p, m))**2
+               wd = f*abs(h_bdg(q, m))**2
+               nel(1, s) = nel(1, s) + wu
+               nel(2, s) = nel(2, s) + wd
                chi(L, s) = chi(L, s) + h_bdg(p, m)*conjg(h_bdg(n_tot + q, m))*(1.0_rp - f)
+               if (want_mom) then
+                  ll = int(sqrt(real(L - 1, rp))) + 1
+                  q0_ed(s, ll, 1) = q0_ed(s, ll, 1) + wu
+                  q1_ed(s, ll, 1) = q1_ed(s, ll, 1) + wu*ep
+                  m2_ed(s, ll, 1) = m2_ed(s, ll, 1) + wu*ep*ep
+                  q0_ed(s, ll, 2) = q0_ed(s, ll, 2) + wd
+                  q1_ed(s, ll, 2) = q1_ed(s, ll, 2) + wd*ep
+                  m2_ed(s, ll, 2) = m2_ed(s, ll, 2) + wd*ep*ep
+                  ud = conjg(h_bdg(p, m))*h_bdg(q, m)
+                  spin_ed(1, s) = spin_ed(1, s) + f*2.0_rp*real(ud, rp)
+                  spin_ed(2, s) = spin_ed(2, s) + f*2.0_rp*aimag(ud)
+                  spin_ed(3, s) = spin_ed(3, s) + (wu - wd)
+               end if
             end do
          end do
       end do
+      if (want_mom) then
+         eband_ed = sum(q1_ed)
+         cg_ed = mu
+         q2_ed = 0.0_rp
+         do s = 1, ns_ed
+            do ll = 1, nl_ed
+               if (q0_ed(s, ll, 1) > 1.0e-12_rp) then
+                  cg_ed(s, ll, 1) = q1_ed(s, ll, 1)/q0_ed(s, ll, 1)
+                  q2_ed(s, ll, 1) = max(0.0_rp, m2_ed(s, ll, 1) - q0_ed(s, ll, 1)*cg_ed(s, ll, 1)**2)
+               end if
+               if (q0_ed(s, ll, 2) > 1.0e-12_rp) then
+                  cg_ed(s, ll, 2) = q1_ed(s, ll, 2)/q0_ed(s, ll, 2)
+                  q2_ed(s, ll, 2) = max(0.0_rp, m2_ed(s, ll, 2) - q0_ed(s, ll, 2)*cg_ed(s, ll, 2)**2)
+               end if
+            end do
+         end do
+      end if
    end subroutine ed_bdg_reference
 
    !> Finite-cluster reference for real-space Chebyshev BdG: 4-site chain with hopping, Zeeman, SOC, and inhomogeneous complex Delta.
    !> Reference: ed_bdg_reference (full-cluster diagonalization written in this file, independent of the BdG kernels).
    subroutine test_bdg_cheb()
-      integer, parameter :: kk = 4, norb_c = 2, nb_c = 4, n_tot = kk*nb_c, n_mom = 200, n_mom_j = 400, ne_dos = 101
+      integer, parameter :: kk = 4, norb_c = 2, nb_c = 4, nl_c = 2, n_tot = kk*nb_c, n_mom = 200, n_mom_j = 400, ne_dos = 101
       complex(rp) :: hall_c(nb_c, nb_c, 3, kk), ee_c(nb_c, nb_c, 1, 1)
       complex(rp) :: delta_site(norb_c, kk), h_full(n_tot, n_tot)
       complex(rp) :: mu_mom(2*nb_c, 2*nb_c, n_mom), mu_mom_j(2*nb_c, 2*nb_c, n_mom_j)
       complex(rp) :: chi_ed(norb_c, kk), chi_cheb(norb_c, kk), chi_jack(norb_c, kk)
       real(rp) :: coeffs(n_mom), coeffs_j(n_mom_j), nel_ed(2, kk), nel_cheb(2, kk), nel_jack(2, kk)
+      real(rp) :: c0(n_mom), c1(n_mom), c2(n_mom)
+      real(rp) :: q0_ed(kk, nl_c, 2), cg_ed(kk, nl_c, 2), q2_ed(kk, nl_c, 2), spin_ed(3, kk), eband_ed
+      real(rp) :: q0_ch(kk, nl_c, 2), cg_ch(kk, nl_c, 2), q2_ch(kk, nl_c, 2), spin_ch(3, kk), eband_ch, eb_i
       real(rp) :: energies(ne_dos), dos_i(ne_dos)
       integer :: nn(kk, 3), iz(kk)
       integer :: s, m, idx, ie
@@ -687,20 +737,26 @@ contains
             h_full((s - 1)*nb_c + 1:s*nb_c, (idx - 1)*nb_c + 1:idx*nb_c) = hall_c(:, :, m, s)
          end do
       end do
-      call ed_bdg_reference(h_full, mu, kT, delta_site, nb_c, chi_ed, nel_ed)
+      call ed_bdg_reference(h_full, mu, kT, delta_site, nb_c, chi_ed, nel_ed, &
+                            q0_ed=q0_ed, cg_ed=cg_ed, q2_ed=q2_ed, spin_ed=spin_ed, eband_ed=eband_ed)
 
       ! Real-space Chebyshev: undamped (converges exponentially for smooth kT = 0.05 Ry) + Jackson (positive LDOS)
       a = bdg_rs_gershgorin_scale(ee_c, hall_c, nn, iz, kk, kk, mu, delta_site)
       call bdg_cheb_fermi_coeffs(a, kT, n_mom, 'none', coeffs)
       call bdg_cheb_fermi_coeffs(a, kT, n_mom_j, 'jackson', coeffs_j)
+      call bdg_cheb_moment_coeffs(a, mu, kT, n_mom, 'none', c0, c1, c2)
       do ie = 1, ne_dos
          energies(ie) = -0.8_rp + 1.6_rp*real(ie - 1, rp)/real(ne_dos - 1, rp)
       end do
 
       min_dos = huge(1.0_rp)
+      eband_ch = 0.0_rp
       do s = 1, kk
          call bdg_rs_cheb_site_moments(s, nb_c, norb_c, ee_c, hall_c, nn, iz, kk, kk, mu, delta_site, a, n_mom, mu_mom)
          call bdg_rs_cheb_reconstruct(mu_mom, coeffs, a, 'none', norb_c, chi_cheb(:, s), nel_cheb(:, s))
+         call bdg_rs_cheb_scf_moments(mu_mom, c0, c1, c2, mu, norb_c, &
+                                      q0_ch(s, :, :), cg_ch(s, :, :), q2_ch(s, :, :), spin_ch(:, s), eb_i)
+         eband_ch = eband_ch + eb_i
          call bdg_rs_cheb_site_moments(s, nb_c, norb_c, ee_c, hall_c, nn, iz, kk, kk, mu, delta_site, a, n_mom_j, mu_mom_j)
          call bdg_rs_cheb_reconstruct(mu_mom_j, coeffs_j, a, 'jackson', norb_c, chi_jack(:, s), nel_jack(:, s), energies, dos_i)
          min_dos = min(min_dos, minval(dos_i))
@@ -712,6 +768,11 @@ contains
       err_chi_j = maxval(abs(chi_jack - chi_ed))/scale_chi
       call report('cheb undamped chi rel', err_chi, 1.0e-11_rp)
       call report('cheb undamped nel abs', err_nel, 1.0e-11_rp)
+      call report('cheb scf q0 abs', maxval(abs(q0_ch - q0_ed)), 1.0e-10_rp)
+      call report('cheb scf cg abs', maxval(abs(cg_ch - cg_ed)), 1.0e-10_rp)
+      call report('cheb scf q2 abs', maxval(abs(q2_ch - q2_ed)), 1.0e-10_rp)
+      call report('cheb scf spin abs', maxval(abs(spin_ch - spin_ed)), 1.0e-10_rp)
+      call report('cheb scf eband abs', abs(eband_ch - eband_ed), 1.0e-10_rp)
       call report('cheb jackson chi rel', err_chi_j, 2.0e-3_rp)
       call report('cheb jackson ldos min neg', max(0.0_rp, -min_dos), 1.0e-14_rp)
       ! M_req = even ceiling of a*ln(1/eps)/(pi*kT), eps = 1e-6, at least 4 (docs/source/keywords/bdg.rst);
@@ -1031,5 +1092,87 @@ contains
                         maxval(dos_host, mask=(abs(energies) < 0.75_rp*d0))), 0.5_rp)
       call finish()
    end subroutine test_bdg_ysr
+
+   !> Verifies bdg_compute_scf_moments: exact Delta=0 normal-state identity and (k, -k) halving invariance (including m_y).
+   subroutine test_bdg_scfmom()
+      type(model_source) :: src
+      integer :: site_of(4), orb_of(4), spin_of(4), ik, m, a, b, ll, sp
+      real(rp) :: mu, kT, wk_full(2), wk_half(1), eband_f, eband_h, eband_ref
+      real(rp) :: q0_f(1, 2, 2), cg_f(1, 2, 2), q2_f(1, 2, 2), sm_f(3, 1)
+      real(rp) :: q0_h(1, 2, 2), cg_h(1, 2, 2), q2_h(1, 2, 2), sm_h(3, 1)
+      real(rp) :: q0_r(1, 2, 2), q1_r(1, 2, 2), m2_r(1, 2, 2), cg_r(1, 2, 2), q2_r(1, 2, 2), sm_r(3, 1)
+      real(rp) :: ev(4), f, wt
+      complex(rp) :: hk(4, 4), hmk(4, 4), vec(4, 4), delta(2, 1), u, d, ud
+
+      ! 1 site, 2 orbitals (L=1 s-shell, L=2 p-shell), 2 spins -> n = 4, asymmetric eps(k) /= eps(-k) + complex h_x, h_y, h_z
+      allocate (src%eps(2, 4), src%h0(4, 4))
+      src%eps(1, :) = [-0.25_rp, 0.10_rp, -0.15_rp, 0.22_rp]
+      src%eps(2, :) = [-0.08_rp, 0.30_rp, -0.32_rp, 0.05_rp]
+      src%h0 = (0.0_rp, 0.0_rp)
+      ! Complex transverse Zeeman (h_x + i h_y) so all 3 spin components (m_x, m_y, m_z) are nonzero
+      src%h0(1, 3) = cmplx(0.06_rp, -0.05_rp, rp); src%h0(3, 1) = conjg(src%h0(1, 3))
+      src%h0(2, 4) = cmplx(-0.04_rp, 0.07_rp, rp); src%h0(4, 2) = conjg(src%h0(2, 4))
+      src%h0(1, 2) = cmplx(0.03_rp, 0.02_rp, rp); src%h0(2, 1) = conjg(src%h0(1, 2))
+      src%h0(3, 4) = cmplx(0.03_rp, -0.02_rp, rp); src%h0(4, 3) = conjg(src%h0(3, 4))
+
+      site_of = [1, 1, 1, 1]
+      orb_of = [1, 2, 1, 2]
+      spin_of = [1, 1, 2, 2]
+      mu = 0.02_rp
+      kT = 0.05_rp
+      wk_full = [0.5_rp, 0.5_rp]
+      wk_half = [0.5_rp]
+
+      ! (1) Nonzero complex Delta: halved (k,-k) must match full 2-k-point moments and all 3 spin components
+      delta(:, 1) = [cmplx(0.09_rp, 0.03_rp, rp), cmplx(0.04_rp, -0.05_rp, rp)]
+      call bdg_compute_scf_moments(src, wk_full, mu, kT, site_of, orb_of, spin_of, delta, &
+                                   q0_f, cg_f, q2_f, sm_f, eband_f, paired=[.false., .false.])
+      call bdg_compute_scf_moments(src, wk_half, mu, kT, site_of, orb_of, spin_of, delta, &
+                                   q0_h, cg_h, q2_h, sm_h, eband_h, paired=[.true.])
+      call report('scfmom ph q0', maxval(abs(q0_h - q0_f)), 1.0e-13_rp)
+      call report('scfmom ph cg', maxval(abs(cg_h - cg_f)), 1.0e-13_rp)
+      call report('scfmom ph q2', maxval(abs(q2_h - q2_f)), 1.0e-13_rp)
+      call report('scfmom ph spin_mom', maxval(abs(sm_h - sm_f)), 1.0e-13_rp)
+      call report('scfmom ph eband', abs(eband_h - eband_f), 1.0e-13_rp)
+      call report('scfmom my nonzero', merge(0.0_rp, 1.0_rp, abs(sm_f(2, 1)) > 1.0e-3_rp), 0.5_rp)
+
+      ! (2) Delta = 0: must match direct normal-state diagonalization of H(k) and H(-k)
+      delta = (0.0_rp, 0.0_rp)
+      call bdg_compute_scf_moments(src, wk_half, mu, kT, site_of, orb_of, spin_of, delta, &
+                                   q0_h, cg_h, q2_h, sm_h, eband_h, paired=[.true.])
+      q0_r = 0.0_rp; q1_r = 0.0_rp; m2_r = 0.0_rp; sm_r = 0.0_rp
+      do ik = 1, 2
+         call src%hk(ik, hk, hmk)
+         vec = hk
+         call hermitian_eigensystem(vec, ev)
+         do m = 1, 4
+            f = fermi_dirac_occupation(ev(m), mu, kT)
+            do a = 1, 4
+               ll = int(sqrt(real(orb_of(a) - 1, rp))) + 1
+               sp = spin_of(a)
+               wt = wk_full(ik)*f*abs(vec(a, m))**2
+               q0_r(1, ll, sp) = q0_r(1, ll, sp) + wt
+               q1_r(1, ll, sp) = q1_r(1, ll, sp) + wt*ev(m)
+               m2_r(1, ll, sp) = m2_r(1, ll, sp) + wt*ev(m)**2
+               if (sp == 1) then
+                  b = a + 2
+                  u = vec(a, m); d = vec(b, m); ud = conjg(u)*d
+                  sm_r(1, 1) = sm_r(1, 1) + wk_full(ik)*f*2.0_rp*real(ud, rp)
+                  sm_r(2, 1) = sm_r(2, 1) + wk_full(ik)*f*2.0_rp*aimag(ud)
+                  sm_r(3, 1) = sm_r(3, 1) + wk_full(ik)*f*(abs(u)**2 - abs(d)**2)
+               end if
+            end do
+         end do
+      end do
+      eband_ref = sum(q1_r)
+      cg_r = q1_r/q0_r
+      q2_r = max(0.0_rp, m2_r - q0_r*cg_r**2)
+      call report('scfmom d=0 q0', maxval(abs(q0_h - q0_r)), 1.0e-13_rp)
+      call report('scfmom d=0 cg', maxval(abs(cg_h - cg_r)), 1.0e-13_rp)
+      call report('scfmom d=0 q2', maxval(abs(q2_h - q2_r)), 1.0e-13_rp)
+      call report('scfmom d=0 spin_mom', maxval(abs(sm_h - sm_r)), 1.0e-13_rp)
+      call report('scfmom d=0 eband', abs(eband_h - eband_ref), 1.0e-13_rp)
+      call finish()
+   end subroutine test_bdg_scfmom
 
 end module test_bdg_mod
