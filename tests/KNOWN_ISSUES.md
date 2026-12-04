@@ -260,11 +260,10 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Verified:** `USE_SAFE_ALLOC` is not defined by any CMake file in the repository (grep over `CMakeLists.txt`, `cmake/`, `source/CMakeLists.txt`), so the branch is not compiled in the standard build.
 - **Not verified:** that the branch fails to compile when the macro is defined (no such build was made).
 
-### GPU branch of `chebyshev_green_core` indexes with the global atom range — 2026-11-13
-- **Read:** `source/green_chebyshev.f90`, `do_gpu` branch of `chebyshev_green_core`: `gpu_backend%chebyshev_dos(this%recursion%mu_n(:, :, :, start_atom:end_atom), ..., this%g0(:, :, 1:nv, start_atom:end_atom))` uses the global `start_atom:end_atom`, while every CPU route indexes `mu_n` and `g0` with `g2l_map` (local indices; `g0` is sized `atoms_per_process`).
-- **Verified:** the CPU branch passes `mu_n(:,:,:,1:n_local)`; the two agree for one rank.
-- **Not verified:** that the GPU call is wrong for MPI rank > 0 with the GPU plugin (no GPU in the test container; never run).
-- **Proposal:** use the local range; about 2 lines.
+### GPU branch of `chebyshev_green_core` indexed with the global atom range (fixed, not rerun on a GPU) — 2026-11-13, 2026-12-04
+- **Read:** the `do_gpu` branch passed `mu_n(:,:,:,start_atom:end_atom)` and `g0(:,:,1:nv,start_atom:end_atom)` to `chebyshev_dos`, while the moments of atom `i` sit at the local slot `g2l_map(i) = i - start_atom + 1` and the CPU branch uses `1:n_local`.
+- **Reproduced (developer workstation, 2x RTX A4000, 2026-12-04):** conductivity deck, one atom type, `gpu_plugin = .true.`, `mpirun -np 2`: rank 1 owns no atom and `rsrec_cuda_chebyshev_dos` stopped with "bad sizes" (called from `finish_conductivity_moments`, after the transport moments).
+- **Fixed:** the GPU branch slices `1:n_local` and returns when a rank owns no atom, as the CPU branch does. The fix has not run on a GPU; rerun the 2-rank case.
 
 ### Persistent `mu_ng` removed; legacy readers remain — 2026-11-13
 - **Verified:** `recursion%mu_ng` is no longer allocated. The only readers are `density_of_states.f90` (the `chebyshev_dos` routines; no callers found by grep) and `bands.f90` `calculate_moments_chebgauss` (its only call in `calculation.f90` is commented out).
@@ -736,9 +735,6 @@ the archive tags.
 
 ### PAOFLOW exchange input: pair list before `ntype`/`ct` fails to read — 2026-11-25
 - **Observed, not triaged:** in `tests/postproc/cases/paoflow/bccFe_exchange/input.nml`, placing `njij`/`ijpair` before `ntype`/`ct` in `&lattice` gives "Invalid &lattice namelist, iostat=5010"; placing them after works.
-
-### GPU on-site Chebyshev DOS slices mu_n with global atom indices under MPI — 2026-11-25
-- **Read, not run:** `chebyshev_green_core` (`source/green_chebyshev.f90`, GPU branch ~line 245) passes `mu_n(:,:,:,start_atom:end_atom)` and `g0(:,:,:,start_atom:end_atom)` to `chebyshev_dos`, while the per-atom recursion (`chebyshev_recur`) stores the moments of atom `ia_glob` at the local slot `g2l_map(ia_glob)`. On rank 0 the two coincide; on ranks above 0 the slice would read slots that the rank did not fill (or exceed the local count if the arrays are sized locally). Affects `gpu_plugin` runs with MPI on the Chebyshev DOS/SCF path only; the CPU path and the exchange (pair) routes use local slots. Not reproduced. Proposal: slice `1:atoms_per_process` (a few lines), with a 2-rank GPU check.
 
 ### Orbital basis audit: in-shell order and basis mismatches — 2026-11-27
 Measured basis (Hamiltonian export blocks rotated by the cubic symmetries, fit to 2e-15; `hcpx`/L matrices transcribed): H, G, `ldm`, H(k) and `nonlocal_dm*.out` use complex harmonics, within each shell m = +l..-l, functions (-1)^m Y_lm (Condon-Shortley); two-centre blocks are built in real cubic order (s | x y z | xy yz zx x2-y2 3z2-r2) and converted once by `hcpx('cart2sph')`. Comments, contracts and export metadata that state "m increasing" or plain Y_lm disagree with the matrices (docs only).
