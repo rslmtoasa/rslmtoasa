@@ -45,6 +45,7 @@ module self_mod
    use spin_density_mod, only: sd_constrained_spiral, sd_relaxed_reference
    use mix_mod
    use reciprocal_mod
+   use bdg_mod, only: bdg, bdg_reciprocal_source
    use electrostatics_multipole_mod, only: compute_dipole_moments, compute_multipoles
    use math_mod
    use precision_mod, only: rp
@@ -316,8 +317,15 @@ module self_mod
       logical :: cold
       !> Experimental opt-in k-space reciprocal diagnostics path for SCF loop.
       logical :: use_kspace
+      !> Coupled Kohn-Sham-BdG self-consistency inside self%run.
+      logical :: use_bdg
+      logical :: bdg_outer_converged = .false.
       !> Cached reciprocal helper for k-space SCF branch (reused across iterations).
       type(reciprocal), allocatable :: reciprocal_scf_cache
+      !> Persistent BdG-SCF input, Hamiltonian source, and gap/anomalous-density arrays.
+      type(bdg), allocatable :: bdg_scf_input
+      type(bdg_reciprocal_source), allocatable :: bdg_scf_src
+      complex(rp), allocatable :: bdg_delta(:, :), bdg_chi(:, :)
       !> Opt-in source-connected fixed-Liechtenstein trace. Empty unless the
       !> RSLMTO_FIXED_U_TRACE environment variable names an output CSV file.
       character(len=1024), private :: fixed_u_trace_filename = ''
@@ -369,6 +377,8 @@ module self_mod
       procedure :: reset_constraint_for_fixed_potential
       procedure :: potential_checksum
       procedure :: finalize_kspace_scf_state
+      procedure :: finalize_bdg_scf
+      procedure, private :: run_bdg_dos
       procedure :: report
       procedure :: lmtst
       procedure :: is_converged
@@ -458,6 +468,15 @@ module self_mod
       module subroutine finalize_kspace_scf_state(this)
          class(self), intent(inout) :: this
       end subroutine finalize_kspace_scf_state
+
+      module subroutine run_bdg_dos(this, iteration)
+         class(self), intent(inout) :: this
+         integer, intent(in) :: iteration
+      end subroutine run_bdg_dos
+
+      module subroutine finalize_bdg_scf(this)
+         class(self), intent(inout) :: this
+      end subroutine finalize_bdg_scf
 
       module subroutine initialize_fixed_u_trace(this)
          class(self), intent(inout) :: this
@@ -1232,6 +1251,7 @@ contains
       soc_scale = this%soc_scale
       cold = this%cold
       use_kspace = this%use_kspace
+      use_bdg = this%use_bdg
       magnetic_seed_enable = this%magnetic_seed_enable
       magnetic_seed_steps = this%magnetic_seed_steps
       magnetic_seed_field = this%magnetic_seed_field
@@ -1361,6 +1381,7 @@ contains
       this%init = init
       this%cold = cold
       this%use_kspace = use_kspace
+      this%use_bdg = use_bdg
       ! auto is resolved in hamiltonian when a nonzero fixed U/J is given (local if implemented, else spectral); without
       ! U it is spectral, a no-op (see hamiltonian%hubbard_radial_moments).
       radial_mode_reason = 'n/a'
@@ -1819,6 +1840,8 @@ contains
       this%converged = .false.
       this%converged_iteration = 0
       this%use_kspace = .false.
+      this%use_bdg = .false.
+      this%bdg_outer_converged = .false.
       this%magnetic_seed_enable = .false.
       this%magnetic_seed_steps = 0
       this%magnetic_seed_field = 0.0_rp
@@ -2198,6 +2221,10 @@ contains
             if (this%hamiltonian%hubbard_u_sc_check .and. .not. this%bands%hubbard_u_converged) then
                if (rank == 0) call g_logger%info('SCF converged but hubbard_u_sc not converged; continuing.', __FILE__, __LINE__)
                niter = niter + 1
+            else if (this%use_bdg .and. .not. this%bdg_outer_converged) then
+               if (rank == 0) call g_logger%info('SCF potential converged but outer BdG gap not yet converged; continuing.', &
+                                                 __FILE__, __LINE__)
+               niter = niter + 1
             else
                exit
             end if
@@ -2206,7 +2233,11 @@ contains
             niter = niter + 1
          end if
       end do
-      call this%write_kspace_scf_final_dos()
+      if (this%use_bdg) then
+         call this%finalize_bdg_scf()
+      else
+         call this%write_kspace_scf_final_dos()
+      end if
    end subroutine run
 
    !> @brief Perform one constraint-controller update without an SCF potential update.
@@ -2377,8 +2408,8 @@ contains
          call this%hamiltonian%build_bulkham()
       end select
    
-      if (this%use_kspace) then
-         if (rank == 0) call g_logger%info('run_recursion: use_kspace=.true., skipping recursion solver stage (Hamiltonian build kept).', __FILE__, __LINE__)
+      if (this%use_kspace .or. this%use_bdg) then
+         if (rank == 0) call g_logger%info('run_recursion: k-space/BdG SCF active, skipping recursion solver stage (Hamiltonian build kept).', __FILE__, __LINE__)
       else
          select case (this%control%recur)
          case ('lanczos')
@@ -2422,6 +2453,12 @@ contains
       call g_timer%start('calculation-of-DOS')
    
       call this%en%e_mesh()
+
+      if (this%use_bdg) then
+         call this%run_bdg_dos(iteration_value)
+         call g_timer%stop('calculation-of-DOS')
+         return
+      end if
 
       if (this%use_kspace) then
          if (rank == 0) call g_logger%info('run_dos: use_kspace=.true. reciprocal SCF branch enabled (optional path).', __FILE__, __LINE__)
