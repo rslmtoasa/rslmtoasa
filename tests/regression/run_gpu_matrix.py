@@ -30,8 +30,8 @@ exchange route with a non-Jackson kernel is not covered here.
 
 A fourth pass runs the conductivity rows (TRANSPORT_ROWS below, decks from
 tests/postproc/cases.json) with the CPU legacy moments and with the GPU moments
-(fp64), and compares response_total.out: max |GPU - CPU| over the Re and Im
-columns divided by max |CPU| of that column, against --tol-transport. A row whose
+(fp64), and compares response_total.out: max |GPU - CPU| of the Re and of the Im
+column divided by max |CPU| over both columns, against --tol-transport. A row whose
 GPU run fell back to the CPU route (no 'GPU transport moments' log line) is an
 ERROR, not a pass.
 
@@ -62,12 +62,14 @@ KERNEL_VARIANTS = {
 }
 
 
-# Conductivity rows: (label, postproc case, extra control keys). The decks give the spin
-# current sigma^z_yx; the charge rows cover hoh, where the GPU runs charge operators only.
+# Conductivity rows: (label, postproc case, namelist overrides). The decks give the spin
+# current sigma^z_yx. The charge rows take sigma_xx: sigma_yx of fcc Pt vanishes by symmetry,
+# so it cannot show an error. They cover hoh, where the GPU runs charge operators only.
+SIGMA_XX = {"control": {"linear_out": "charge"}, "hamiltonian": {"v_alpha": [1, 0, 0], "v_beta": [1, 0, 0]}}
 TRANSPORT_ROWS = [
-    ("sigma spin, no hoh", "Example_exchange_conductivity_fccPt_periodic", {}),
-    ("sigma charge, no hoh", "Example_exchange_conductivity_fccPt_periodic", {"linear_out": "charge"}),
-    ("sigma charge, hoh", "Example_exchange_conductivity_fccPt_periodic_hoh", {"linear_out": "charge"}),
+    ("sigma spin yx, no hoh", "Example_exchange_conductivity_fccPt_periodic", {}),
+    ("sigma charge xx, no hoh", "Example_exchange_conductivity_fccPt_periodic", SIGMA_XX),
+    ("sigma charge xx, hoh", "Example_exchange_conductivity_fccPt_periodic_hoh", SIGMA_XX),
 ]
 
 
@@ -135,13 +137,16 @@ def transport_rows(binary: Path, scratch: Path, tol: float) -> list[tuple[str, s
         data = resolve_extends(json.load(fh))
     cases = {c["name"]: apply_manifest_defaults(data, c) for c in data["cases"]}
     rows = []
-    for label, name, control in TRANSPORT_ROWS:
+    for label, name, overrides in TRANSPORT_ROWS:
         case = cases[name]
         base = postproc / "cases" / case["case"]
         tag = label.replace(" ", "_").replace(",", "")
+        namelists = {group: dict(keys) for group, keys in case["namelists"].items()}
+        for group, keys in overrides.items():
+            namelists.setdefault(group, {}).update(keys)
         try:
-            run_case(binary, base, case["namelists"], scratch / f"{tag}_cpu", gpu=False, **control)
-            log = run_case(binary, base, case["namelists"], scratch / f"{tag}_gpu", gpu=True, **control)
+            run_case(binary, base, namelists, scratch / f"{tag}_cpu", gpu=False)
+            log = run_case(binary, base, namelists, scratch / f"{tag}_gpu", gpu=True)
         except Exception as exc:  # noqa: BLE001 - report and continue the matrix
             rows.append((f"{label}", "ERROR", str(exc)))
             continue
@@ -150,10 +155,9 @@ def transport_rows(binary: Path, scratch: Path, tol: float) -> list[tuple[str, s
             continue
         cpu = response_columns(scratch / f"{tag}_cpu")
         gpu = response_columns(scratch / f"{tag}_gpu")
-        rel = []
-        for c_col, g_col in zip(cpu, gpu):
-            scale = max(max(abs(v) for v in c_col), 1e-300)
-            rel.append(max(abs(g - c) for g, c in zip(g_col, c_col)) / scale)
+        # One scale for both columns: a column that is zero up to round-off must not divide by itself.
+        scale = max(max(abs(v) for v in col) for col in cpu)
+        rel = [max(abs(g - c) for g, c in zip(g_col, c_col)) / scale for c_col, g_col in zip(cpu, gpu)]
         status = "PASS" if max(rel) <= tol else "FAIL"
         rows.append((f"{label}", status, f"rel_Re={rel[0]:.3e}, rel_Im={rel[1]:.3e}"))
     return rows
