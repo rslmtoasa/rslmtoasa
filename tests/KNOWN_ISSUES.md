@@ -285,6 +285,19 @@ are not tracked here; see `docs/DECISIONS.md`.
   agrees to 5e-16 between 1 and 2 ranks, so the difference is upstream of the self-energy step.
 - **Suspected, not tested:** last-bit differences in the DOS under MPI ending the Fermi-level search at a different point within its tolerance.
 
+### Real-space GPU transport moments are not wired to the Fortran side — 2026-12-04
+- **Read:** `compute_moments_stochastic` (`source/recursion_transport.f90`) stops with a fatal when the GPU plugin is ready and when `transport_backend = 'gpu'`. `rsrec_cuda_plugin.f90` binds no `rsrec_cuda_set_velocity` or `rsrec_cuda_stochastic_moments*`, so no resident moments exist and the GPU branches of `calculate_gamma_nm` / `calculate_conductivity_tensor` and `rsrec_reconstruct_conductivity` never run.
+- **Read:** the CUDA engine (`stoch_engine_batch`, `source/cuda/rsrec_gpu.cu`) applies only velocity blocks (`v_a`, `v_b`, `vo`); the CPU Kubo operators `current`, `local`, the torques and `ccor_2c` have no GPU counterpart. It keeps all M left states resident (16 nb^2 kk M bytes in fp64) and runs in fp32 by default; fp32 accuracy for transport was not measured.
+- **Proposal:** bind the C API and upload `kernel_operator_blocks` (same (nb,nb,nnmax,ntype) layout as `rsrec_set_velocity`); plan first, about 150-250 lines.
+
+### Transport velocity omits the `ccor_2c` blocks that the propagated Hamiltonian contains — 2026-12-04
+- **Read, not run:** `ham_vec_matmul` / `ham_hoh_vec_matmul` add `eecc`/`hallcc` when `ccor_2c` is set; `velo_vec_matmul` and `velo_hoh_vec_matmul` (`source/recursion_transport.f90`) do not, so v differs from i[H, x] for the H used in the Chebyshev recursion. `compute_moments_stochastic` stops on `ccor_2c` only for `response_projection = 'local'` and the on-site torque; the charge and current responses run.
+- **Not checked:** the size of the effect on any deck.
+
+### `random_vec` conductivity divides a per-site average by the cell measure — 2026-12-04
+- **Read:** the random vectors are normalized over all `kk` cluster sites (`psiref / sqrt(kk)`), so each trace estimates Tr/kk; `response_normalization` then weights by `1/(measure*nvec)`. For a cell with more than one atom this is smaller than the cell trace by the number of atoms per cell; in a non-periodic cluster the surface sites enter the average. The code comment and `tests/benchmarks/response_units/README.md` already state that this normalization is not established.
+- **Proposal:** normalize by atoms per cell (periodic) or restrict the estimator to periodic cells; developer decision.
+
 ## Layered (`calctype = 'L'`) and surface findings
 
 ### Raising `&charge nlay_a/nlay_b` breaks the alignment fixed point — standing trap
