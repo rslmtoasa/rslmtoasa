@@ -368,7 +368,7 @@ contains
 
       ! Local variables
       integer :: n, m, ne, order
-      real(rp) :: a, b
+      real(rp) :: a, b, emin_win, emax_win
       logical :: factorized
       real(rp), dimension(:), allocatable :: g_kernel(:)       ! Lorentz kernel
       real(rp), dimension(:), allocatable :: weights(:)        ! Weight factors
@@ -406,8 +406,10 @@ contains
 
       call g_kpm_profile%start('D_gamma_basis')
       ! Precompute acos(x) and sqrt(1 - x^2) with scaled energy
-      a = (this%en%energy_max - this%en%energy_min)/(2 - 0.3)
-      b = (this%en%energy_max + this%en%energy_min)/2
+      ! Same window as the moment producers (compute_moments_stochastic, fill_moments).
+      call this%recursion%resolve_chebyshev_window(emin_win, emax_win)
+      a = (emax_win - emin_win)/(2 - 0.3)
+      b = (emax_win + emin_win)/2
 
       wscale(:) = (this%en%ene(:) - b)/a
       if (this%control%cond_ll < 2 .or. any(abs(wscale) >= 1.0_rp)) &
@@ -472,6 +474,7 @@ contains
 
       integer :: i, n, m, ne, m_cond
       real(real32) :: a_sp, b_sp, theta
+      real(rp) :: emin_win, emax_win
       real(real32), allocatable :: g_kernel(:), weights(:), acos_x(:), sqrt_term(:), wscale(:)
       real(real32), allocatable :: chebyshev_poly(:, :)
       complex(real32), allocatable :: cn(:, :), cm(:, :), gamma_sp(:)
@@ -487,8 +490,9 @@ contains
       allocate(acos_x(ne), sqrt_term(ne), wscale(ne), chebyshev_poly(ne, m_cond))
       allocate(cn(ne, m_cond), cm(ne, m_cond), g_kernel(m_cond), weights(m_cond), gamma_sp(ne))
 
-      a_sp = real((this%en%energy_max - this%en%energy_min)/(2.0_rp - 0.3_rp), real32)
-      b_sp = real((this%en%energy_max + this%en%energy_min)/2.0_rp, real32)
+      call this%recursion%resolve_chebyshev_window(emin_win, emax_win)
+      a_sp = real((emax_win - emin_win)/(2.0_rp - 0.3_rp), real32)
+      b_sp = real((emax_win + emin_win)/2.0_rp, real32)
       wscale(:) = real((this%en%ene(:) - real(b_sp, rp))/real(a_sp, rp), real32)
       if (this%control%cond_ll < 2 .or. any(abs(wscale) >= 1.0_real32)) &
          call g_logger%fatal('Conductivity requires cond_ll>=2 and all scaled energies inside (-1,1)', __FILE__, __LINE__)
@@ -547,7 +551,7 @@ contains
       real(rp), dimension(:, :, :), allocatable :: integrated_type_l_real, integrated_type_l_im
       real(rp), dimension(:, :), allocatable :: integration_y, integration_result
       complex(rp), dimension(nb) :: temp
-      real(rp) :: a, b, real_part, im_part, factor, volume, de
+      real(rp) :: a, b, real_part, im_part, factor, volume, de, emin_win, emax_win
       real(rp) :: gpu_gamma_seconds, gpu_gamma_basis_seconds, gpu_gamma_fill_seconds
       real(rp) :: gpu_gemm_seconds, gpu_result_d2h_seconds
       integer(c_long_long) :: gpu_gamma_h2d_bytes, gpu_gamma_block_bytes, gpu_result_d2h_bytes
@@ -589,9 +593,10 @@ contains
       integrand_at(:, :, :, :) = (0.0d0, 0.0d0)
       temp(:) = 0.0d0
     
-      a = (this%en%energy_max - this%en%energy_min)/(2 - 0.3)
-      b = (this%en%energy_max + this%en%energy_min)/2
-      de = this%en%energy_max - this%en%energy_min 
+      call this%recursion%resolve_chebyshev_window(emin_win, emax_win)
+      a = (emax_win - emin_win)/(2 - 0.3)
+      b = (emax_win + emin_win)/2
+      de = emax_win - emin_win
 
       wscale(:) = (this%en%ene(:) - b)/a
 

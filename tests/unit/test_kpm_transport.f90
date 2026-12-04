@@ -359,6 +359,11 @@ contains
       transport%control => control_obj
       transport%en => energy_obj
       transport%recursion => recursion_obj
+      ! Gamma takes its window from resolve_chebyshev_window; ham has no bounds set.
+      recursion_obj%control => control_obj
+      recursion_obj%en => energy_obj
+      recursion_obj%hamiltonian => ham
+      control_obj%recur = 'chebyshev'
       control_obj%cheb_backend = 'legacy'
       control_obj%cond_ll = order
       energy_obj%energy_min = -0.85_rp
