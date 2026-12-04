@@ -1060,6 +1060,10 @@ contains
    !> @note control%transport_backend selects the matrix-free loops ('legacy') or the single-precision kernel ('fast_sp'); the
    !>       kernel falls back to the loops, with a warning, for setups it does not cover. 'gpu' is fatal.
    module subroutine compute_moments_stochastic(this)
+      use mpi_mod, only: rank, numprocs, ierr
+#ifdef USE_MPI
+      use mpi
+#endif
       class(recursion), intent(inout) :: this
       ! Local variables
       integer :: i, j, k, m, n, hblocksize, nat, loop_over, order
@@ -1072,7 +1076,7 @@ contains
       complex(rp), dimension(:, :, :, :), allocatable :: left_vec, work
       complex(rp), dimension(:, :, :, :), allocatable :: kernel_v_a, kernel_v_b, kernel_vo_a, kernel_vo_b
       real(rp) :: a, b, rng, emin_win, emax_win
-      logical :: deterministic_random_seed, use_fast, compact
+      logical :: deterministic_random_seed, use_fast, compact, owned
       character(len=64) :: obstacle
       character(len=64) :: random_seed_text
 
@@ -1195,15 +1199,20 @@ contains
 #else
          allocate(this%mu_nm_diag(order, order, nb, loop_over))
 #endif
+         this%mu_nm_diag = czero
          host_moment_bytes = size(this%mu_nm_diag, kind=int64)*int(storage_size(this%mu_nm_diag)/8, int64)
          call g_kpm_profile%set_moment_memory(0_int64, 0_int64, host_compact_bytes=host_moment_bytes)
       else
          allocate(this%mu_nm_stochastic(nb, nb, order, order, loop_over))
+         this%mu_nm_stochastic = czero
          host_moment_bytes = size(this%mu_nm_stochastic, kind=int64)*int(storage_size(this%mu_nm_stochastic)/8, int64)
          call g_kpm_profile%set_moment_memory(0_int64, host_moment_bytes)
       end if
 
       do i = 1, loop_over
+         ! Traces are independent: rank r computes traces r+1, r+1+numprocs, ... Every rank
+         ! still draws each random vector, so a trace's vector does not depend on numprocs.
+         owned = mod(i - 1, numprocs) == rank
          call g_kpm_profile%start('P_trace_setup')
          if (.not. deterministic_random_seed) call random_seed()
 
@@ -1227,7 +1236,7 @@ contains
          select case(this%control%cond_calctype)
          case('per_type')
             j =  this%lattice%atlist(i)
-            call g_logger%info('Chebyshev moments being calculated taking atom type '//int2str(j), __FILE__, __LINE__)
+            if (owned) call g_logger%info('Chebyshev moments being calculated taking atom type '//int2str(j), __FILE__, __LINE__)
             ! Initializing neighbording map
             this%izero(:) = 0
             this%izero(j) = 1
@@ -1236,7 +1245,7 @@ contains
                psiref(m, m, j) = (1.0d0, 0.0d0)
             end do
          case('random_vec')
-            call g_logger%info('Chebyshev moments being calculated for random vector '//int2str(i), __FILE__, __LINE__)
+            if (owned) call g_logger%info('Chebyshev moments being calculated for random vector '//int2str(i), __FILE__, __LINE__)
             this%izero(:) = 1
             ! Initialize random vector
             do k = 1, this%lattice%kk
@@ -1249,6 +1258,7 @@ contains
             psiref(:, :, :) = psiref(:, :, :) / sqrt(real(this%lattice%kk))
          end select
          call g_kpm_profile%stop('P_trace_setup')
+         if (.not. owned) cycle
 
          call g_kpm_profile%start('P_moments_total')
 
@@ -1370,6 +1380,18 @@ contains
 
       deallocate(psiref, w0, w1, w2, right_vec, v0, v1, v2, left_vec, work)
       if (use_fast) deallocate(kernel_v_a, kernel_v_b, kernel_vo_a, kernel_vo_b)
+#ifdef USE_MPI
+      ! Each trace slot was filled by one rank and is zero on the others.
+      if (numprocs > 1) then
+         if (compact) then
+            call MPI_ALLREDUCE(MPI_IN_PLACE, this%mu_nm_diag, size(this%mu_nm_diag), MPI_DOUBLE_COMPLEX, &
+                               MPI_SUM, MPI_COMM_WORLD, ierr)
+         else
+            call MPI_ALLREDUCE(MPI_IN_PLACE, this%mu_nm_stochastic, size(this%mu_nm_stochastic), MPI_DOUBLE_COMPLEX, &
+                               MPI_SUM, MPI_COMM_WORLD, ierr)
+         end if
+      end if
+#endif
 
    end subroutine compute_moments_stochastic
 
