@@ -62,8 +62,8 @@ its absolute conductivity normalization needs a separate estimator audit.
 
 ## Numerical scope and limits
 
-The historical `16/(pi*DeltaE^2)` prefactor and `(2-0.3)` rescaling are restored.
-The proposed `4/(pi*a*a)` correction and full-precision rescaling are deferred.
+The `(2-0.3)` rescaling is kept. The prefactor is `4/(pi*a*a)` since 2026-12
+(previously `16/(pi*DeltaE^2)`, 1.384 times larger); full-precision rescaling is deferred.
 No Hamiltonian, velocity or recursion implementation changes remain in this PR.
 
 The former integration replacement is removed. `conductivity_integral` retains

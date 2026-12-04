@@ -412,7 +412,7 @@ calculate_conductivity_tensor
 2. For each :math:`E`:
 
    a. Sum over Chebyshev indices: :math:`\sum_{nm} \Gamma_{nm}(E) \mu_{nm}^{\alpha\beta}`
-   b. Multiply by prefactor: :math:`16/(\pi \Delta E^2)`
+   b. Multiply by prefactor: :math:`4/(\pi a^2)`, with :math:`a = \Delta E/(2 - 0.3)` the Chebyshev scaling half-width
    c. Simpson integrate from :math:`E_{\min}` to :math:`E`: :math:`\sigma(E) = \int^E` 
 
 3. Output:

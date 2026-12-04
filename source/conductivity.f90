@@ -639,7 +639,8 @@ contains
       !factor = 1 !(e_const**2) * (hbar_const / e_const) / (hbar_const * volume)
       !factor = (hbar_const / e_const) * ((4 * e_const * hbar_const) / (pi * volume))
       !write(*,*) (hbar_const / e_const), ((4 * e_const * hbar_const) / (pi * volume)) 
-      factor = 16 / (pi * (de**2))
+      ! Kubo-Bastin prefactor (4/pi)/a**2 for the same a that scales H (PRL 114, 116602 with dE = 2a).
+      factor = 4 / (pi * a**2)
       write(*,*) factor, volume, de
       !write(*,*) (16 * hbar_const * (e_const**2)) / (pi * volume * ((de * ry2joule)**2))
       if (use_gpu_reconstruction) then
