@@ -260,11 +260,10 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Verified:** `USE_SAFE_ALLOC` is not defined by any CMake file in the repository (grep over `CMakeLists.txt`, `cmake/`, `source/CMakeLists.txt`), so the branch is not compiled in the standard build.
 - **Not verified:** that the branch fails to compile when the macro is defined (no such build was made).
 
-### GPU branch of `chebyshev_green_core` indexes with the global atom range — 2026-11-13
-- **Read:** `source/green_chebyshev.f90`, `do_gpu` branch of `chebyshev_green_core`: `gpu_backend%chebyshev_dos(this%recursion%mu_n(:, :, :, start_atom:end_atom), ..., this%g0(:, :, 1:nv, start_atom:end_atom))` uses the global `start_atom:end_atom`, while every CPU route indexes `mu_n` and `g0` with `g2l_map` (local indices; `g0` is sized `atoms_per_process`).
-- **Verified:** the CPU branch passes `mu_n(:,:,:,1:n_local)`; the two agree for one rank.
-- **Not verified:** that the GPU call is wrong for MPI rank > 0 with the GPU plugin (no GPU in the test container; never run).
-- **Proposal:** use the local range; about 2 lines.
+### GPU branch of `chebyshev_green_core` indexed with the global atom range (fixed, not rerun on a GPU) — 2026-11-13, 2026-12-04
+- **Read:** the `do_gpu` branch passed `mu_n(:,:,:,start_atom:end_atom)` and `g0(:,:,1:nv,start_atom:end_atom)` to `chebyshev_dos`, while the moments of atom `i` sit at the local slot `g2l_map(i) = i - start_atom + 1` and the CPU branch uses `1:n_local`.
+- **Reproduced (developer workstation, 2x RTX A4000, 2026-12-04):** conductivity deck, one atom type, `gpu_plugin = .true.`, `mpirun -np 2`: rank 1 owns no atom and `rsrec_cuda_chebyshev_dos` stopped with "bad sizes" (called from `finish_conductivity_moments`, after the transport moments).
+- **Fixed:** the GPU branch slices `1:n_local` and returns when a rank owns no atom, as the CPU branch does. Rerun on the same workstation (62d1b2f, `random_vec` deck, `mpirun -np 2`, one device per rank): exit 0, output byte-identical to the single-rank GPU run.
 
 ### Persistent `mu_ng` removed; legacy readers remain — 2026-11-13
 - **Verified:** `recursion%mu_ng` is no longer allocated. The only readers are `density_of_states.f90` (the `chebyshev_dos` routines; no callers found by grep) and `bands.f90` `calculate_moments_chebgauss` (its only call in `calculation.f90` is commented out).
@@ -278,6 +277,20 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Verified:** in 5 quick-tier runs with `-j 8` (CUDA build and CPU-only build, RTX A4000 workstation) it failed twice, once per build; it passed
   each time it was rerun alone and on each full rerun. The failure output was not kept.
 - **Suspected, not tested:** MPI rank oversubscription or a timeout when it runs alongside other tests.
+- **Observed 2026-12-04 (same workstation, fresh CUDA build):** it failed when CMake had picked Intel `mpirun`, which started
+  two separate single-rank processes that both read `clust` at once (EOF); with the Open MPI launcher it passed. Whether
+  the earlier intermittent failures had this cause was not checked (their output was not kept).
+
+### Workstation MPI setup: `env/openmpi.sh` and oneAPI — 2026-12-04
+- **Observed (2x RTX A4000 workstation):** with `env/openmpi.sh` sourced, oneAPI stayed on `CMAKE_PREFIX_PATH` (the
+  script does not filter it) and CMake refused to configure or chose Intel MPI. `/usr/bin` was already on `PATH`, so the
+  script did not move it ahead of the `/bin` it prepends; CMake then found `/bin/mpiexec` and the three
+  `UnitParallelContext_mpi_*` tests failed with "A prefix was supplied to mpiexec that only contained slashes".
+  `MPIEXEC_EXECUTABLE` exported by the script is an environment variable, which FindMPI does not read as the cache variable.
+- **Worked:** `CMAKE_PREFIX_PATH` without `/opt/intel/oneapi/...` and `-DMPI_Fortran_COMPILER=/usr/bin/mpif90
+  -DMPIEXEC_EXECUTABLE=/usr/bin/mpiexec` at configure.
+- **Proposal (not done):** filter `CMAKE_PREFIX_PATH` in the script, prepend the Open MPI bin directory even when it is
+  already on `PATH`, and pass the two MPI paths as `-D` options; developer decision.
 
 ### Real-space Chebyshev SCF: Fermi level differs between serial and 2 ranks after one step — 2026-11-27
 - **Verified:** `tests/scf/cases/bulk/diamondSi` (2 types, `recur = 'chebyshev'`, `nstep = 1`, same input files) with `do_sigma = .true.`:
@@ -285,7 +298,31 @@ are not tracked here; see `docs/DECISIONS.md`.
   agrees to 5e-16 between 1 and 2 ranks, so the difference is upstream of the self-energy step.
 - **Suspected, not tested:** last-bit differences in the DOS under MPI ending the Fermi-level search at a different point within its tolerance.
 
-## Layered (`calctype = 'L'`) and surface findings
+### Chebyshev scaling window does not contain the `hoh` spectrum: transport diverges with cond_ll — 2026-12-05
+- **Measured:** `Example_exchange_conductivity_fccPt_periodic_hoh` deck with `linear_out = 'charge'`, `v_alpha = v_beta = x` (sigma_xx), window from `&energy` [-2.5, 1.2] Ry. GPU fp64 (developer workstation): max |Re| 5.9e3, 4.9e5, 7.1e44 S/cm at cond_ll = 30, 120, 480; the CPU legacy route gives the same 7.1e44 at 480. CPU (cloud container): cond_ll = 120 gives Re(E_F) = -3.7e4 S/cm (negative). With the Gershgorin window [-3.83, 4.82] Ry the same deck gives Re(E_F) = 2226 (cond_ll 30) and 5312 S/cm (120), max |Re| 2296 and 5835. Without `hoh` the window run stays bounded up to cond_ll = 480.
+- **Read:** `compute_hamiltonian_bounds` (`source/hamiltonian_build.f90`) builds both its Gershgorin and its Sturm bound from `ee`, `eecc` (with `ccor_2c`) and `lsham`; the `hoh` terms (`eeo`/`obarm`, `enim`) are not included. Its Sturm window for this deck, [-0.35, 1.21] Ry, lies inside the `&energy` window, so the bounds do not cover the `hoh` operator. No code checks that the moments stay bounded (|mu_n| <= mu_0 for the DOS moments with the spectrum inside [-1, 1]).
+- **Not checked:** the actual extreme eigenvalues of the `hoh` operator; whether the committed `_periodic_hoh` reference (cond_ll = 30) is already affected; `ccor_2c` decks (the bounds include `eecc`, but no `ccor_2c` transport deck was run).
+- **Proposal (separate bounds task):** include the `hoh` operator in the bounds (or measure its extreme eigenvalues with a few Lanczos steps), and stop or warn when the moments exceed their bound.
+
+### Real-space GPU transport moments: first GPU measurements — 2026-12-04
+- **Measured (developer workstation, 2x RTX A4000, nvcc 13.3, c83accf):** `run_gpu_matrix.py` transport rows, GPU fp64 against CPU legacy `response_total.out`, max |difference| over max |CPU|: spin sigma^z_yx 1.45e-15 (Re up to 62.5 S/cm); charge sigma_xx 5.9e-16 without and 7.7e-16 with `hoh` (Re up to 3882 and 5917 S/cm; `hoh` changes the CPU result by up to 5584 S/cm, so the `hoh` velocity term of 72e17f2 is exercised). `random_vec` (4 vectors, triad bcc Fe 6^3): `gpu_stochastic_block` 1 and 4 and `mpirun -np 2` byte-identical; against the CPU 1.8e-12 on values up to 3794. Moment phase 2.01 s CPU, 0.24 s GPU, 0.16 s with blocks of 4 (one small deck).
+- **fp32 (measured 2026-12-05, same workstation, scratch build with transport following `gpu_precision`):** GPU fp32 against GPU fp64, max |difference| / max |fp64 Re|, cond_ll = 30 / 120 / 480: spin sigma^z_yx 9.0e-7 / 1.9e-6 / 2.3e-6; charge sigma_xx without `hoh` 3.6e-7 / 6.4e-7 / 8.0e-7; `random_vec` bcc Fe (cond_ll 30, 240) 4.4e-8, 8.7e-8. Moment phase 4x (M = 480) to 12x (M = 30) faster than fp64. The `hoh` row diverges with M (next entry); at M = 480 its fp32 output is NaN. Since decdd50 transport runs fp64 unless `gpu_precision` is set.
+- **Not measured:** larger decks, more than 2 ranks.
+- **Read:** the engine keeps all M left states on the device (16 nb^2 kk M bytes per state in fp64).
+
+### Transport velocity omitted the `ccor_2c` blocks of the propagated Hamiltonian (fixed) — 2026-12-04
+- **Fixed:** `velo_vec_matmul`, `velo_hoh_vec_matmul` and `build_realspace_velocity_operators` (k-space route) add the `eecc`/`hallcc` hopping, so v = i[H, x] for the H the recursion or H(k) uses; with `hoh` the term stays out of the h*O products, as in `ham_hoh_vec_matmul`.
+- **Check:** `UnitVelocityCommutator` (five-site open chain): max |v - i[H,x]| / max |i[H,x]| 0 without and 1.6e-16 with `hoh`; without the fix 0.59 and 0.41, and 0.59 for the k-space blocks. This is a consistency check between production routines, not a reference value.
+- **Not checked:** the size of the change on a physical `ccor_2c` conductivity deck (none is in the tests). `fast_sp`, the GPU route and the Stage-1 projection still refuse `ccor_2c`.
+
+### `random_vec` conductivity divided a per-site average by the cell measure (fixed) — 2026-12-04
+- **Fixed:** `response_normalization` multiplies the `random_vec` weight by the atoms per cell (`lattice%ntot`), and `compute_moments_stochastic` stops for `random_vec` without `pbc`.
+- **Check (cloud container, diamond Si 12^3 periodic, 2 atoms of 2 types per cell, sigma_xx, cond_ll = 30):** `random_vec` with 16 vectors against `per_type` (exact cell trace), max |difference| / max |per_type|: 1.3e-3 (seed 777) and 1.1e-3 (seed 778); the two seeds differ by 1.3e-3. Before the fix the ratio of the integrals was 0.49997.
+- **Not checked:** more than two atoms per cell; a type with several atoms per cell (`per_type` then counts the representative atom once).
+
+### Periodic supercells with an odd number of sites lose one site — 2026-12-04
+- **Read, not run:** the cluster builder in `source/lattice_lifecycle.f90` sets kk = n1*n2*n3*ntot for `pbc` and then applies `if (int(kk/2) /= kk/2.d0) kk = kk - 1`, so an odd product drops the last site and the supercell is no longer periodic (e.g. ntot = 1 with n1 = n2 = n3 = 5).
+- **Proposal:** skip the even-kk rule for `pbc` or stop with a fatal; developer decision.
 
 ### Raising `&charge nlay_a/nlay_b` breaks the alignment fixed point — standing trap
 - **Verified (`example/interface/fccCu111_AA`, 5 iterations):** `&lattice nlay_a/nlay_b` 4/4 keeps `V(B) = 0.000000` Ry; `&charge nlay_a/nlay_b` 4/4
@@ -723,9 +760,6 @@ the archive tags.
 
 ### PAOFLOW exchange input: pair list before `ntype`/`ct` fails to read — 2026-11-25
 - **Observed, not triaged:** in `tests/postproc/cases/paoflow/bccFe_exchange/input.nml`, placing `njij`/`ijpair` before `ntype`/`ct` in `&lattice` gives "Invalid &lattice namelist, iostat=5010"; placing them after works.
-
-### GPU on-site Chebyshev DOS slices mu_n with global atom indices under MPI — 2026-11-25
-- **Read, not run:** `chebyshev_green_core` (`source/green_chebyshev.f90`, GPU branch ~line 245) passes `mu_n(:,:,:,start_atom:end_atom)` and `g0(:,:,:,start_atom:end_atom)` to `chebyshev_dos`, while the per-atom recursion (`chebyshev_recur`) stores the moments of atom `ia_glob` at the local slot `g2l_map(ia_glob)`. On rank 0 the two coincide; on ranks above 0 the slice would read slots that the rank did not fill (or exceed the local count if the arrays are sized locally). Affects `gpu_plugin` runs with MPI on the Chebyshev DOS/SCF path only; the CPU path and the exchange (pair) routes use local slots. Not reproduced. Proposal: slice `1:atoms_per_process` (a few lines), with a 2-rank GPU check.
 
 ### Orbital basis audit: in-shell order and basis mismatches — 2026-11-27
 Measured basis (Hamiltonian export blocks rotated by the cubic symmetries, fit to 2e-15; `hcpx`/L matrices transcribed): H, G, `ldm`, H(k) and `nonlocal_dm*.out` use complex harmonics, within each shell m = +l..-l, functions (-1)^m Y_lm (Condon-Shortley); two-centre blocks are built in real cubic order (s | x y z | xy yz zx x2-y2 3z2-r2) and converted once by `hcpx('cart2sph')`. Comments, contracts and export metadata that state "m increasing" or plain Y_lm disagree with the matrices (docs only).

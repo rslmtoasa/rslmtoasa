@@ -184,6 +184,10 @@ contains
                         end if
                         call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%hall(:, :, ineigh, k), nb, &
                                    psi_in(:, :, nnmap), nb, cone, psi_out(:, :, k), nb)
+                        ! ccor_2c hopping is part of the propagated H, so it enters v = i[H, x].
+                        if (this%hamiltonian%ccor_2c) &
+                           call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%hallcc(:, :, ineigh, k), nb, &
+                                      psi_in(:, :, nnmap), nb, cone, psi_out(:, :, k), nb)
                         this%idum(k) = 1
                      end if
                   end if
@@ -213,6 +217,10 @@ contains
                      end if
                      call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%ee(:, :, ineigh, ih), nb, &
                                 psi_in(:, :, nnmap), nb, cone, psi_out(:, :, k), nb)
+                     ! ccor_2c hopping is part of the propagated H, so it enters v = i[H, x].
+                     if (this%hamiltonian%ccor_2c) &
+                        call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%eecc(:, :, ineigh, ih), nb, &
+                                   psi_in(:, :, nnmap), nb, cone, psi_out(:, :, k), nb)
                      this%idum(k) = 1
                   end if
                end if
@@ -255,6 +263,9 @@ contains
       psi1(:, :, :) = (0.0_rp, 0.0_rp)
       psi2(:, :, :) = (0.0_rp, 0.0_rp)
       hohpsi(:, :, :) = (0.0_rp, 0.0_rp)
+      ! ccor_2c is added to H after the hoh term (ham_hoh_vec_matmul), so its velocity is a separate
+      ! term in psi_out and stays out of the h*O products, which use psi2.
+      if (this%hamiltonian%ccor_2c) psi_out(:, :, :) = (0.0_rp, 0.0_rp)
 
       ! First pass: v*psi and h*psi, as in the original velocity routine.
 
@@ -284,6 +295,9 @@ contains
                         end if
                         call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%hall(:, :, ineigh, k), nb, &
                                    psi_in(:, :, nnmap), nb, cone, psi2(:, :, k), nb)
+                        if (this%hamiltonian%ccor_2c) &
+                           call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%hallcc(:, :, ineigh, k), nb, &
+                                      psi_in(:, :, nnmap), nb, cone, psi_out(:, :, k), nb)
                         this%idum(k) = 1
                      end if
                   end if
@@ -318,6 +332,9 @@ contains
                      end if
                      call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%ee(:, :, ineigh, ih), nb, &
                                 psi_in(:, :, nnmap), nb, cone, psi2(:, :, k), nb)
+                     if (this%hamiltonian%ccor_2c) &
+                        call zgemm('n', 'n', nb, nrhs, nb, factor, this%hamiltonian%eecc(:, :, ineigh, ih), nb, &
+                                   psi_in(:, :, nnmap), nb, cone, psi_out(:, :, k), nb)
                      this%idum(k) = 1
                   end if
                end if
@@ -411,8 +428,12 @@ contains
       end do
       !$omp end parallel do
 
-      ! Complete velocity: v*psi - v*o*h*psi - h*o*v*psi.
-      psi_out(:, :, :) = psi2(:, :, :) - hohpsi(:, :, :)
+      ! Complete velocity: v*psi - v*o*h*psi - h*o*v*psi (+ v_cc*psi with ccor_2c).
+      if (this%hamiltonian%ccor_2c) then
+         psi_out(:, :, :) = psi_out(:, :, :) + psi2(:, :, :) - hohpsi(:, :, :)
+      else
+         psi_out(:, :, :) = psi2(:, :, :) - hohpsi(:, :, :)
+      end if
       this%izero(:) = input_map(:)
       psi2(:, :, :) = (0.0_rp, 0.0_rp)
    end subroutine velo_hoh_vec_matmul
@@ -1060,6 +1081,10 @@ contains
    !> @note control%transport_backend selects the matrix-free loops ('legacy') or the single-precision kernel ('fast_sp'); the
    !>       kernel falls back to the loops, with a warning, for setups it does not cover. 'gpu' is fatal.
    module subroutine compute_moments_stochastic(this)
+      use mpi_mod, only: rank, numprocs, ierr
+#ifdef USE_MPI
+      use mpi
+#endif
       class(recursion), intent(inout) :: this
       ! Local variables
       integer :: i, j, k, m, n, hblocksize, nat, loop_over, order
@@ -1071,8 +1096,11 @@ contains
       complex(rp), dimension(:, :, :), allocatable :: psiref, w0, w1, w2, right_vec, v0, v1, v2
       complex(rp), dimension(:, :, :, :), allocatable :: left_vec, work
       complex(rp), dimension(:, :, :, :), allocatable :: kernel_v_a, kernel_v_b, kernel_vo_a, kernel_vo_b
+      complex(rp), dimension(:, :, :, :), allocatable :: psi_batch, mu_batch
+      integer, allocatable :: batch_trace(:)
+      integer :: nbatch, gpu_prec
       real(rp) :: a, b, rng, emin_win, emax_win
-      logical :: deterministic_random_seed, use_fast, compact
+      logical :: deterministic_random_seed, use_fast, use_gpu, compact, owned
       character(len=64) :: obstacle
       character(len=64) :: random_seed_text
 
@@ -1086,15 +1114,18 @@ contains
       a = (emax_win - emin_win)/(2 - 0.3)
       b = (emax_win + emin_win)/2.0_rp
 
-      if (gpu_plugin_ready(this, 'compute_moments_stochastic()', allow_hoh=.true.)) &
-         call g_logger%fatal('GPU transport moments are not available with the Kubo operators yet', __FILE__, __LINE__)
       if (trim(this%control%transport_backend) == 'gpu') &
-         call g_logger%fatal('control%transport_backend = gpu is not available yet', __FILE__, __LINE__)
+         call g_logger%fatal('control%transport_backend = gpu is not used; GPU transport moments are selected '// &
+                             'with control%gpu_plugin = .true.', __FILE__, __LINE__)
 
       select case(this%control%cond_calctype)
       case('per_type')
          loop_over = this%lattice%ntype
       case('random_vec')
+         ! The estimator averages Tr/kk over all sites, which is the cell trace per atom only
+         ! when every site is a bulk site of a periodic supercell.
+         if (.not. this%lattice%pbc) call g_logger%fatal('cond_calctype = random_vec needs a periodic '// &
+            'supercell (lattice pbc = .true.); in a cluster the surface sites enter the average', __FILE__, __LINE__)
          loop_over = this%control%random_vec_num
       end select
 
@@ -1122,8 +1153,7 @@ contains
          end if
       end if
 
-      allocate(psiref(hblocksize, hblocksize, this%lattice%kk), &
-         left_vec(hblocksize, hblocksize, this%lattice%kk, this%control%cond_ll))
+      allocate(psiref(hblocksize, hblocksize, this%lattice%kk))
       allocate(w0(hblocksize, hblocksize, this%lattice%kk), &
          w1(hblocksize, hblocksize, this%lattice%kk), right_vec(hblocksize, hblocksize, this%lattice%kk))
       allocate(w2(hblocksize, hblocksize, this%lattice%kk), &
@@ -1160,25 +1190,59 @@ contains
             this%torque_onsite(:, :, k) = vertex
          end do
       end if
-      use_fast = .false.
-      if (trim(this%control%transport_backend) == 'fast_sp') then
+      ! gpu_plugin takes precedence over transport_backend, as for the other recursion routes. The GPU
+      ! engine applies the fast-kernel operator blocks; under hoh it applies the hoh velocity to both slots.
+      use_gpu = .false.
+      if (gpu_plugin_ready(this, 'compute_moments_stochastic()', allow_hoh=.true.)) then
          obstacle = fast_kernel_obstacle(this)
-         if (len_trim(obstacle) == 0) then
-            use_fast = .true.
-            allocate(kernel_v_a(nb, nb, size(this%lattice%nn, 2), this%lattice%ntype), kernel_v_b(nb, nb, size(this%lattice%nn, 2), this%lattice%ntype), &
-                     kernel_vo_a(nb, nb, size(this%lattice%nn, 2), this%lattice%ntype), kernel_vo_b(nb, nb, size(this%lattice%nn, 2), this%lattice%ntype))
-            call kernel_operator_blocks(this, this%transport_kind_a, this%transport_q_a, this%transport_dir_a, .false., kernel_v_a, kernel_vo_a)
-            call kernel_operator_blocks(this, this%transport_kind_b, this%transport_q_b, this%transport_dir_b, .true., kernel_v_b, kernel_vo_b)
-            call cheb_fast_reset_cache()
-            call g_kpm_profile%configure('cpu_fast', 'fp32', &
-               merge('cpu_cblas', 'cpu_blas ', trim(this%control%cpu_reconstruction_precision) == 'fp32'), &
-               merge('fp32', 'fp64', trim(this%control%cpu_reconstruction_precision) == 'fp32'), &
-               trim(this%control%cond_calctype), matrix_dimension, nnz, this%control%cond_ll, &
-               this%control%lld, loop_over)
-         else
-            call g_logger%warning('transport_backend = fast_sp is not available for this setup ('//trim(obstacle)// &
-                                  '); using the legacy loops', __FILE__, __LINE__)
-         end if
+         if (len_trim(obstacle) == 0 .and. this%hamiltonian%hoh .and. &
+             (this%transport_kind_a /= 'charge' .or. this%transport_kind_b /= 'charge')) &
+            obstacle = 'hoh with operators other than charge'
+         if (len_trim(obstacle) == 0 .and. trim(this%control%cheb_backend) == 'fast' .and. &
+             trim(this%control%cpu_reconstruction_precision) == 'fp32') &
+            obstacle = 'cpu_reconstruction_precision = fp32'
+         use_gpu = len_trim(obstacle) == 0
+         if (.not. use_gpu) call g_logger%warning('gpu_plugin transport moments are not available for this setup ('// &
+                                                  trim(obstacle)//'); using the CPU route', __FILE__, __LINE__)
+      end if
+      use_fast = .false.
+      if (.not. use_gpu .and. trim(this%control%transport_backend) == 'fast_sp') then
+         obstacle = fast_kernel_obstacle(this)
+         use_fast = len_trim(obstacle) == 0
+         if (.not. use_fast) call g_logger%warning('transport_backend = fast_sp is not available for this setup ('// &
+                                                   trim(obstacle)//'); using the legacy loops', __FILE__, __LINE__)
+      end if
+      if (use_fast .or. use_gpu) then
+         allocate(kernel_v_a(nb, nb, size(this%lattice%nn, 2), this%lattice%ntype), kernel_v_b(nb, nb, size(this%lattice%nn, 2), this%lattice%ntype), &
+                  kernel_vo_a(nb, nb, size(this%lattice%nn, 2), this%lattice%ntype), kernel_vo_b(nb, nb, size(this%lattice%nn, 2), this%lattice%ntype))
+         call kernel_operator_blocks(this, this%transport_kind_a, this%transport_q_a, this%transport_dir_a, .false., kernel_v_a, kernel_vo_a)
+         call kernel_operator_blocks(this, this%transport_kind_b, this%transport_q_b, this%transport_dir_b, .true., kernel_v_b, kernel_vo_b)
+      end if
+      ! The left states of the legacy loops are the largest host buffer; the kernels keep their own.
+      allocate(left_vec(hblocksize, hblocksize, this%lattice%kk, merge(0, this%control%cond_ll, use_fast .or. use_gpu)))
+      if (use_gpu) then
+         call this%gpu_plugin_upload_hamiltonian()
+         ! fp64 unless gpu_precision is set: fp32 transport is measured, not the default.
+         gpu_prec = this%gpu_precision_code()
+         if (len_trim(this%control%gpu_precision) == 0) gpu_prec = 1
+         call this%gpu_backend%set_precision(gpu_prec)
+         call this%gpu_backend%set_velocity(kernel_v_a, kernel_v_b, kernel_vo_a, kernel_vo_b)
+         call g_logger%info('GPU transport moments in '//merge('fp64', 'fp32', gpu_prec == 1), __FILE__, __LINE__)
+         nbatch = 0
+         allocate(psi_batch(nb, nb, nat, this%control%gpu_stochastic_block), &
+                  mu_batch(order, order, nb, this%control%gpu_stochastic_block), &
+                  batch_trace(this%control%gpu_stochastic_block))
+         call g_kpm_profile%configure('gpu_cuda', merge('fp64', 'fp32', gpu_prec == 1), 'cpu_blas', 'fp64', &
+            trim(this%control%cond_calctype), matrix_dimension, nnz, this%control%cond_ll, &
+            this%control%lld, loop_over)
+      end if
+      if (use_fast) then
+         call cheb_fast_reset_cache()
+         call g_kpm_profile%configure('cpu_fast', 'fp32', &
+            merge('cpu_cblas', 'cpu_blas ', trim(this%control%cpu_reconstruction_precision) == 'fp32'), &
+            merge('fp32', 'fp64', trim(this%control%cpu_reconstruction_precision) == 'fp32'), &
+            trim(this%control%cond_calctype), matrix_dimension, nnz, this%control%cond_ll, &
+            this%control%lld, loop_over)
       end if
       call g_kpm_profile%stop('P_operator_setup')
 
@@ -1195,15 +1259,20 @@ contains
 #else
          allocate(this%mu_nm_diag(order, order, nb, loop_over))
 #endif
+         this%mu_nm_diag = czero
          host_moment_bytes = size(this%mu_nm_diag, kind=int64)*int(storage_size(this%mu_nm_diag)/8, int64)
          call g_kpm_profile%set_moment_memory(0_int64, 0_int64, host_compact_bytes=host_moment_bytes)
       else
          allocate(this%mu_nm_stochastic(nb, nb, order, order, loop_over))
+         this%mu_nm_stochastic = czero
          host_moment_bytes = size(this%mu_nm_stochastic, kind=int64)*int(storage_size(this%mu_nm_stochastic)/8, int64)
          call g_kpm_profile%set_moment_memory(0_int64, host_moment_bytes)
       end if
 
       do i = 1, loop_over
+         ! Traces are independent: rank r computes traces r+1, r+1+numprocs, ... Every rank
+         ! still draws each random vector, so the vector of a trace does not depend on numprocs.
+         owned = mod(i - 1, numprocs) == rank
          call g_kpm_profile%start('P_trace_setup')
          if (.not. deterministic_random_seed) call random_seed()
 
@@ -1227,7 +1296,7 @@ contains
          select case(this%control%cond_calctype)
          case('per_type')
             j =  this%lattice%atlist(i)
-            call g_logger%info('Chebyshev moments being calculated taking atom type '//int2str(j), __FILE__, __LINE__)
+            if (owned) call g_logger%info('Chebyshev moments being calculated taking atom type '//int2str(j), __FILE__, __LINE__)
             ! Initializing neighbording map
             this%izero(:) = 0
             this%izero(j) = 1
@@ -1236,7 +1305,7 @@ contains
                psiref(m, m, j) = (1.0d0, 0.0d0)
             end do
          case('random_vec')
-            call g_logger%info('Chebyshev moments being calculated for random vector '//int2str(i), __FILE__, __LINE__)
+            if (owned) call g_logger%info('Chebyshev moments being calculated for random vector '//int2str(i), __FILE__, __LINE__)
             this%izero(:) = 1
             ! Initialize random vector
             do k = 1, this%lattice%kk
@@ -1249,8 +1318,27 @@ contains
             psiref(:, :, :) = psiref(:, :, :) / sqrt(real(this%lattice%kk))
          end select
          call g_kpm_profile%stop('P_trace_setup')
+         if (.not. owned) cycle
 
          call g_kpm_profile%start('P_moments_total')
+
+         if (use_gpu) then
+            nbatch = nbatch + 1
+            psi_batch(:, :, :, nbatch) = psiref
+            batch_trace(nbatch) = i
+            ! This rank owns i, i+numprocs, ...: run the block when full or at its last trace.
+            if (nbatch == size(batch_trace) .or. i + numprocs > loop_over) then
+               call this%gpu_backend%stochastic_moments(psi_batch(:, :, :, 1:nbatch), order, a, b, &
+                                                        mu_batch(:, :, :, 1:nbatch))
+               do k = 1, nbatch
+                  this%mu_nm_diag(:, :, :, batch_trace(k)) = mu_batch(:, :, :, k)
+               end do
+               call g_kpm_profile%note_trace_batch(nbatch)
+               nbatch = 0
+            end if
+            call g_kpm_profile%stop('P_moments_total')
+            cycle
+         end if
 
          if (use_fast) then
             call cheb_moments_stochastic_fast(psiref, this%hamiltonian%ee, this%hamiltonian%hall, this%hamiltonian%lsham, &
@@ -1369,7 +1457,20 @@ contains
       end do
 
       deallocate(psiref, w0, w1, w2, right_vec, v0, v1, v2, left_vec, work)
-      if (use_fast) deallocate(kernel_v_a, kernel_v_b, kernel_vo_a, kernel_vo_b)
+      if (use_fast .or. use_gpu) deallocate(kernel_v_a, kernel_v_b, kernel_vo_a, kernel_vo_b)
+      if (use_gpu) deallocate(psi_batch, mu_batch, batch_trace)
+#ifdef USE_MPI
+      ! Each trace slot was filled by one rank and is zero on the others.
+      if (numprocs > 1) then
+         if (compact) then
+            call MPI_ALLREDUCE(MPI_IN_PLACE, this%mu_nm_diag, size(this%mu_nm_diag), MPI_DOUBLE_COMPLEX, &
+                               MPI_SUM, MPI_COMM_WORLD, ierr)
+         else
+            call MPI_ALLREDUCE(MPI_IN_PLACE, this%mu_nm_stochastic, size(this%mu_nm_stochastic), MPI_DOUBLE_COMPLEX, &
+                               MPI_SUM, MPI_COMM_WORLD, ierr)
+         end if
+      end if
+#endif
 
    end subroutine compute_moments_stochastic
 

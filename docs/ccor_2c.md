@@ -153,6 +153,10 @@ block-Lanczos, stochastic, orbital, and CUDA plugin paths consume the merged
 matrix from these merged blocks when `ccor_2c=.true.`, so the sparse GPU path
 does not drop CCOR in no-`hoh` mode.
 
+Transport (conductivity) moments with `ccor_2c` run the legacy CPU loops; `fast_sp` and the GPU route
+refuse `ccor_2c`. The transport velocity includes the `Hcc_2c` hopping (v = i[H, x], also on the k-space
+route), and with `hoh` it stays out of the `h*o` products (`UnitVelocityCommutator`).
+
 Accelerated `hoh+ccor_2c` remains routed to the exact legacy CPU path. It
 cannot be represented by simply merging `ee+eecc`, because that would generate
 unwanted `Hcc*o*h`, `h*o*Hcc`, and `Hcc*o*Hcc` terms. A future accelerated

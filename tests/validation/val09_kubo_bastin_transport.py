@@ -286,7 +286,7 @@ def main() -> int:
             "spin": "J^s_a = 1/2 {S_z, v_a}; pol_alpha selects S_z here",
             "orbital": "J^L_a = 1/2 {L_z, v_a}; pol_alpha selects L_z here",
             "tensor": "each scalar output is the production Kubo contraction for v_alpha (first operator) and v_beta (second operator), sampled at the row nearest E-E_F=0",
-            "units": "the current estimator uses the internal Ry/alat convention and factor 16/(pi DeltaE^2); e^2/hbar and volume conversion are not applied, so no S/cm or hbar/e S/cm numerical comparison is claimed",
+            "units": "the current estimator uses the internal Ry/alat convention and factor 4/(pi a^2) with a = DeltaE/(2-0.3); e^2/hbar and volume conversion are not applied, so no S/cm or hbar/e S/cm numerical comparison is claimed",
         },
         "tensor": {"charge_diagonal": diag, "charge_diagonal_relative_spread": diagonal_spread / diag_scale,
                    "charge_xy": value(cases, "charge_xy"), "charge_yx": value(cases, "charge_yx")},

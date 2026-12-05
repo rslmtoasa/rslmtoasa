@@ -567,16 +567,6 @@ contains
             __FILE__, __LINE__)
          do_gpu = .false.
       end if
-      ! G1.3 keeps transport moments resident in the shared CUDA context.
-      ! The DOS helper uses a different context shape and would otherwise
-      ! destroy that residency before conductivity reconstruction. Keep this
-      ! independent DOS stage on its canonical CPU path in that case.
-      if (do_gpu .and. associated(this%recursion%gpu_backend)) then
-         if (this%recursion%gpu_backend%resident_moments_available()) then
-            call g_logger%info('CUDA transport moments resident; keeping Chebyshev DOS on CPU.', __FILE__, __LINE__)
-            do_gpu = .false.
-         end if
-      end if
       if (present(eta)) then
          g_ef = 0.0d0
       else
@@ -592,13 +582,16 @@ contains
       nv = size(this%en%ene)
 
       if (.not. present(eta) .and. do_gpu) then
+         ! Local slots 1:n_local (g2l_map is compact), as on the CPU branch; a rank may own no atom.
+         n_local = end_atom - start_atom + 1
+         if (n_local <= 0) return
          gpu_backend => get_gpu_context(1, nb, 1, 1, 1)
          call gpu_backend%set_precision(this%recursion%gpu_precision_code())
 
          call cheb_damping(this, size(this%recursion%mu_n, 3), damp)
-         call gpu_backend%chebyshev_dos(this%recursion%mu_n(:, :, :, start_atom:end_atom), &
-                                         this%en%ene(1:nv), a, b,                         &
-                                         this%g0(:, :, 1:nv, start_atom:end_atom), damp)
+         call gpu_backend%chebyshev_dos(this%recursion%mu_n(:, :, :, 1:n_local), &
+                                         this%en%ene(1:nv), a, b,              &
+                                         this%g0(:, :, 1:nv, 1:n_local), damp)
          call enforce_chebyshev_spectral_positivity(this, nv)
          return
       end if

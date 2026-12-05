@@ -1,11 +1,11 @@
 {
   "dyson": {
-    "sigma_xx": 3.235054
+    "sigma_xx": 2.337326646120488
   },
   "lehmann": {
-    "sigma_xx": 3.235054
+    "sigma_xx": 2.337326646120488
   },
   "recursion": {
-    "sigma_xx": 3.239956
+    "sigma_xx": 2.3408683413191715
   }
 }

@@ -39,7 +39,8 @@ Chebyshev energy window as the available resolution/broadening controls and
 records the fixed kernel explicitly.
 
 The estimator reports the internal Ry/alat convention with
-`16/(pi*DeltaE**2)`. The `e^2/hbar` and volume conversion factors visible as
+`16/(pi*DeltaE**2)` (since 2026-12 the prefactor is `4/(pi*a**2)`, a factor
+(1.7/2)^2 = 0.7225 smaller; the Pt values below predate that change). The `e^2/hbar` and volume conversion factors visible as
 commented alternatives in `conductivity.f90` are not applied. Consequently,
 the Pt values below are not numerically compared with literature values in
 `S/cm` or `hbar/e S/cm`; doing so would be a unit error. The material anchor

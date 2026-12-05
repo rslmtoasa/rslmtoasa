@@ -255,7 +255,11 @@ See [Hamiltonian export and import](HAMILTONIAN_EXPORT.md) for input and file co
   intersite/transport variants in `recursion_transport.f90`) dispatch
   straight to `gpu_backend%chebyshev_moments()` — this **bypasses
   `cheb_backend` entirely**, regardless of what CPU backend the case also
-  specifies. Layout convention: site-major, and the plugin's internal
+  specifies. The conductivity moments (`compute_moments_stochastic`) use
+  `gpu_backend%set_velocity` with the `kernel_operator_blocks` of `fast_sp`
+  and `gpu_backend%stochastic_moments`, which returns the diagonal
+  moments in the `mu_nm_diag` layout; reconstruction stays on the CPU.
+  Layout convention: site-major, and the plugin's internal
   arithmetic is fp32/fp64 mixed the same way `chebyshev_fast.f90`'s CPU
   kernels are (see that module's header). Cache/fingerprint lifecycle
   mirrors `cheb_cache_t`: `ensure_context`/`upload_bsr` are only re-run when
@@ -415,7 +419,8 @@ Every test has exactly one tier label (`quick`, `standard`, `validation`); see `
 | Exchange, conductivity, bands, DOS, orbital moments, PAOFLOW import | `quick` or `standard` (`example;postproc`) | `tests/postproc/cases.json` |
 | Serial-vs-MPI consistency (representative subset) | as the case (`launch_serial` / `launch_mpi`) | `"launch_modes"` field of a case |
 | MKL kernels | gated by `requires_cmake_option: ENABLE_MKL_KERNELS` (skip, exit 77, without MKL) | regression case `diamondSi_sp_chebyshev_mkl_batch` |
-| CUDA plugin | compile-only in CI (`cuda_compile` job); real-GPU consistency via `tests/run_gpu_matrix.sh` | manual |
+| CUDA plugin | compile-only in CI (`cuda_compile` job); real-GPU consistency via `tests/run_gpu_matrix.sh` (incl. the GPU-vs-CPU conductivity rows of `regression/run_gpu_matrix.py`) | manual |
+| Kubo transport: operator, moment and Gamma contracts (`UnitKpmTransport`), velocity = i[H, x] with `hoh`/`ccor_2c` (`UnitVelocityCommutator`) | `quick` (`transport;kpm`) | `tests/unit/test_kpm_transport.f90`, `test_velocity_commutator.f90` |
 | Unit oracles (core, Green function, electrostatics, structure constants, K-point workset, ...) | `quick` (`unit`) | `tests/unit/test_*.f90` |
 | Chebyshev linear prediction: closed-form and naive-reference kernel tests (`UnitChebyshevLP`), no-kernel density (`UnitChebyshevKernel`), kernel vector (`UnitChebyshevDamping`) | `quick` (`chebyshev;lp`) | `tests/unit/test_cheb_lp.f90`, `test_cheb_kernel.f90`, `test_cheb_damping.f90` |
 | Chebyshev LP campaign scripts (toy study, production check on frozen potentials) | archived at tag `cheb-lp-campaign-2026-11`, not in the tree | `tests/validation/val_cheb_lp_toy.py`, `val_cheb_lp.py` at the tag |

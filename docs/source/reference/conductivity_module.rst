@@ -343,7 +343,8 @@ Key Control Parameters
 - ``cond_calctype`` (default: 'per_type'): Calculation mode
   
   - ``'per_type'``: Per-atomic-species conductivity
-  - ``'random_vec'``: With random vectors (stochastic)
+  - ``'random_vec'``: With random vectors (stochastic); needs a periodic supercell (``pbc = .true.``),
+    and the response is scaled by the atoms per cell
 
 - ``random_vec_num`` (default: 1): Number of stochastic vectors
   
@@ -387,7 +388,8 @@ calculate_gamma_nm
 
 - Energy mesh ``en%ene(:)``
 - Expansion order ``cond_ll``
-- Energy bounds ``e_min, e_max``
+- Chebyshev window from ``resolve_chebyshev_window`` (the Hamiltonian bounds when they are set, else
+  ``energy_min``, ``energy_max``), the same window the moments use
 
 **Algorithm:**
 
@@ -395,11 +397,13 @@ calculate_gamma_nm
 2. Compute Chebyshev polynomials :math:`T_n(\tilde{E})` recursively
 3. Compute :math:`C_n(E)` coefficients
 4. Apply Lorentz kernel :math:`g_n`
-5. Construct :math:`\Gamma_{nm}(E)` matrix
+5. Keep :math:`\Gamma_{nm}(E)` in its factored form: with :math:`P_m = T_m g_m w_m` and
+   :math:`Q_n = C_n g_n w_n/(1-\tilde{E}^2)^2`, :math:`\Gamma_{nm} = Q_n P_m + P_n \bar{Q}_m`
 
 **Output:**
 
-- ``gamma_nm(energy, n, m)`` - Complex array of Chebyshev coefficients
+- ``gamma_poly(energy, n)`` and ``gamma_phase(energy, n)``, the two factors. The dense
+  ``gamma_nm(energy, n, m)`` is built only for ``cpu_reconstruction_precision = 'fp32'``.
 
 calculate_conductivity_tensor
 ------------------------------
@@ -412,7 +416,7 @@ calculate_conductivity_tensor
 2. For each :math:`E`:
 
    a. Sum over Chebyshev indices: :math:`\sum_{nm} \Gamma_{nm}(E) \mu_{nm}^{\alpha\beta}`
-   b. Multiply by prefactor: :math:`16/(\pi \Delta E^2)`
+   b. Multiply by prefactor: :math:`4/(\pi a^2)`, with :math:`a = \Delta E/(2 - 0.3)` the Chebyshev scaling half-width
    c. Simpson integrate from :math:`E_{\min}` to :math:`E`: :math:`\sigma(E) = \int^E` 
 
 3. Output:
@@ -612,14 +616,27 @@ Memory Requirements
 
 **Main arrays:**
 
-- ``gamma_nm(N_E, N_ll, N_ll)`` (complex, double precision, :math:`N_E` = ``channels_ldos`` + 10): ~330 MB for ``channels_ldos`` = 500, :math:`N_{ll}=200`
-- ``mu_nm(18, 18, N_ll, N_ll, N_{type})``: ~100 MB
+- Gamma factors ``gamma_poly``, ``gamma_phase`` (complex, :math:`N_E \times N_{ll}` each,
+  :math:`N_E` = ``channels_ldos`` + 10): ~3 MB for ``channels_ldos`` = 500, :math:`N_{ll}=200`. The
+  dense ``gamma_nm(N_E, N_ll, N_ll)`` (~330 MB there) exists only with
+  ``cpu_reconstruction_precision = 'fp32'``.
+- Moments: ``mu_nm_diag(N_ll, N_ll, 18, N_trace)`` (legacy CPU and GPU) or
+  ``mu_nm_stochastic(18, 18, N_ll, N_ll, N_trace)`` (``fast_sp``, k-space route)
+- Left states of the moment recursion: 16 x 18^2 x kk x :math:`N_{ll}` bytes (legacy CPU, GPU)
 
 **Tips for large systems:**
 
-1. Use stochastic method (``random_vec_num = 20-50``)
+1. Use stochastic method (``random_vec_num = 20-50``; needs a periodic supercell)
 2. Reduce ``cond_ll`` to 100-150
 3. Use ``cond_calctype = 'random_vec'``
+
+GPU and MPI
+-----------
+
+- With ``gpu_plugin = .true.`` the moments run on the GPU in fp64 (fp32 when ``gpu_precision = 'fp32'``)
+  and the reconstruction stays on the CPU; see :ref:`theory/gpu_acceleration` for the supported operators.
+- The traces (atom types or random vectors) are split over the MPI ranks and summed once; the output does
+  not depend on the number of ranks.
 
 Provenance
 ==========

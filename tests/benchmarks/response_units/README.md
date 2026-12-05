@@ -55,15 +55,16 @@ not electric position multipoles. The existing positive-e sign is retained.
 For a non-charge input operator the output is labeled generalized raw response;
 no electric-field interpretation is imposed.
 
-For random_vec, the original seed average is retained and divided by the cell
-measure. No factor kk is introduced. Equivalence of that normalized stochastic
-estimator to the full cell trace is NOT established by this units patch;
-its absolute conductivity normalization needs a separate estimator audit.
+For random_vec, each vector is normalized over the kk sites of the periodic
+supercell and estimates Tr/kk; the seed average is multiplied by the atoms per
+cell (ntot) and divided by the cell measure (since 2026-12). random_vec needs a
+periodic supercell. On diamond Si (2 atoms per cell, 12^3 cells) it agrees with
+per_type to 1.3e-3 with 16 vectors; without ntot it was half of it.
 
 ## Numerical scope and limits
 
-The historical `16/(pi*DeltaE^2)` prefactor and `(2-0.3)` rescaling are restored.
-The proposed `4/(pi*a*a)` correction and full-precision rescaling are deferred.
+The `(2-0.3)` rescaling is kept. The prefactor is `4/(pi*a*a)` since 2026-12
+(previously `16/(pi*DeltaE^2)`, 1.384 times larger); full-precision rescaling is deferred.
 No Hamiltonian, velocity or recursion implementation changes remain in this PR.
 
 The former integration replacement is removed. `conductivity_integral` retains

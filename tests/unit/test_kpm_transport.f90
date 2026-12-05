@@ -91,6 +91,8 @@ contains
       ham%lattice => lat
       ham%control => ctl
       ham%hoh = .false.
+      ! The type has no default for ccor_2c (restore_to_default sets it); build_realspace_velocity_operators reads it.
+      ham%ccor_2c = .false.
       ham%pol_alpha = 'z'
       ham%pol_beta = 'z'
       ham%v_alpha = [1.0_rp, 0.0_rp, 0.0_rp]
@@ -359,6 +361,11 @@ contains
       transport%control => control_obj
       transport%en => energy_obj
       transport%recursion => recursion_obj
+      ! Gamma takes its window from resolve_chebyshev_window; ham has no bounds set.
+      recursion_obj%control => control_obj
+      recursion_obj%en => energy_obj
+      recursion_obj%hamiltonian => ham
+      control_obj%recur = 'chebyshev'
       control_obj%cheb_backend = 'legacy'
       control_obj%cond_ll = order
       energy_obj%energy_min = -0.85_rp

@@ -187,7 +187,7 @@ Parallelization and hardware acceleration
 - **OpenMP** shared-memory parallelization over the natural loop
   structures (atoms, Chebyshev sweeps, k-points).
 - **MPI** distributed-memory parallelization, usable together with OpenMP.
-- **Optional GPU acceleration** of the Chebyshev recursion kernels via a
+- **Optional GPU acceleration** of the Chebyshev recursion and conductivity-moment kernels via a
   CUDA plugin, and optional Intel MKL-accelerated batched/sparse kernels
   for the same recursion route on CPU. Both are compile-time options and
   fall back cleanly to the portable CPU path when not enabled.

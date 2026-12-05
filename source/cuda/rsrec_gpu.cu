@@ -51,6 +51,7 @@
 #include <cstring>
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <string>
 #include <vector>
 
@@ -124,21 +125,7 @@ struct rsrec_ctx {
      * profile interval per reference state. */
     double stoch_h2d_s = 0.0, stoch_cheb_s = 0.0, stoch_d2h_s = 0.0;
     double stoch_conversion_s = 0.0;
-    double stoch_mu_pack_s = 0.0;
     long long stoch_h2d_bytes = 0, stoch_d2h_bytes = 0;
-    long long stoch_mu_pack_bytes = 0;
-
-    /* Narrow transport residency contract. Each entry owns only the packed
-     * diagonal U(K,nb), never a raw pointer exposed to Fortran. Hamiltonian,
-     * velocity, precision, shape, or an explicit clear invalidates entries. */
-    struct resident_u {
-        void *u = nullptr;
-        size_t bytes = 0;
-        int trace_index = 0;
-        int moments = 0;
-        int precision = 0;
-    };
-    std::vector<resident_u> resident_moments;
 
     /* Capacity-owned stochastic transport workspace.  The moment driver is
      * called once per trace/projector, so these buffers deliberately live at
@@ -226,13 +213,6 @@ static void release_stochastic_workspace(rsrec_ctx::stochastic_workspace *ws) {
     *ws = rsrec_ctx::stochastic_workspace();
 }
 
-static void clear_resident_moments(rsrec_ctx *c) {
-    if (!c) return;
-    for (auto &entry : c->resident_moments)
-        if (entry.u) cudaFree(entry.u);
-    c->resident_moments.clear();
-}
-
 template <class CT>
 static int ensure_stochastic_workspace(rsrec_ctx *c, int lld, bool do_hoh,
                                        int nstates) {
@@ -241,13 +221,13 @@ static int ensure_stochastic_workspace(rsrec_ctx *c, int lld, bool do_hoh,
     const size_t nfield = fieldsz(c) * (size_t)nstates;
     const size_t field_bytes = nfield * sizeof(CT);
     const size_t left_bytes = (size_t)lld * field_bytes;
-    const size_t mu_bytes = (size_t)c->nb * c->nb * (size_t)lld * lld * nstates * sizeof(CT);
+    const size_t mu_bytes = (size_t)c->nb * (size_t)lld * lld * nstates * sizeof(CT);
     const size_t stage_bytes = nfield * sizeof(zc);
 
     /* Capacity-aware preflight. Existing allocations are reused, while a
      * larger request is rejected before a sequence of cudaMalloc calls can
      * leave the context partially grown. The 90% guard leaves room for the
-     * resident diagonal moments and CUDA runtime workspaces. */
+     * CUDA runtime workspaces. */
     size_t freeb = 0, totalb = 0;
     CUCHK(cudaMemGetInfo(&freeb, &totalb));
     const size_t required = (do_hoh ? 8 : 4) * field_bytes + left_bytes +
@@ -292,51 +272,8 @@ static int ensure_stochastic_workspace(rsrec_ctx *c, int lld, bool do_hoh,
     return 0;
 }
 
-static int ensure_structured_stochastic_workspace(rsrec_ctx *c, int lld) {
-    auto *ws = &c->stoch_workspace;
-    const size_t field_bytes = fieldsz(c) * sizeof(zc);
-    const size_t left_bytes = (size_t)lld * field_bytes;
-    const size_t mu_bytes = (size_t)c->nb * c->nb * (size_t)lld * lld * sizeof(zc);
-    if (grow_stochastic_buffer(&ws->R, &ws->field_bytes, field_bytes, "structured R") ||
-        grow_stochastic_buffer(&ws->left, &ws->left_bytes, left_bytes, "structured left") ||
-        grow_stochastic_buffer(&ws->dmu, &ws->mu_bytes, mu_bytes, "structured mu_nm"))
-        return 1;
-    return 0;
-}
-
-template <class CT>
-static int retain_transport_diagonal(rsrec_ctx *c, CT *dmu, int moments,
-                                      int trace_index) {
-    if (trace_index < 1) FAIL("resident stochastic moments: trace index must be positive");
-    const size_t K = (size_t)moments * moments;
-    const size_t bytes = K * (size_t)c->nb * sizeof(CT);
-
-    if ((int)c->resident_moments.size() < trace_index)
-        c->resident_moments.resize(trace_index);
-    auto &entry = c->resident_moments[(size_t)trace_index - 1];
-    if (entry.u) cudaFree(entry.u);
-    entry = rsrec_ctx::resident_u();
-    CUCHK(cudaMalloc(&entry.u, bytes));
-    entry.bytes = bytes;
-    entry.trace_index = trace_index;
-    entry.moments = moments;
-    entry.precision = (sizeof(CT) == sizeof(fc)) ? 0 : 1;
-
-    const int tpb = 256;
-    const size_t total = K * (size_t)c->nb;
-    const double start = host_seconds();
-    k_pack_transport_diagonal<<<(int)((total + tpb - 1) / tpb), tpb>>>(
-        dmu, moments, c->nb, static_cast<CT *>(entry.u));
-    CUCHK(cudaGetLastError());
-    CUCHK(cudaDeviceSynchronize());
-    c->stoch_mu_pack_s += host_seconds() - start;
-    c->stoch_mu_pack_bytes += (long long)bytes;
-    return 0;
-}
-
 extern "C" void rsrec_destroy(rsrec_ctx *c) {
     if (!c) return;
-    clear_resident_moments(c);
     release_stochastic_workspace(&c->stoch_workspace);
     for (void *p : {(void *)c->d_ee, (void *)c->d_hall, (void *)c->d_va,
                     (void *)c->d_vb, (void *)c->d_s0, (void *)c->d_s1,
@@ -430,7 +367,6 @@ extern "C" int rsrec_set_hamiltonian(rsrec_ctx *c, const void *ee_,
     const cplx *eecc = (const cplx *)eecc_;
     const cplx *hallcc = (const cplx *)hallcc_;
     if (!ee || !nn || !iz) FAIL("set_hamiltonian: null input");
-    clear_resident_moments(c);
     if (c->nmax > 0 && !hall) FAIL("set_hamiltonian: nmax>0 but hall is null");
     const int nb = c->nb, nnmax = c->nnmax;
     const size_t bb = (size_t)nb * nb;
@@ -533,7 +469,6 @@ extern "C" int rsrec_set_velocity(rsrec_ctx *c, const void *va,
                                   const void *vb, const void *voa,
                                   const void *vob) {
     if (!va || !vb) FAIL("set_velocity: null input");
-    clear_resident_moments(c);
     const size_t bb = (size_t)c->nb * c->nb;
     const size_t ne = bb * c->nnmax * c->ntype;
     const size_t n = ne * sizeof(zc);
@@ -567,7 +502,6 @@ extern "C" int rsrec_set_velocity(rsrec_ctx *c, const void *va,
 extern "C" int rsrec_set_precision(rsrec_ctx *c, int prec) {
     if (prec < 0 || prec > 1) FAIL("set_precision: 0 = fp32, 1 = fp64");
     if (c->cheb_prec != prec) {
-        clear_resident_moments(c);
         /* The stochastic workspace is type-punned by the selected CT.  Do
          * not reuse a smaller-precision allocation after a precision switch. */
         release_stochastic_workspace(&c->stoch_workspace);
@@ -861,18 +795,43 @@ static const zc Z_ZERO = {0.0, 0.0};
 static const fc C_ONE = {1.0f, 0.0f};
 static const fc C_ZERO = {0.0f, 0.0f};
 
+static cublasStatus_t blas_gemv_sb(cublasHandle_t h, cublasOperation_t ta,
+                                   int m, int n, const zc *al, const zc *A,
+                                   int lda, long long sA, const zc *x,
+                                   long long sx, const zc *be, zc *y, int incy,
+                                   long long sy, int batch) {
+    return cublasZgemvStridedBatched(h, ta, m, n, al, A, lda, sA, x, 1, sx, be,
+                                     y, incy, sy, batch);
+}
+static cublasStatus_t blas_gemv_sb(cublasHandle_t h, cublasOperation_t ta,
+                                   int m, int n, const fc *al, const fc *A,
+                                   int lda, long long sA, const fc *x,
+                                   long long sx, const fc *be, fc *y, int incy,
+                                   long long sy, int batch) {
+    return cublasCgemvStridedBatched(h, ta, m, n, al, A, lda, sA, x, 1, sx, be,
+                                     y, incy, sy, batch);
+}
+
+/* Diagonal transport moments for one right index n (1-based):
+ *   dmu[n-1 + M*(m-1) + M*M*(l + nb*s)] = left_m(:,l,s)^H R(:,l,s),  m = 1..M.
+ * left holds M blocks of `lda` elements (one per m); within a block and in R,
+ * column l of state s starts at (s*nb + l)*ld. Only these diagonal (l,l)
+ * entries enter Gamma*mu, and per state the result is the (M,M,nb) layout
+ * of Fortran mu_nm_diag. */
 template <class CT>
-__global__ void k_pack_transport_diagonal(const CT *__restrict__ dmu,
-                                          int moments, int nb,
-                                          CT *__restrict__ U) {
-    const size_t K = (size_t)moments * moments;
-    const size_t total = K * (size_t)nb;
-    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= total) return;
-    const int l = (int)(i / K);
-    const size_t q = i - (size_t)l * K;
-    /* dmu is laid out as Fortran mu(:,:,n,m): q=n+(m-1)*M. */
-    U[i] = dmu[q * (size_t)nb * nb + (size_t)l * (nb + 1)];
+static int diagonal_moments(rsrec_ctx *c, const CT *left, size_t lda,
+                            const CT *R, size_t ld, int moments, int ncols,
+                            int n, CT *dmu) {
+    if (lda > (size_t)INT_MAX || ld > (size_t)INT_MAX)
+        FAIL("stochastic moments: field too large for the 32-bit cuBLAS gemv");
+    CT one, zero;
+    one.x = 1; one.y = 0;
+    zero.x = 0; zero.y = 0;
+    CBCHK(blas_gemv_sb(c->blas, CUBLAS_OP_C, (int)ld, moments, &one, left,
+                       (int)lda, (long long)ld, R, (long long)ld, &zero,
+                       dmu + (n - 1), moments, (long long)moments * moments,
+                       ncols));
+    return 0;
 }
 
 static cublasStatus_t blas_gemm(cublasHandle_t h, cublasOperation_t ta,
@@ -1473,18 +1432,22 @@ static int step_apply_hoh(rsrec_ctx *c, const CT *bare, const CT *bare_imp,
 }
 
 /* Velocity apply with hoh orthogonalisation, mirroring velo_hoh_vec_matmul:
- *   out = v*x - vo*(h_bare*x)
+ *   out = v*x - (h*O)*(v*x) - vo*(h_bare*x),  with h*O the eeo blocks
  * vo carries the on-site block already zeroed at upload (velo_hoh applies vo
  * off-site only). Velocity operators are UNSCALED (inva=1, bsc=0), like the
  * non-hoh velocity apply. Reuses step_apply entirely (no new kernel); `tmp`
  * is caller-provided (nfield) scratch. */
 template <class CT, class RT>
 static int step_velo_hoh(rsrec_ctx *c, const CT *v_op, const CT *vo_op,
-                         const CT *bare, const CT *bare_imp, CT *tmp,
-                         const CT *x1, CT *y, int nrhs) {
-    /* out = v*x1 */
-    if (step_apply<CT, RT>(c, v_op, nullptr, 0, x1, nullptr, y, nrhs,
+                         const CT *bare, const CT *bare_imp, const CT *eeo,
+                         const CT *eeo_imp, CT *tmp, const CT *x1, CT *y,
+                         int nrhs) {
+    /* tmp = v*x1 */
+    if (step_apply<CT, RT>(c, v_op, nullptr, 0, x1, nullptr, tmp, nrhs,
                            (RT)1, (RT)0, (RT)1, (RT)0)) return 1;
+    /* out = -(h*O)*tmp + tmp, the (h*O)*(v*x1) term incl. the on-site block */
+    if (step_apply<CT, RT>(c, eeo, eeo_imp, c->nmax > 0, tmp, tmp, y, nrhs,
+                           (RT)-1, (RT)1, (RT)1, (RT)0)) return 1;
     /* tmp = h_bare*x1 */
     if (step_apply<CT, RT>(c, bare, bare_imp, c->nmax > 0, x1, nullptr, tmp, nrhs,
                            (RT)1, (RT)0, (RT)1, (RT)0)) return 1;
@@ -2746,10 +2709,9 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
                         const CT *va, const CT *vb,
                         const CT *h_bare, const CT *h_bare_imp,
                         const CT *h_eeo, const CT *h_eeo_imp, const CT *h_hons,
-                        const CT *voa, const CT *vob, bool retain_device,
-                        bool download_host, int trace_index) {
+                        const CT *voa, const CT *vob) {
     const int nb = c->nb;
-    const size_t bb = (size_t)nb * nb, nf = fieldsz(c);
+    const size_t nf = fieldsz(c);
     const size_t ld = (size_t)nb * c->kk;
     const int nrhs = nb * nstates;
     const size_t nfield = nf * (size_t)nstates;
@@ -2768,7 +2730,7 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
     CT *ho = static_cast<CT *>(ws->ho);
     CT *vtmp = static_cast<CT *>(ws->vtmp);
     zc *stage = static_cast<zc *>(ws->stage);
-    CUCHK(cudaMemset(dmu, 0, bb * (size_t)lld * lld * nstates * sizeof(CT)));
+    CUCHK(cudaMemset(dmu, 0, (size_t)nb * lld * lld * nstates * sizeof(CT)));
 
     /* H~ apply (Chebyshev recurrence operator), hoh-aware. */
     auto matvec = [&](const CT *x1, const CT *x0, CT *yv, RT al, RT be) -> int {
@@ -2783,13 +2745,11 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
     auto velo = [&](const CT *v_op, const CT *vo_op, const CT *x1, CT *yv) -> int {
         if (do_hoh)
             return step_velo_hoh<CT, RT>(c, v_op, vo_op, h_bare, h_bare_imp,
-                                         vtmp, x1, yv, nrhs);
+                                         h_eeo, h_eeo_imp, vtmp, x1, yv, nrhs);
         return step_apply<CT, RT>(c, v_op, nullptr, 0, x1, nullptr, yv, nrhs,
                                   (RT)1, (RT)0, (RT)1, (RT)0);
     };
 
-    const CT one = {(RT)1, (RT)0};
-    const CT zero = {(RT)0, (RT)0};
     const int tpb = 256;
     const double h2d_start = host_seconds();
     CUCHK(cudaMemcpy(stage, psiref_h, nfield * sizeof(zc), cudaMemcpyHostToDevice));
@@ -2828,37 +2788,19 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
             CT *t = v0; v0 = v1; v1 = v2; v2 = t;
         }
         if (velo(va, voa, v1, R)) return 1;        /* R = V_a v_n */
-        /* left is m-major, with each m block containing all B states;
-         * R is state-major.  Keep the existing efficient m-batched GEMM
-         * and issue one strided-batched call per state so both operands and
-         * the Fortran (n,m,state) output layout have constant strides. */
-        const size_t per_state_mu = bb * (size_t)lld * lld;
-        for (int s = 0; s < nstates; ++s)
-            CBCHK(blas_gemm_sb(c->blas, CUBLAS_OP_C, CUBLAS_OP_N, nb, nb, (int)ld,
-                               &one, left + (size_t)s * nf, (int)ld,
-                               (long long)nfield,
-                               R + (size_t)s * nf, (int)ld, 0,
-                               &zero, dmu + (size_t)s * per_state_mu +
-                                      bb * (size_t)(n - 1), nb,
-                               (long long)bb * lld, lld));
+        if (diagonal_moments<CT>(c, left, nfield, R, ld, lld, nrhs, n, dmu))
+            return 1;
     }
 
     /* The device recurrence/contractions are the numerical moment stage.
      * Keep the final synchronous copy separate so the transport profile can
      * distinguish arithmetic from host/device traffic. */
     CUCHK(cudaDeviceSynchronize());
-    if (retain_device) {
-        const size_t per_state_mu = bb * (size_t)lld * lld;
-        for (int s = 0; s < nstates; ++s)
-            if (retain_transport_diagonal(c, dmu + (size_t)s * per_state_mu,
-                                          lld, trace_index + s)) return 1;
-    }
     const double d2h_start = host_seconds();
     c->stoch_cheb_s += d2h_start - cheb_start;
-    if (!download_host) return 0;
     /* copy moments back, widening to cplx (fp64) for the Fortran side. */
     std::vector<CT> &h = stochastic_host_moments(ws, static_cast<CT *>(nullptr));
-    h.resize(bb * (size_t)lld * lld * nstates);
+    h.resize((size_t)nb * lld * lld * nstates);
     CUCHK(cudaMemcpy(h.data(), dmu, h.size() * sizeof(CT),
                      cudaMemcpyDeviceToHost));
     c->stoch_d2h_s += host_seconds() - d2h_start;
@@ -2872,168 +2814,29 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
 }
 
 /* --------------------------------------------------------------------------
- * API: stochastic conductivity moments. Dispatch fp32/fp64 x hoh over the
- * block-ELL engine; the structured/FFT backend keeps the original fp64
- * step64-based path (ee-only, non-hoh).
+ * API: stochastic conductivity moments of nstates reference states, run as
+ * one RHS block on the block-ELL engine (fp32/fp64 x hoh). psiref holds
+ * nstates consecutive Fortran (nb,nb,kk) states; mu receives nstates
+ * consecutive (lld,lld,nb) complex-double diagonal moment arrays.
  * ------------------------------------------------------------------------ */
-static int stochastic_moments_impl(rsrec_ctx *c, const void *psiref_,
-                                   int lld, double a, double b, void *mu_,
-                                   bool retain_device, bool download_host,
-                                   int trace_index) {
+extern "C" int rsrec_stochastic_moments(rsrec_ctx *c, const void *psiref_,
+                                        int nstates, int lld, double a,
+                                        double b, void *mu_) {
+    if (!c || !psiref_ || !mu_) FAIL("stochastic_moments: null argument");
     if (!c->have_h) FAIL("stochastic_moments: Hamiltonian not set");
     if (!c->have_v) FAIL("stochastic_moments: velocity operators not set");
+    if (nstates < 1) FAIL("stochastic_moments: nstates must be positive");
+    if (c->use_struct)
+        FAIL("stochastic_moments: the structured backend is not supported");
     if (c->have_hoh && !c->have_vo)
         FAIL("stochastic_moments: hoh active but velocity ortho (vo) not set");
-    if (download_host && !mu_)
-        FAIL("stochastic_moments: host moment output is required when download_host is enabled");
 
     c->stoch_h2d_s = 0.0;
     c->stoch_cheb_s = 0.0;
     c->stoch_d2h_s = 0.0;
     c->stoch_conversion_s = 0.0;
-    c->stoch_mu_pack_s = 0.0;
     c->stoch_h2d_bytes = 0;
     c->stoch_d2h_bytes = 0;
-    c->stoch_mu_pack_bytes = 0;
-
-    if (!c->use_struct) {
-        if (c->have_hoh) {
-            if (c->cheb_prec == 0) {
-                if (ensure_f32_hoh(c)) return 1;
-                if (ensure_f32_velocity(c)) return 1;
-                return stoch_engine_batch<fc, float>(
-                    c, psiref_, 1, lld, (float)(1.0 / a), (float)b, mu_,
-                    c->f_ee_bare, c->f_hall_bare, c->f_va, c->f_vb,
-                    c->f_ee_bare, c->f_hall_bare, c->f_eeo, c->f_hallo,
-                    c->f_hons, c->f_voa, c->f_vob, retain_device,
-                    download_host, trace_index);
-            }
-            return stoch_engine_batch<zc, double>(
-                c, psiref_, 1, lld, 1.0 / a, b, mu_,
-                c->d_ee_bare, c->d_hall_bare, c->d_va, c->d_vb,
-                c->d_ee_bare, c->d_hall_bare, c->d_eeo, c->d_hallo, c->d_hons,
-                c->d_voa, c->d_vob, retain_device, download_host, trace_index);
-        }
-        if (c->cheb_prec == 0) {
-            if (ensure_f32_ham(c, a, b)) return 1;
-            if (ensure_f32_velocity(c)) return 1;
-            return stoch_engine_batch<fc, float>(
-                c, psiref_, 1, lld, 1.0f, 0.0f, mu_, c->f_ee, c->f_hall,
-                c->f_va, c->f_vb, nullptr, nullptr, nullptr, nullptr, nullptr,
-                nullptr, nullptr, retain_device, download_host, trace_index);
-        }
-        return stoch_engine_batch<zc, double>(
-            c, psiref_, 1, lld, 1.0 / a, b, mu_, c->d_ee, c->d_hall,
-            c->d_va, c->d_vb, nullptr, nullptr, nullptr, nullptr, nullptr,
-            nullptr, nullptr, retain_device, download_host, trace_index);
-    }
-
-    /* --- structured/FFT backend: original fp64 step64 path (non-hoh) ----- */
-    const int nb = c->nb;
-    const size_t bb = (size_t)nb * nb, nf = fieldsz(c);
-    const size_t ld = (size_t)nb * c->kk;
-
-    if (ensure_structured_stochastic_workspace(c, lld)) return 1;
-    auto *ws = &c->stoch_workspace;
-    zc *left = static_cast<zc *>(ws->left);
-    zc *dmu = static_cast<zc *>(ws->dmu);
-    zc *R = static_cast<zc *>(ws->R);
-    CUCHK(cudaMemset(dmu, 0, bb * (size_t)lld * lld * sizeof(zc)));
-
-    zc *w0 = c->d_s0, *w1 = c->d_s1, *w2 = c->d_s2, *tmp = c->d_s3;
-    const int tpb = 256;
-    const int nbl = (int)((nf + tpb - 1) / tpb);
-    const double h2d_start = host_seconds();
-    CUCHK(cudaMemcpy(R, psiref_, nf * sizeof(zc), cudaMemcpyHostToDevice));
-    c->stoch_h2d_s = host_seconds() - h2d_start;
-    c->stoch_h2d_bytes = (long long)(nf * sizeof(zc));
-    const double cheb_start = host_seconds();
-    k_pack<zc><<<nbl, tpb>>>(nf, nb, nb, c->kk, ld, R, w1);
-    CUCHK(cudaGetLastError());
-
-    CUCHK(cudaMemcpy(left, w1, nf * sizeof(zc), cudaMemcpyDeviceToDevice));
-    for (int m = 2; m <= lld; ++m) {
-        if (m == 2) {
-            zc *t = w0; w0 = w1; w1 = t;
-            if (step64(c, 0, w0, nullptr, w1, tmp, nb, 1.0, 0.0, 1.0 / a, b))
-                return 1;
-        } else {
-            if (step64(c, 0, w1, w0, w2, tmp, nb, 2.0, -1.0, 1.0 / a, b))
-                return 1;
-            zc *t = w0; w0 = w1; w1 = w2; w2 = t;
-        }
-        CUCHK(cudaMemcpy(left + (size_t)(m - 1) * nf, w1, nf * sizeof(zc),
-                         cudaMemcpyDeviceToDevice));
-    }
-
-    if (step64(c, 2, left, nullptr, w0, tmp, nb, 1.0, 0.0, 1.0, 0.0))
-        return 1;
-    zc *v0 = w0, *v1 = w1, *v2 = w2;
-    for (int n = 1; n <= lld; ++n) {
-        if (n == 1) {
-            CUCHK(cudaMemcpy(v1, v0, nf * sizeof(zc), cudaMemcpyDeviceToDevice));
-        } else if (n == 2) {
-            CUCHK(cudaMemcpy(v0, v1, nf * sizeof(zc), cudaMemcpyDeviceToDevice));
-            if (step64(c, 0, v0, nullptr, v1, tmp, nb, 1.0, 0.0, 1.0 / a, b))
-                return 1;
-        } else {
-            if (step64(c, 0, v1, v0, v2, tmp, nb, 2.0, -1.0, 1.0 / a, b))
-                return 1;
-            zc *t = v0; v0 = v1; v1 = v2; v2 = t;
-        }
-        if (step64(c, 1, v1, nullptr, R, tmp, nb, 1.0, 0.0, 1.0, 0.0))
-            return 1;
-        CBCHK(blas_gemm_sb(c->blas, CUBLAS_OP_C, CUBLAS_OP_N, nb, nb, (int)ld,
-                           &Z_ONE, left, (int)ld, (long long)nf,
-                           R, (int)ld, 0,
-                           &Z_ZERO, dmu + bb * (size_t)(n - 1), nb,
-                           (long long)bb * lld, lld));
-    }
-    CUCHK(cudaDeviceSynchronize());
-    if (retain_device && retain_transport_diagonal(c, dmu, lld, trace_index))
-        return 1;
-    const double d2h_start = host_seconds();
-    c->stoch_cheb_s = d2h_start - cheb_start;
-    if (!download_host) return 0;
-    CUCHK(cudaMemcpy(mu_, dmu, bb * (size_t)lld * lld * sizeof(zc),
-                     cudaMemcpyDeviceToHost));
-    c->stoch_d2h_s = host_seconds() - d2h_start;
-    c->stoch_d2h_bytes = (long long)(bb * (size_t)lld * lld * sizeof(zc));
-    return 0;
-}
-
-/* Batched random-vector transport request. The block-ELL backend accepts the
- * independent states as one RHS block; the structured FFT backend remains a
- * scalar-B=1 route because its stencil plan is intentionally restricted to
- * nb current columns. */
-static int stochastic_moments_batch_impl(rsrec_ctx *c, const void *psiref_,
-                                         int nstates, int lld, double a,
-                                         double b, void *mu_,
-                                         bool retain_device, bool download_host,
-                                         int trace_index) {
-    if (!c->have_h) FAIL("stochastic_moments_batch: Hamiltonian not set");
-    if (!c->have_v) FAIL("stochastic_moments_batch: velocity operators not set");
-    if (nstates < 1) FAIL("stochastic_moments_batch: nstates must be positive");
-    if (retain_device && trace_index < 1)
-        FAIL("stochastic_moments_batch: trace index must be positive");
-    if (download_host && !mu_)
-        FAIL("stochastic_moments_batch: host moment output is required when download_host is enabled");
-    if (c->use_struct && nstates != 1)
-        FAIL("stochastic_moments_batch: structured backend supports only B=1");
-    if (c->have_hoh && !c->have_vo)
-        FAIL("stochastic_moments_batch: hoh active but velocity ortho (vo) not set");
-    if (c->use_struct)
-        return stochastic_moments_impl(c, psiref_, lld, a, b, mu_, retain_device,
-                                       download_host, trace_index);
-
-    c->stoch_h2d_s = 0.0;
-    c->stoch_cheb_s = 0.0;
-    c->stoch_d2h_s = 0.0;
-    c->stoch_conversion_s = 0.0;
-    c->stoch_mu_pack_s = 0.0;
-    c->stoch_h2d_bytes = 0;
-    c->stoch_d2h_bytes = 0;
-    c->stoch_mu_pack_bytes = 0;
 
     if (c->have_hoh) {
         if (c->cheb_prec == 0) {
@@ -3042,82 +2845,35 @@ static int stochastic_moments_batch_impl(rsrec_ctx *c, const void *psiref_,
                 c, psiref_, nstates, lld, (float)(1.0 / a), (float)b, mu_,
                 c->f_ee_bare, c->f_hall_bare, c->f_va, c->f_vb,
                 c->f_ee_bare, c->f_hall_bare, c->f_eeo, c->f_hallo,
-                c->f_hons, c->f_voa, c->f_vob, retain_device,
-                download_host, trace_index);
+                c->f_hons, c->f_voa, c->f_vob);
         }
         return stoch_engine_batch<zc, double>(
             c, psiref_, nstates, lld, 1.0 / a, b, mu_,
             c->d_ee_bare, c->d_hall_bare, c->d_va, c->d_vb,
             c->d_ee_bare, c->d_hall_bare, c->d_eeo, c->d_hallo, c->d_hons,
-            c->d_voa, c->d_vob, retain_device, download_host, trace_index);
+            c->d_voa, c->d_vob);
     }
     if (c->cheb_prec == 0) {
         if (ensure_f32_ham(c, a, b) || ensure_f32_velocity(c)) return 1;
         return stoch_engine_batch<fc, float>(
             c, psiref_, nstates, lld, 1.0f, 0.0f, mu_, c->f_ee, c->f_hall,
             c->f_va, c->f_vb, nullptr, nullptr, nullptr, nullptr, nullptr,
-            nullptr, nullptr, retain_device, download_host, trace_index);
+            nullptr, nullptr);
     }
     return stoch_engine_batch<zc, double>(
         c, psiref_, nstates, lld, 1.0 / a, b, mu_, c->d_ee, c->d_hall,
         c->d_va, c->d_vb, nullptr, nullptr, nullptr, nullptr, nullptr,
-        nullptr, nullptr, retain_device, download_host, trace_index);
-}
-
-extern "C" int rsrec_stochastic_moments(rsrec_ctx *c, const void *psiref,
-                                        int lld, double a, double b,
-                                        void *mu_nm) {
-    return stochastic_moments_impl(c, psiref, lld, a, b, mu_nm,
-                                   false, true, 0);
-}
-
-extern "C" int rsrec_stochastic_moments_resident(
-    rsrec_ctx *c, const void *psiref, int lld, double a, double b,
-    int trace_index, int download_host, void *mu_nm) {
-    return stochastic_moments_impl(c, psiref, lld, a, b, mu_nm,
-                                   true, download_host != 0, trace_index);
-}
-
-extern "C" int rsrec_stochastic_moments_resident_batch(
-    rsrec_ctx *c, const void *psiref, int nstates, int lld, double a,
-    double b, int trace_index, int download_host, void *mu_nm) {
-    return stochastic_moments_batch_impl(c, psiref, nstates, lld, a, b, mu_nm,
-                                         true, download_host != 0, trace_index);
-}
-
-extern "C" int rsrec_clear_resident_moments(rsrec_ctx *c) {
-    if (!c) FAIL("clear_resident_moments: null context");
-    clear_resident_moments(c);
-    return 0;
-}
-
-extern "C" int rsrec_resident_count(rsrec_ctx *c, int *count) {
-    if (!c || !count) FAIL("resident_count: null argument");
-    *count = 0;
-    for (const auto &entry : c->resident_moments)
-        if (entry.u) ++*count;
-    return 0;
-}
-
-extern "C" int rsrec_resident_bytes(rsrec_ctx *c, long long *bytes) {
-    if (!c || !bytes) FAIL("resident_bytes: null argument");
-    *bytes = 0;
-    for (const auto &entry : c->resident_moments)
-        if (entry.u) *bytes += static_cast<long long>(entry.bytes);
-    return 0;
+        nullptr, nullptr);
 }
 
 extern "C" int rsrec_stochastic_profile(rsrec_ctx *c, double *h2d_seconds,
                                          double *cheb_seconds,
                                          double *d2h_seconds,
                                          double *conversion_seconds,
-                                         double *mu_pack_seconds,
                                          long long *h2d_bytes,
-                                         long long *d2h_bytes,
-                                         long long *mu_pack_bytes) {
+                                         long long *d2h_bytes) {
     if (!c || !h2d_seconds || !cheb_seconds || !d2h_seconds ||
-        !conversion_seconds || !mu_pack_seconds || !h2d_bytes ||
-        !d2h_bytes || !mu_pack_bytes) {
+        !conversion_seconds || !h2d_bytes || !d2h_bytes) {
         g_err = "stochastic_profile: null argument";
         return 1;
     }
@@ -3125,265 +2881,9 @@ extern "C" int rsrec_stochastic_profile(rsrec_ctx *c, double *h2d_seconds,
     *cheb_seconds = c->stoch_cheb_s;
     *d2h_seconds = c->stoch_d2h_s;
     *conversion_seconds = c->stoch_conversion_s;
-    *mu_pack_seconds = c->stoch_mu_pack_s;
     *h2d_bytes = c->stoch_h2d_bytes;
     *d2h_bytes = c->stoch_d2h_bytes;
-    *mu_pack_bytes = c->stoch_mu_pack_bytes;
     return 0;
-}
-
-/* --------------------------------------------------------------------------
- * GPU tiled Gamma*mu reconstruction.
- * The host prepares only the one-dimensional basis for the current energy
- * tile. Gamma itself is filled on device and is never materialized at full
- * (NE,M,M) size. The retained U matrices use the validated q=n+(m-1)M
- * flattening and are consumed directly by cuBLAS GEMM.
- * ------------------------------------------------------------------------ */
-template <class CT>
-static CT host_complex(double re, double im);
-template <>
-zc host_complex<zc>(double re, double im) {
-    return make_cuDoubleComplex(re, im);
-}
-template <>
-fc host_complex<fc>(double re, double im) {
-    return make_cuFloatComplex((float)re, (float)im);
-}
-
-template <class CT, class RT>
-__global__ void k_fill_transport_gamma(int n_energy, int moments,
-                                       const RT *__restrict__ denom,
-                                       const CT *__restrict__ cn,
-                                       const CT *__restrict__ cm,
-                                       const RT *__restrict__ weights,
-                                       const RT *__restrict__ cheb,
-                                       CT *__restrict__ gamma) {
-    const size_t K = (size_t)moments * moments;
-    const size_t total = (size_t)n_energy * K;
-    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= total) return;
-    const int e = (int)(i / K);
-    const size_t q = i - (size_t)e * K;
-    const int n = (int)(q % (size_t)moments);
-    const int m = (int)(q / (size_t)moments);
-    CT value = czero_v<CT>();
-    CT tm = czero_v<CT>();
-    CT tn = czero_v<CT>();
-    tm.x = cheb[(size_t)e + (size_t)n_energy * m];
-    tn.x = cheb[(size_t)e + (size_t)n_energy * n];
-    value = cfma(cn[(size_t)e + (size_t)n_energy * n],
-                 tm, value);
-    value = cfma(cm[(size_t)e + (size_t)m * n_energy],
-                 tn, value);
-    const RT scale = weights[n] * weights[m] / denom[e];
-    value.x *= scale;
-    value.y *= scale;
-    /* cuBLAS consumes Gamma as column-major (energy rows, q columns). */
-    gamma[(size_t)e + (size_t)n_energy * q] = value;
-}
-
-template <class CT, class RT>
-static int reconstruct_transport_impl(rsrec_ctx *c, const double *energy,
-                                      int n_energy, int moments, double a,
-                                      double b, double factor, int ntrace,
-                                      int energy_block, void *c_out,
-                                      double *gamma_seconds,
-                                      double *gamma_basis_seconds,
-                                      double *gamma_fill_seconds,
-                                      double *gemm_seconds,
-                                      double *result_d2h_seconds,
-                                      long long *gamma_h2d_bytes,
-                                      long long *gamma_block_bytes,
-                                      long long *result_d2h_bytes,
-                                      int *actual_energy_block) {
-    if (!c->have_h || !energy || !c_out) FAIL("reconstruct_conductivity: null input");
-    if (n_energy < 1 || moments < 1 || ntrace < 1)
-        FAIL("reconstruct_conductivity: invalid dimensions");
-    if (c->resident_moments.empty() ||
-        moments != c->resident_moments.front().moments)
-        FAIL("reconstruct_conductivity: resident moment order mismatch");
-    if ((int)c->resident_moments.size() < ntrace)
-        FAIL("reconstruct_conductivity: requested trace is not resident");
-    for (int t = 0; t < ntrace; ++t) {
-        const auto &entry = c->resident_moments[(size_t)t];
-        if (!entry.u || entry.moments != moments ||
-            entry.precision != c->cheb_prec)
-            FAIL("reconstruct_conductivity: invalid resident moment token");
-    }
-
-    int requested = energy_block;
-    if (requested <= 0) {
-        const char *env = std::getenv("RSLMTO_KPM_GPU_BE");
-        requested = env ? std::atoi(env) : 64;
-    }
-    if (requested < 1) requested = 64;
-    requested = std::min(requested, n_energy);
-
-    size_t freeb = 0, totalb = 0;
-    CUCHK(cudaMemGetInfo(&freeb, &totalb));
-    const size_t K = (size_t)moments * moments;
-    const size_t bytes_per_energy = K * sizeof(CT) +
-                                    2 * (size_t)moments * sizeof(CT) +
-                                    3 * sizeof(RT);
-    const size_t fixed = K * (size_t)c->nb * sizeof(CT) * (size_t)ntrace +
-                         K * (size_t)c->nb * sizeof(CT) +
-                         (size_t)c->nb * (size_t)requested * sizeof(CT);
-    if (freeb <= fixed + 1 || bytes_per_energy == 0)
-        FAIL("reconstruct_conductivity: insufficient device memory");
-    const size_t safe = (freeb - fixed) * 8 / 10;
-    const int fit = (int)std::max<size_t>(1, safe / bytes_per_energy);
-    const int block = std::min(requested, std::min(n_energy, fit));
-    if (block < 1) FAIL("reconstruct_conductivity: Gamma tile does not fit");
-    *actual_energy_block = block;
-
-    CT *d_cn = nullptr, *d_cm = nullptr;
-    RT *d_cheb = nullptr, *d_denom = nullptr, *d_weights = nullptr;
-    CT *d_gamma = nullptr, *d_c = nullptr;
-    const size_t basis_bytes = (size_t)block * moments * sizeof(CT);
-    const size_t real_bytes = (size_t)block * sizeof(RT);
-    const size_t gamma_bytes = (size_t)block * K * sizeof(CT);
-    const size_t c_bytes = (size_t)block * c->nb * sizeof(CT);
-    if (cudaMalloc(&d_cn, basis_bytes) || cudaMalloc(&d_cm, basis_bytes) ||
-        cudaMalloc(&d_cheb, (size_t)block * moments * sizeof(RT)) ||
-        cudaMalloc(&d_denom, real_bytes) ||
-        cudaMalloc(&d_weights, (size_t)moments * sizeof(RT)) ||
-        cudaMalloc(&d_gamma, gamma_bytes) || cudaMalloc(&d_c, c_bytes))
-        FAIL("reconstruct_conductivity: Gamma workspace allocation failed");
-
-    std::vector<CT> h_cn((size_t)block * moments), h_cm((size_t)block * moments);
-    std::vector<RT> h_cheb((size_t)block * moments);
-    std::vector<RT> h_denom(block), h_weights(moments);
-    const double lorentz_den = std::sinh(6.0);
-    for (int n = 0; n < moments; ++n) {
-        const double theta = 6.0 * (1.0 - (double)n / moments);
-        h_weights[n] = (RT)(std::sinh(theta) / lorentz_den);
-        if (n == 0) h_weights[n] *= (RT)0.5;
-    }
-
-    *gamma_seconds = 0.0;
-    *gamma_basis_seconds = 0.0;
-    *gamma_fill_seconds = 0.0;
-    *gemm_seconds = 0.0;
-    *result_d2h_seconds = 0.0;
-    *gamma_h2d_bytes = 0;
-    *gamma_block_bytes = (long long)gamma_bytes;
-    *result_d2h_bytes = 0;
-
-    const int tpb = 256;
-    std::vector<CT> h_c(c_bytes / sizeof(CT));
-    for (int e0 = 0; e0 < n_energy; e0 += block) {
-        const int be = std::min(block, n_energy - e0);
-        const double basis_start = host_seconds();
-        for (int ie = 0; ie < be; ++ie) {
-            const double w = (energy[e0 + ie] - b) / a;
-            const double sx = std::sqrt(1.0 - w * w);
-            const double ax = std::acos(w);
-            h_denom[ie] = (RT)((1.0 - w * w) * (1.0 - w * w));
-            double tn0 = 1.0, tn1 = w;
-            for (int n = 0; n < moments; ++n) {
-                const double order = (double)n;
-                const std::complex<double> cn =
-                    std::complex<double>(w, -order * sx) *
-                    std::exp(std::complex<double>(0.0, order * ax));
-                const std::complex<double> cm =
-                    std::complex<double>(w, order * sx) *
-                    std::exp(std::complex<double>(0.0, -order * ax));
-                h_cn[ie + (size_t)be * n] = host_complex<CT>(cn.real(), cn.imag());
-                h_cm[ie + (size_t)be * n] = host_complex<CT>(cm.real(), cm.imag());
-                const double tv = n == 0 ? tn0 : (n == 1 ? tn1 : 0.0);
-                if (n >= 2) {
-                    /* Build T_n without changing the production recurrence. */
-                    double ta = tn0, tb = tn1, tc = 0.0;
-                    for (int j = 2; j <= n; ++j) {
-                        tc = 2.0 * w * tb - ta;
-                        ta = tb; tb = tc;
-                    }
-                    h_cheb[ie + (size_t)be * n] = (RT)tc;
-                } else {
-                    h_cheb[ie + (size_t)be * n] = (RT)tv;
-                }
-            }
-        }
-        const double basis_elapsed = host_seconds() - basis_start;
-        *gamma_basis_seconds += basis_elapsed;
-        *gamma_seconds += basis_elapsed;
-
-        const double h2d_start = host_seconds();
-        CUCHK(cudaMemcpy(d_cn, h_cn.data(), (size_t)be * moments * sizeof(CT),
-                         cudaMemcpyHostToDevice));
-        CUCHK(cudaMemcpy(d_cm, h_cm.data(), (size_t)be * moments * sizeof(CT),
-                         cudaMemcpyHostToDevice));
-        CUCHK(cudaMemcpy(d_cheb, h_cheb.data(), (size_t)be * moments * sizeof(RT),
-                         cudaMemcpyHostToDevice));
-        CUCHK(cudaMemcpy(d_denom, h_denom.data(), (size_t)be * sizeof(RT),
-                         cudaMemcpyHostToDevice));
-        CUCHK(cudaMemcpy(d_weights, h_weights.data(), (size_t)moments * sizeof(RT),
-                         cudaMemcpyHostToDevice));
-        *gamma_h2d_bytes += (long long)((2 * (size_t)be * moments * sizeof(CT)) +
-                                        ((size_t)be * moments + (size_t)be + (size_t)moments) * sizeof(RT));
-        *gamma_seconds += host_seconds() - h2d_start;
-
-        const double fill_start = host_seconds();
-        k_fill_transport_gamma<CT, RT><<<(int)(((size_t)be * K + tpb - 1) / tpb), tpb>>>(
-            be, moments, d_denom, d_cn, d_cm, d_weights, d_cheb, d_gamma);
-        CUCHK(cudaGetLastError());
-        CUCHK(cudaDeviceSynchronize());
-        const double fill_elapsed = host_seconds() - fill_start;
-        *gamma_fill_seconds += fill_elapsed;
-        *gamma_seconds += fill_elapsed;
-
-        for (int t = 0; t < ntrace; ++t) {
-            const CT alpha = host_complex<CT>(factor, 0.0);
-            const CT zero = host_complex<CT>(0.0, 0.0);
-            const double gemm_start = host_seconds();
-            CBCHK(blas_gemm(c->blas, CUBLAS_OP_N, CUBLAS_OP_N, be, c->nb,
-                            (int)K, &alpha, d_gamma, be,
-                            static_cast<const CT *>(c->resident_moments[t].u),
-                            (int)K, &zero, d_c, be));
-            CUCHK(cudaDeviceSynchronize());
-            *gemm_seconds += host_seconds() - gemm_start;
-
-            const double d2h_start = host_seconds();
-            const size_t c_block_bytes = (size_t)be * c->nb * sizeof(CT);
-            CUCHK(cudaMemcpy(h_c.data(), d_c, c_block_bytes,
-                             cudaMemcpyDeviceToHost));
-            *result_d2h_seconds += host_seconds() - d2h_start;
-            *result_d2h_bytes += (long long)c_block_bytes;
-            CT *out = static_cast<CT *>(c_out);
-            for (int col = 0; col < c->nb; ++col)
-                for (int ie = 0; ie < be; ++ie)
-                    out[(size_t)(e0 + ie) + (size_t)n_energy *
-                        (col + (size_t)c->nb * t)] = h_c[ie + (size_t)be * col];
-        }
-    }
-    cudaFree(d_cn); cudaFree(d_cm); cudaFree(d_cheb); cudaFree(d_denom);
-    cudaFree(d_weights); cudaFree(d_gamma); cudaFree(d_c);
-    return 0;
-}
-
-extern "C" int rsrec_reconstruct_conductivity(
-    rsrec_ctx *c, const double *energy, int n_energy, int moments, double a,
-    double b, double factor, int ntrace, int energy_block, void *c_out,
-    double *gamma_seconds, double *gamma_basis_seconds,
-    double *gamma_fill_seconds, double *gemm_seconds,
-    double *result_d2h_seconds, long long *gamma_h2d_bytes,
-    long long *gamma_block_bytes, long long *result_d2h_bytes,
-    int *actual_energy_block) {
-    if (!c || !gamma_seconds || !gamma_basis_seconds || !gamma_fill_seconds ||
-        !gemm_seconds || !result_d2h_seconds || !gamma_h2d_bytes ||
-        !gamma_block_bytes || !result_d2h_bytes || !actual_energy_block)
-        FAIL("reconstruct_conductivity: null output");
-    if (c->cheb_prec == 0)
-        return reconstruct_transport_impl<fc, float>(
-            c, energy, n_energy, moments, a, b, factor, ntrace, energy_block,
-            c_out, gamma_seconds, gamma_basis_seconds, gamma_fill_seconds,
-            gemm_seconds, result_d2h_seconds, gamma_h2d_bytes,
-            gamma_block_bytes, result_d2h_bytes, actual_energy_block);
-    return reconstruct_transport_impl<zc, double>(
-        c, energy, n_energy, moments, a, b, factor, ntrace, energy_block,
-        c_out, gamma_seconds, gamma_basis_seconds, gamma_fill_seconds,
-        gemm_seconds, result_d2h_seconds, gamma_h2d_bytes,
-        gamma_block_bytes, result_d2h_bytes, actual_energy_block);
 }
 
 /* --------------------------------------------------------------------------

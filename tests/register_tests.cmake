@@ -318,6 +318,7 @@ if(RUN_UNIT_TESTS)
   add_fortran_unit_test(UnitBsfSumRule quick SOURCES ${TestDIR}/unit/test_bsf_sumrule.f90)
   add_fortran_unit_test(UnitMomentKernel quick SOURCES ${TestDIR}/unit/test_moment_kernel.f90)
   add_fortran_unit_test(UnitKpmTransport quick SOURCES ${TestDIR}/unit/test_kpm_transport.f90 LABELS transport kpm)
+  add_fortran_unit_test(UnitVelocityCommutator quick SOURCES ${TestDIR}/unit/test_velocity_commutator.f90 LABELS transport kpm)
   add_fortran_unit_test(UnitMadl2dExhGuard quick SOURCES ${TestDIR}/unit/test_madl2d_exh_guard.f90 LABELS electrostatics)
   # This test also inspects the madl2d source, so that the corrected overflow guard cannot silently regress.
   target_compile_definitions(UnitMadl2dExhGuard PRIVATE

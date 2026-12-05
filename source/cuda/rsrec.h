@@ -73,7 +73,7 @@ int rsrec_set_hamiltonian(rsrec_ctx *ctx, const void *ee, const void *hall,
  * Same neighbour structure as ee, per-type, no lsham term:
  * v_a, v_b: (nb, nb, nnmax, ntype) complex(rp).
  * vo_a, vo_b: velocity orthogonalisation operators for the hoh velocity apply
- *   (out = v*psi - vo*(h_bare*psi)); pass NULL to disable. On-site shell-1 of
+ *   (out = v*psi - (h*O)*(v*psi) - vo*(h_bare*psi)); pass NULL to disable. On-site shell-1 of
  *   vo is zeroed on upload to match velo_hoh_vec_matmul. */
 int rsrec_set_velocity(rsrec_ctx *ctx, const void *v_a, const void *v_b,
                        const void *vo_a, const void *vo_b);
@@ -251,56 +251,19 @@ int rsrec_block_lanczos_targets(rsrec_ctx *ctx, const void *psi0, int lld,
 int rsrec_scalar_lanczos(rsrec_ctx *ctx, int site_j, int lld,
                          double *a_out, double *b2_out);
 
-/* Stochastic / conductivity Chebyshev moment matrix, mirrors the non-hoh
- * path of compute_moments_stochastic for one reference state:
+/* Stochastic / conductivity Chebyshev moments, mirrors
+ * compute_moments_stochastic for nstates reference states (one RHS block):
  *   left  : T_{m-1}(H~) |psiref>                       m = 1..lld
  *   right : v_a T_{n-1}(H~) v_b |psiref>               n = 1..lld
- *   mu_nm(:,:,n,m) = sum_k  left_m(k)^H right_n(k)
- *   psiref: (nb, nb, kk),  mu_nm: (nb, nb, lld, lld)
- * Memory: keeps all lld left states resident (lld*kk*nb*nb*16 bytes). The
- * left/moment/recurrence workspace is context-owned and grows monotonically,
- * so repeated traces do not repeat the cudaMalloc/cudaFree cycle; it is
- * released by rsrec_destroy().                                              */
-int rsrec_stochastic_moments(rsrec_ctx *ctx, const void *psiref, int lld,
-                             double a, double b, void *mu_nm);
-
-/* Optimized transport moment request. The backend retains only the diagonal
- * packed U(K,nb) representation on device, indexed by trace_index. If
- * download_host is non-zero the canonical full mu_nm output is also filled;
- * otherwise the full-moment D2H is deliberately avoided. */
-int rsrec_stochastic_moments_resident(rsrec_ctx *ctx, const void *psiref,
-                                      int lld, double a, double b,
-                                      int trace_index, int download_host,
-                                      void *mu_nm);
-/* Batched random-vector transport request. psiref contains nstates consecutive
- * Fortran (nb,nb,kk) states and mu_nm, when requested, contains the matching
- * nstates consecutive (nb,nb,lld,lld) moment tensors. Each state is retained
- * at trace_index + state, with exactly the scalar estimator semantics. */
-int rsrec_stochastic_moments_resident_batch(rsrec_ctx *ctx, const void *psiref,
-                                            int nstates, int lld, double a,
-                                            double b, int trace_index,
-                                            int download_host, void *mu_nm);
-int rsrec_clear_resident_moments(rsrec_ctx *ctx);
-int rsrec_resident_count(rsrec_ctx *ctx, int *count);
-int rsrec_resident_bytes(rsrec_ctx *ctx, long long *bytes);
-
-/* Tiled GPU Kubo-Bastin reconstruction. Gamma is generated block-by-block
- * from the production basis formula and multiplied by retained U matrices
- * with cuBLAS ZGEMM/CGEMM. c_out is complex double for fp64 precision and
- * complex float for fp32 precision; its Fortran layout is (NE,nb,ntrace). */
-int rsrec_reconstruct_conductivity(rsrec_ctx *ctx, const double *energy,
-                                    int n_energy, int moments, double a,
-                                    double b, double factor, int ntrace,
-                                    int energy_block, void *c_out,
-                                    double *gamma_seconds,
-                                    double *gamma_basis_seconds,
-                                    double *gamma_fill_seconds,
-                                    double *gemm_seconds,
-                                    double *result_d2h_seconds,
-                                    long long *gamma_h2d_bytes,
-                                    long long *gamma_block_bytes,
-                                    long long *result_d2h_bytes,
-                                    int *actual_energy_block);
+ *   mu_nm(n,m,l) = sum_k  left_m(k)(:,l)^H right_n(k)(:,l)
+ * Only the diagonal orbital entries (l,l) are formed, the ones Gamma*mu uses.
+ *   psiref: nstates x (nb, nb, kk);  mu_nm: nstates x (lld, lld, nb) complex
+ *   double, the layout of mu_nm_diag. Block-ELL backend only (no rsrec_set_grid).
+ * Memory: keeps all lld left states on the device
+ * (lld*kk*nb*nb*nstates*sizeof(complex)). The workspace is context-owned and
+ * grows monotonically; it is released by rsrec_destroy().                   */
+int rsrec_stochastic_moments(rsrec_ctx *ctx, const void *psiref, int nstates,
+                             int lld, double a, double b, void *mu_nm);
 
 /* Timing for the most recent stochastic-moment request.  The core interval
  * excludes the host/device copies of psiref and mu_nm.  Bytes describe those
@@ -309,9 +272,7 @@ int rsrec_reconstruct_conductivity(rsrec_ctx *ctx, const double *energy,
 int rsrec_stochastic_profile(rsrec_ctx *ctx, double *h2d_seconds,
                              double *cheb_seconds, double *d2h_seconds,
                              double *conversion_seconds,
-                             double *mu_pack_seconds,
-                             long long *h2d_bytes, long long *d2h_bytes,
-                             long long *mu_pack_bytes);
+                             long long *h2d_bytes, long long *d2h_bytes);
 
 #ifdef __cplusplus
 }

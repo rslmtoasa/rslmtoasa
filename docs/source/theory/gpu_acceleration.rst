@@ -59,8 +59,11 @@ Three ``&control`` keywords select the GPU path:
      - Sparse storage / matvec strategy on the device. One of ``'csr'``,
        ``'bsr'``, ``'fft'``, ``'conv'`` (see below).
    * - ``gpu_precision``
-     - ``'fp32'``
+     - unset
      - Arithmetic of the GPU kernels, ``'fp32'`` or ``'fp64'`` (see below).
+   * - ``gpu_stochastic_block``
+     - ``1``
+     - Transport traces (atom types or random vectors) run as one block on the GPU.
 
 Example:
 
@@ -90,15 +93,22 @@ also in builds without the GPU plugin.
 ``gpu_precision``
 -----------------
 
-``gpu_precision`` sets the arithmetic of every GPU kernel: the Chebyshev
-moments, the stochastic and orbital moments, the block-Lanczos recursion and
-the DOS / Green-function reconstruction. The default ``'fp32'`` is the fast
-setting; ``'fp64'`` is meant for cross-checks. The run logs the precision in use
-(``GPU precision: ...``) when it uploads the Hamiltonian.
+``gpu_precision`` sets the arithmetic of the GPU kernels: the Chebyshev
+moments, the transport and orbital moments, the block-Lanczos recursion and
+the DOS / Green-function reconstruction. Unset (the default) means fp32 for all
+kernels except the transport (conductivity) moments, which run in fp64; a set
+value applies to every kernel. The run logs the precision in use
+(``GPU precision: ...`` at the Hamiltonian upload, ``GPU transport moments in
+...`` for transport).
 
-- ``'fp64'`` is much slower on GPUs with reduced double-precision throughput
-  (for example RTX A-series cards, about 18 times for the conductivity moments
-  in one measurement) and needs more device memory.
+- ``'fp64'`` is slower on GPUs with reduced double-precision throughput and
+  needs more device memory. For the transport moments on an RTX A4000, fp32 was
+  4 times (``cond_ll = 480``) to 12 times (``cond_ll = 30``) faster than fp64.
+- Transport in fp32 differed from fp64 by at most 2.3e-6 of the curve maximum
+  on the periodic fcc Pt rows (``cond_ll`` up to 480) and by about 1e-7 for
+  ``random_vec`` on bcc Fe. Where the Chebyshev window does not contain the
+  spectrum (``hoh``, see ``tests/KNOWN_ISSUES.md``), the moments grow without
+  bound and fp32 overflows to NaN.
 - The scalar Lanczos recursion always runs in fp64, whatever ``gpu_precision``
   says.
 - BdG (``post_processing = 'bdg'``) runs its GPU Chebyshev path in fp64,
@@ -117,13 +127,40 @@ choosing the GPU path:
 - Chebyshev moment recursion (``chebyshev_recur``)
 - Block-Lanczos recursion (``recur_b``)
 - Scalar Lanczos recursion (``recur``) — scalar-relativistic only (``nsp=1``)
-- Stochastic Chebyshev moments (``compute_moments_stochastic``)
+- Transport (conductivity) moments (``compute_moments_stochastic``); see below
 - Intersite / transport variants (``recur_b_ij``, ``chebyshev_recur_ij``)
 - Orbital moments (``chebyshev_orbital_mod``)
 
 When ``gpu_plugin=.true.``, these bypass the CPU Chebyshev/Lanczos backends
 (``chebyshev_fast.f90`` / ``haydock_fast.f90``) entirely — the GPU backend is
 not layered on top of them.
+
+Transport (conductivity) moments
+--------------------------------
+
+With ``gpu_plugin = .true.`` the Kubo moments mu_nm of the conductivity run on
+the GPU; ``gpu_plugin`` takes precedence over ``transport_backend``.
+
+- Operators: the per-type operator blocks of ``transport_backend = 'fast_sp'``
+  (``charge``, ``current``, ``local`` and the torques). Not on the GPU, with one
+  log warning and the CPU route instead: ``hoh`` with an operator other than
+  ``charge``, ``ccor_2c``, impurity sites, the local projection, and
+  ``cpu_reconstruction_precision = 'fp32'``.
+- The GPU forms only the diagonal orbital moments mu_nm(l, l), the ones the
+  Kubo-Bastin reconstruction uses, and returns them to the host; the
+  reconstruction runs on the CPU with the factored Gamma.
+- Traces (atom types for ``per_type``, random vectors for ``random_vec``) are
+  split over the MPI ranks; each rank runs its traces in blocks of
+  ``gpu_stochastic_block``, and one sum over the ranks completes the moments.
+- Memory: the engine keeps all ``cond_ll`` left states on the device,
+  16 nb^2 kk ``cond_ll`` bytes per trace in fp64 (half in fp32); a request that
+  does not fit stops with a message naming ``gpu_stochastic_block`` and
+  ``cond_ll``.
+- Checks: ``tests/regression/run_gpu_matrix.py`` compares the GPU and the CPU
+  legacy ``response_total.out`` on three periodic fcc Pt rows (spin sigma^z_yx,
+  charge sigma_xx with and without ``hoh``). On an RTX A4000 they agreed to
+  1.5e-15, 5.9e-16 and 7.7e-16 of the curve maximum, and ``random_vec`` on 1 and
+  2 ranks gave byte-identical output.
 
 Fallback and correctness
 ========================
