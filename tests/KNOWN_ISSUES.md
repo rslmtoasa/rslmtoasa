@@ -298,9 +298,16 @@ are not tracked here; see `docs/DECISIONS.md`.
   agrees to 5e-16 between 1 and 2 ranks, so the difference is upstream of the self-energy step.
 - **Suspected, not tested:** last-bit differences in the DOS under MPI ending the Fermi-level search at a different point within its tolerance.
 
+### Chebyshev scaling window does not contain the `hoh` spectrum: transport diverges with cond_ll — 2026-12-05
+- **Measured:** `Example_exchange_conductivity_fccPt_periodic_hoh` deck with `linear_out = 'charge'`, `v_alpha = v_beta = x` (sigma_xx), window from `&energy` [-2.5, 1.2] Ry. GPU fp64 (developer workstation): max |Re| 5.9e3, 4.9e5, 7.1e44 S/cm at cond_ll = 30, 120, 480; the CPU legacy route gives the same 7.1e44 at 480. CPU (cloud container): cond_ll = 120 gives Re(E_F) = -3.7e4 S/cm (negative). With the Gershgorin window [-3.83, 4.82] Ry the same deck gives Re(E_F) = 2226 (cond_ll 30) and 5312 S/cm (120), max |Re| 2296 and 5835. Without `hoh` the window run stays bounded up to cond_ll = 480.
+- **Read:** `compute_hamiltonian_bounds` (`source/hamiltonian_build.f90`) builds both its Gershgorin and its Sturm bound from `ee`, `eecc` (with `ccor_2c`) and `lsham`; the `hoh` terms (`eeo`/`obarm`, `enim`) are not included. Its Sturm window for this deck, [-0.35, 1.21] Ry, lies inside the `&energy` window, so the bounds do not cover the `hoh` operator. No code checks that the moments stay bounded (|mu_n| <= mu_0 for the DOS moments with the spectrum inside [-1, 1]).
+- **Not checked:** the actual extreme eigenvalues of the `hoh` operator; whether the committed `_periodic_hoh` reference (cond_ll = 30) is already affected; `ccor_2c` decks (the bounds include `eecc`, but no `ccor_2c` transport deck was run).
+- **Proposal (separate bounds task):** include the `hoh` operator in the bounds (or measure its extreme eigenvalues with a few Lanczos steps), and stop or warn when the moments exceed their bound.
+
 ### Real-space GPU transport moments: first GPU measurements — 2026-12-04
 - **Measured (developer workstation, 2x RTX A4000, nvcc 13.3, c83accf):** `run_gpu_matrix.py` transport rows, GPU fp64 against CPU legacy `response_total.out`, max |difference| over max |CPU|: spin sigma^z_yx 1.45e-15 (Re up to 62.5 S/cm); charge sigma_xx 5.9e-16 without and 7.7e-16 with `hoh` (Re up to 3882 and 5917 S/cm; `hoh` changes the CPU result by up to 5584 S/cm, so the `hoh` velocity term of 72e17f2 is exercised). `random_vec` (4 vectors, triad bcc Fe 6^3): `gpu_stochastic_block` 1 and 4 and `mpirun -np 2` byte-identical; against the CPU 1.8e-12 on values up to 3794. Moment phase 2.01 s CPU, 0.24 s GPU, 0.16 s with blocks of 4 (one small deck).
-- **Not measured:** fp32 transport, larger decks, more than 2 ranks.
+- **fp32 (measured 2026-12-05, same workstation, scratch build with transport following `gpu_precision`):** GPU fp32 against GPU fp64, max |difference| / max |fp64 Re|, cond_ll = 30 / 120 / 480: spin sigma^z_yx 9.0e-7 / 1.9e-6 / 2.3e-6; charge sigma_xx without `hoh` 3.6e-7 / 6.4e-7 / 8.0e-7; `random_vec` bcc Fe (cond_ll 30, 240) 4.4e-8, 8.7e-8. Moment phase 4x (M = 480) to 12x (M = 30) faster than fp64. The `hoh` row diverges with M (next entry); at M = 480 its fp32 output is NaN. Since decdd50 transport runs fp64 unless `gpu_precision` is set.
+- **Not measured:** larger decks, more than 2 ranks.
 - **Read:** the engine keeps all M left states on the device (16 nb^2 kk M bytes per state in fp64).
 
 ### Transport velocity omitted the `ccor_2c` blocks of the propagated Hamiltonian (fixed) — 2026-12-04
