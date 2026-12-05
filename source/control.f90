@@ -623,7 +623,8 @@ contains
       this%dipole_electrostatics = .false.
       this%dipole_mix = 0.5d0
       this%gpu_backend = 'csr'
-      this%gpu_precision = 'fp32'
+      ! Unset: fp32 for the Chebyshev and Lanczos kernels, fp64 for the transport moments.
+      this%gpu_precision = ''
       this%gpu_moment_download = .false.
       this%gpu_stochastic_block = 1
       this%cheb_backend = 'fast_dp'
@@ -873,7 +874,7 @@ contains
           .and. this%gpu_backend /= 'conv') then
          call g_logger%fatal('control%gpu_backend must be one of: ''csr'', ''bsr'', ''fft'' or ''conv''.', __FILE__, __LINE__)
       end if
-      if (this%gpu_precision /= 'fp32' .and. this%gpu_precision /= 'fp64') then
+      if (len_trim(this%gpu_precision) > 0 .and. this%gpu_precision /= 'fp32' .and. this%gpu_precision /= 'fp64') then
          call g_logger%fatal('control%gpu_precision must be ''fp32'' or ''fp64''.', __FILE__, __LINE__)
       end if
       if (this%gpu_stochastic_block < 1) then

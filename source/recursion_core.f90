@@ -167,7 +167,7 @@ contains
       this%gpu_backend => get_gpu_context(this%lattice%kk, nb, size(this%lattice%nn, 2), &
          this%lattice%ntype, this%lattice%nmax)
       call this%gpu_backend%set_precision(this%gpu_precision_code())
-      msg = 'GPU precision: '//trim(this%control%gpu_precision)//' (gpu_precision)'
+      msg = 'GPU precision: '//merge('fp64', 'fp32', this%gpu_precision_code() == 1)//' (gpu_precision)'
       if (this%gpu_precision_code() == 0 .and. this%gpu_precision_code(block=.true.) == 1) &
          msg = trim(msg)//'; block Lanczos fp64 (cheb_backend = fast_dp)'
       call g_logger%info(msg, __FILE__, __LINE__)

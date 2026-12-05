@@ -1098,7 +1098,7 @@ contains
       complex(rp), dimension(:, :, :, :), allocatable :: kernel_v_a, kernel_v_b, kernel_vo_a, kernel_vo_b
       complex(rp), dimension(:, :, :, :), allocatable :: psi_batch, mu_batch
       integer, allocatable :: batch_trace(:)
-      integer :: nbatch
+      integer :: nbatch, gpu_prec
       real(rp) :: a, b, rng, emin_win, emax_win
       logical :: deterministic_random_seed, use_fast, use_gpu, compact, owned
       character(len=64) :: obstacle
@@ -1222,15 +1222,17 @@ contains
       allocate(left_vec(hblocksize, hblocksize, this%lattice%kk, merge(0, this%control%cond_ll, use_fast .or. use_gpu)))
       if (use_gpu) then
          call this%gpu_plugin_upload_hamiltonian()
-         ! fp64 until fp32 transport moments have been compared with the CPU route.
-         call this%gpu_backend%set_precision(1)
+         ! fp64 unless gpu_precision is set: fp32 transport is measured, not the default.
+         gpu_prec = this%gpu_precision_code()
+         if (len_trim(this%control%gpu_precision) == 0) gpu_prec = 1
+         call this%gpu_backend%set_precision(gpu_prec)
          call this%gpu_backend%set_velocity(kernel_v_a, kernel_v_b, kernel_vo_a, kernel_vo_b)
-         call g_logger%info('GPU transport moments in fp64 (gpu_precision does not apply to transport)', __FILE__, __LINE__)
+         call g_logger%info('GPU transport moments in '//merge('fp64', 'fp32', gpu_prec == 1), __FILE__, __LINE__)
          nbatch = 0
          allocate(psi_batch(nb, nb, nat, this%control%gpu_stochastic_block), &
                   mu_batch(order, order, nb, this%control%gpu_stochastic_block), &
                   batch_trace(this%control%gpu_stochastic_block))
-         call g_kpm_profile%configure('gpu_cuda', 'fp64', 'cpu_blas', 'fp64', &
+         call g_kpm_profile%configure('gpu_cuda', merge('fp64', 'fp32', gpu_prec == 1), 'cpu_blas', 'fp64', &
             trim(this%control%cond_calctype), matrix_dimension, nnz, this%control%cond_ll, &
             this%control%lld, loop_over)
       end if

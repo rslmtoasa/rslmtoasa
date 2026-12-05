@@ -637,8 +637,8 @@ conductivity (``linear_out``/``linear_in`` transport). Independent of ``cheb_bac
   between sites of one atom type) run ``'legacy'`` and write one warning to the log.
 - ``'gpu'``: not used; fatal at run time. GPU transport moments are selected with ``gpu_plugin = .true.``,
   which takes precedence over ``transport_backend``. The GPU runs the cases of ``'fast_sp'`` except, with
-  ``hoh``, operators other than ``charge``, and except ``cpu_reconstruction_precision = 'fp32'``; it always
-  uses fp64 (``gpu_precision`` does not apply) and batches ``gpu_stochastic_block`` traces per call. The
+  ``hoh``, operators other than ``charge``, and except ``cpu_reconstruction_precision = 'fp32'``. It runs
+  in fp64 unless ``gpu_precision`` is set, and batches ``gpu_stochastic_block`` traces per call. The
   other cases run on the CPU and write one warning to the log.
 
 **Default:** ``'legacy'``
@@ -931,9 +931,10 @@ Transport and GPU options (&control, &conductivity)
        ``'fp32'``.
    * - ``gpu_precision``
      - character
-     - ``'fp32'``
-     - Arithmetic precision of the CUDA Chebyshev kernels: ``'fp32'`` or ``'fp64'``. The
-       reconstructed output stays double precision.
+     - unset
+     - Arithmetic precision of the CUDA kernels: ``'fp32'`` or ``'fp64'``. Unset means fp32 for the
+       Chebyshev and Lanczos kernels and fp64 for the transport moments. The reconstructed output
+       stays double precision.
    * - ``fresh_start``
      - logical
      - ``.false.``
