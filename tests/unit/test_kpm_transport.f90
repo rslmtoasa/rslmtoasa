@@ -91,6 +91,8 @@ contains
       ham%lattice => lat
       ham%control => ctl
       ham%hoh = .false.
+      ! The type has no default for ccor_2c (restore_to_default sets it); build_realspace_velocity_operators reads it.
+      ham%ccor_2c = .false.
       ham%pol_alpha = 'z'
       ham%pol_beta = 'z'
       ham%v_alpha = [1.0_rp, 0.0_rp, 0.0_rp]
