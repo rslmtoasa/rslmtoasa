@@ -243,6 +243,12 @@ Chebyshev scaling in production recursion is driven by Hamiltonian bounds and im
 - ``bounds_algorithm='gershgorin'``: use real-space Gershgorin bounds from assembled ``ee``.
 - ``bounds_algorithm='hgamma'`` or ``'sturm'``: use ``H(Gamma)`` spectrum estimate (via ``compute_spectrum_bounds``), with Gershgorin fallback.
 - ``bounds_algorithm='both'`` (or ``'hybrid'``): conservative envelope of both estimators.
+- ``bounds_algorithm='lanczos'``: extreme Ritz values of 30 plain Lanczos steps of the Hamiltonian as the
+  recursion applies it (``hoh``, SOC, CCOR, Hubbard and impurity blocks included), started from a fixed
+  vector with weight on every orbital of every cluster site; computed once per Hamiltonian build. Ritz
+  values lie inside the spectrum; ``bounds_scaling`` and the moment guard below cover the remaining
+  distance to the edges. The energy mesh (``energy_min``/``energy_max``) must lie inside the resulting
+  window: conductivity stops otherwise.
 - ``bounds_scaling``: symmetric expansion factor applied to the selected interval.
 - Default is ``bounds_algorithm='none'``: keep legacy behavior and use ``energy_min``/``energy_max`` from ``&energy``.
 

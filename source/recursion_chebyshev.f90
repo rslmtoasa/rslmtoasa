@@ -1,6 +1,7 @@
 submodule(recursion_mod) recursion_chebyshev
 
-   use spectrum_bounds_mod, only: check_cheb_moments
+   use spectrum_bounds_mod, only: check_cheb_moments, normalize_bounds_algorithm, apply_bounds_scaling, &
+                                  lanczos_extremes, lanczos_bound_steps
 
 contains
 
@@ -178,11 +179,16 @@ contains
       class(recursion), intent(inout) :: this
       real(rp), intent(out) :: emin, emax
       character(len=256) :: msg
+      character(len=16) :: algo
 
       emin = this%en%energy_min
       emax = this%en%energy_max
 
       if (this%control%recur /= 'chebyshev') return
+
+      call normalize_bounds_algorithm(this%hamiltonian%bounds%algorithm, algo)
+      if (algo == 'lanczos' .and. this%hamiltonian%bounds%generation /= this%hamiltonian%operator_generation) &
+         call this%lanczos_window()
 
       if (this%hamiltonian%bounds%e_max > this%hamiltonian%bounds%e_min) then
          emin = this%hamiltonian%bounds%e_min
@@ -196,6 +202,55 @@ contains
          call g_logger%info(msg, __FILE__, __LINE__)
       end if
    end subroutine resolve_chebyshev_window
+
+   !> @brief Spectral bounds of the applied Hamiltonian by Lanczos (bounds_algorithm = 'lanczos').
+   !> @details Runs lanczos_bound_steps plain Lanczos steps of the unscaled operator as the
+   !>          transport moments apply it (kubo_ham_vec_matmul: hoh, SOC, CCOR and impurity
+   !>          blocks), from a start vector with weight on every orbital of every cluster site.
+   !>          The extreme Ritz values, widened by bounds%scaling, go to hamiltonian%bounds,
+   !>          tagged with the operator generation. The start vector depends only on the
+   !>          site and orbital index, so every MPI rank gets the same bounds.
+   !> @param[inout] this Recursion object; izero/idum are restored on return.
+   module subroutine lanczos_window(this)
+      class(recursion), intent(inout) :: this
+      complex(rp), allocatable :: v0(:), psi_in(:, :, :), psi_out(:, :, :), work(:, :, :, :)
+      integer, allocatable :: izero_save(:), idum_save(:)
+      real(rp) :: theta_min, theta_max, phase
+      integer :: kk, p, steps
+
+      kk = this%lattice%kk
+      allocate (v0(nb*kk), psi_in(nb, 1, kk), psi_out(nb, 1, kk), work(nb, 1, kk, 3))
+      izero_save = this%izero
+      idum_save = this%idum
+      do p = 1, nb*kk
+         phase = 2.0_rp*pi*modulo(p*0.6180339887498949_rp, 1.0_rp)
+         v0(p) = cmplx(cos(phase), sin(phase), rp)*(1.0_rp + modulo(p*0.4142135623730951_rp, 1.0_rp))
+      end do
+      call lanczos_extremes(apply_h, v0, lanczos_bound_steps, theta_min, theta_max, steps)
+      this%izero = izero_save
+      this%idum = idum_save
+
+      this%hamiltonian%bounds%e_min = theta_min
+      this%hamiltonian%bounds%e_max = theta_max
+      call apply_bounds_scaling(this%hamiltonian%bounds%e_min, this%hamiltonian%bounds%e_max, &
+                                this%hamiltonian%bounds%scaling)
+      this%hamiltonian%bounds%generation = this%hamiltonian%operator_generation
+      call g_logger%info('Chebyshev bounds algorithm=lanczos steps='//int2str(steps)//' Ritz=['// &
+                         trim(fmt('f12.6', theta_min))//','//trim(fmt('f12.6', theta_max))//'] scaled=['// &
+                         trim(fmt('f12.6', this%hamiltonian%bounds%e_min))//','// &
+                         trim(fmt('f12.6', this%hamiltonian%bounds%e_max))//'] Ry', __FILE__, __LINE__)
+
+   contains
+
+      subroutine apply_h(x, y)
+         complex(rp), intent(in) :: x(:)
+         complex(rp), intent(out) :: y(:)
+         psi_in(:, 1, :) = reshape(x, [nb, kk])
+         this%izero(:) = 1
+         call this%kubo_ham_vec_matmul(psi_in, psi_out, work)
+         y = reshape(psi_out(:, 1, :), [nb*kk])
+      end subroutine apply_h
+   end subroutine lanczos_window
 
    !> @brief Accumulate the zeroth Chebyshev moment for one reference block.
    !> @details Computes <psiref|T_0|psiref> over the current light cone and stores

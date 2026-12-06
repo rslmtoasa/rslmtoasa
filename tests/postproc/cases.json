@@ -336,6 +336,49 @@
       "tier": "standard"
     },
     {
+      "name": "Example_exchange_conductivity_fccPt_periodic_hoh_lanczos_bounds",
+      "labels": [
+        "legacy_strux",
+        "conductivity",
+        "periodic",
+        "hoh",
+        "chebyshev"
+      ],
+      "case": "conductivity/fccPt",
+      "timeout": 300,
+      "_note": "Pt hoh deck with cond_ll = 60 and energy_min = -1.1. The &energy window alone ([-1.1, 1.2] Ry) does not contain the hoh spectrum (top edge 1.557 Ry, measured from the exported H(k)), so without bounds the moment guard stops this run; with bounds_algorithm = 'lanczos' it must run to the end. Smoke only: no reference values.",
+      "namelists": {
+        "lattice": {
+          "strux_backend": "legacy",
+          "pbc": true,
+          "b1": true,
+          "b2": true,
+          "b3": true,
+          "n1": 12,
+          "n2": 12,
+          "n3": 12
+        },
+        "control": {
+          "nsp": 2,
+          "recur": "chebyshev",
+          "lld": 50,
+          "cond_ll": 60,
+          "cheb_backend": "legacy"
+        },
+        "self": {
+          "nstep": 1
+        },
+        "hamiltonian": {
+          "hoh": true,
+          "bounds_algorithm": "lanczos"
+        },
+        "energy": {
+          "energy_min": -1.1
+        }
+      },
+      "tier": "standard"
+    },
+    {
       "name": "Example_exchange_conductivity_fccPt_periodic_hoh_fast_sp",
       "labels": [
         "legacy_strux",
