@@ -1051,11 +1051,54 @@ contains
 
    end function real_spharm
 
-   !> Computes the Slater integral Rk, as defined in 
-   !> equation (A6) of PRB 109, 115126 (2024) - this is a 
-   !> unified function for such calculation
+   !> Computes the operator C^1_q = sqrt(4*pi/3)Y_1q
    !> Implemented by Ivan Miranda on 05.12.2026
-   function slater_rk(k, r, Pa, Pb, Pc, Pd) result(rk)
+   function dipole_angular(l_final, m_final, l_initial, m_initial, q) result(value)
+      !
+      implicit none
+      !
+      integer, intent(in) :: l_initial, l_final, m_initial, m_final, q
+      complex(rp) :: value
+      !
+      value = angular_parity(m_initial + m_final)*sqrt(four_pi/3.0_rp)*&
+              complex_gaunt(l_final, m_final, 1, q, l_initial, m_initial)
+      !        
+   end function dipole_angular
+
+   !> Computes the bare Slater integral Rk, as defined in 
+   !> equation (A6) of PRB 109, 115126 (2024) - this is a 
+   !> unified function for such calculation.
+   !> Here, rho_ab = u_a*u_b, with u=r*R.
+   !> weight_dr includes dr/di
+   !> With radii in bohr and normalized orbitals the result is in Hartree.
+   !> Implemented by Ivan Miranda on 05.12.2026
+   function slater_rk(k, r, weight_dr, rho_ab, rho_cd) result(rk)
+      !
+      implicit none
+      !
+      use, intrinsic: ieee_arithmetic, only: ieee_is_finite
+      integer, intent(in) :: k
+      real(rp), intent(in) :: r(:), weight_dr(:), rho_ab(:), rho_cd(:)
+      real(rp) :: rk
+      !
+      ! Local Variables
+      real(rp) :: ab, cd, inner_ab, inner_cd, scale
+      integer :: i, n, first
+      !
+      n = size(r)
+      ! possible errors:
+      if (k<0) then
+         error stop 'slater_rk function: negative multipole (k) rank!'
+      end if 
+      if ((n==0).or.(size(weight_dr).ne.n).or.(size(rho_ab).ne.n).or.(size(rho_cd).ne.n)) then
+         error stop 'slater_rk function: expected size(r) != 0 or sizes of weight_dr, rho_ab, rho_cd == size(r)'
+      end if  
+      if ((.not.all(ieee_if_finite(r))).or.(.not.all(ieee_is_finite(weight_dr))).or.(.not.all(ieee_is_finite(rho_ab))).or.(.not.all(ieee_is_finite(rho_cd)))) then
+         error stop 'slater_rk function: input is not finite'
+      end if
+      if ((r(1)<0.0_rp).or.(any(r(2:n)<=r(1:n-1)))) then
+         error stop 'slater_rk function: radii is negative, r(1) < 0, or r(:) is not strictly increasing'
+      end if
 
    end function slater_rk
 
