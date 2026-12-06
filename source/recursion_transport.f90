@@ -1098,6 +1098,7 @@ contains
       complex(rp), dimension(:, :, :, :), allocatable :: left_vec, work
       complex(rp), dimension(:, :, :, :), allocatable :: kernel_v_a, kernel_v_b, kernel_vo_a, kernel_vo_b
       complex(rp), dimension(:, :, :, :), allocatable :: psi_batch, mu_batch
+      complex(rp), dimension(:, :, :), allocatable :: mu_left_batch
       integer, allocatable :: batch_trace(:)
       integer :: nbatch, gpu_prec
       real(rp) :: a, b, rng, emin_win, emax_win
@@ -1221,7 +1222,7 @@ contains
       end if
       ! The left states of the legacy loops are the largest host buffer; the kernels keep their own.
       allocate(left_vec(hblocksize, hblocksize, this%lattice%kk, merge(0, this%control%cond_ll, use_fast .or. use_gpu)))
-      allocate(mu_left(nb, nb, merge(0, this%control%cond_ll, use_fast .or. use_gpu)))
+      allocate(mu_left(nb, nb, merge(0, this%control%cond_ll, use_fast)))
       if (use_gpu) then
          call this%gpu_plugin_upload_hamiltonian()
          ! fp64 unless gpu_precision is set: fp32 transport is measured, not the default.
@@ -1233,6 +1234,7 @@ contains
          nbatch = 0
          allocate(psi_batch(nb, nb, nat, this%control%gpu_stochastic_block), &
                   mu_batch(order, order, nb, this%control%gpu_stochastic_block), &
+                  mu_left_batch(order, nb, this%control%gpu_stochastic_block), &
                   batch_trace(this%control%gpu_stochastic_block))
          call g_kpm_profile%configure('gpu_cuda', merge('fp64', 'fp32', gpu_prec == 1), 'cpu_blas', 'fp64', &
             trim(this%control%cond_calctype), matrix_dimension, nnz, this%control%cond_ll, &
@@ -1331,9 +1333,15 @@ contains
             ! This rank owns i, i+numprocs, ...: run the block when full or at its last trace.
             if (nbatch == size(batch_trace) .or. i + numprocs > loop_over) then
                call this%gpu_backend%stochastic_moments(psi_batch(:, :, :, 1:nbatch), order, a, b, &
-                                                        mu_batch(:, :, :, 1:nbatch))
+                                                        mu_batch(:, :, :, 1:nbatch), mu_left_batch(:, :, 1:nbatch))
                do k = 1, nbatch
                   this%mu_nm_diag(:, :, :, batch_trace(k)) = mu_batch(:, :, :, k)
+                  ! <r_l|T_{m-1}(H~)|r_l> from the device left states, bounded by |r_l|^2.
+                  mu_left = czero
+                  do m = 1, nb
+                     mu_left(m, m, :) = mu_left_batch(:, m, k)
+                  end do
+                  call check_cheb_moments(mu_left, 'transport trace '//int2str(batch_trace(k))//' (GPU)')
                end do
                call g_kpm_profile%note_trace_batch(nbatch)
                nbatch = 0
@@ -1469,7 +1477,7 @@ contains
 
       deallocate(psiref, w0, w1, w2, right_vec, v0, v1, v2, left_vec, mu_left, work)
       if (use_fast .or. use_gpu) deallocate(kernel_v_a, kernel_v_b, kernel_vo_a, kernel_vo_b)
-      if (use_gpu) deallocate(psi_batch, mu_batch, batch_trace)
+      if (use_gpu) deallocate(psi_batch, mu_batch, mu_left_batch, batch_trace)
 #ifdef USE_MPI
       ! Each trace slot was filled by one rank and is zero on the others.
       if (numprocs > 1) then

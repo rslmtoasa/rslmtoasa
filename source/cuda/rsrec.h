@@ -258,12 +258,15 @@ int rsrec_scalar_lanczos(rsrec_ctx *ctx, int site_j, int lld,
  *   mu_nm(n,m,l) = sum_k  left_m(k)(:,l)^H right_n(k)(:,l)
  * Only the diagonal orbital entries (l,l) are formed, the ones Gamma*mu uses.
  *   psiref: nstates x (nb, nb, kk);  mu_nm: nstates x (lld, lld, nb) complex
- *   double, the layout of mu_nm_diag. Block-ELL backend only (no rsrec_set_grid).
+ *   double, the layout of mu_nm_diag; mu_left: nstates x (lld, nb) complex
+ *   double, <psiref_l|T_{m-1}(H~)|psiref_l> for the moment guard.
+ *   Block-ELL backend only (no rsrec_set_grid).
  * Memory: keeps all lld left states on the device
  * (lld*kk*nb*nb*nstates*sizeof(complex)). The workspace is context-owned and
  * grows monotonically; it is released by rsrec_destroy().                   */
 int rsrec_stochastic_moments(rsrec_ctx *ctx, const void *psiref, int nstates,
-                             int lld, double a, double b, void *mu_nm);
+                             int lld, double a, double b, void *mu_nm,
+                             void *mu_left);
 
 /* Timing for the most recent stochastic-moment request.  The core interval
  * excludes the host/device copies of psiref and mu_nm.  Bytes describe those

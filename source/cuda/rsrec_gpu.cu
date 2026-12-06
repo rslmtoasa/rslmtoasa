@@ -2704,7 +2704,7 @@ extern "C" int rsrec_scalar_lanczos(rsrec_ctx *c, int site_j, int lld,
 template <class CT, class RT>
 static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
                         int lld,
-                        RT inva, RT bsc, void *mu_,
+                        RT inva, RT bsc, void *mu_, void *mu_left_,
                         const CT *Hop, const CT *Himp,
                         const CT *va, const CT *vb,
                         const CT *h_bare, const CT *h_bare_imp,
@@ -2774,6 +2774,21 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
                          cudaMemcpyDeviceToDevice));
     }
 
+    /* Moment-guard input: dleft[(m-1) + lld*col] = left_m(:,col)^H psiref(:,col)
+     * = <psiref|T_{m-1}(H~)|psiref> per column, bounded by |psiref(:,col)|^2. */
+    if (nfield > (size_t)INT_MAX || ld > (size_t)INT_MAX)
+        FAIL("stochastic moments: field too large for the 32-bit cuBLAS gemv");
+    CT *dleft;
+    CUCHK(cudaMalloc(&dleft, (size_t)lld * nrhs * sizeof(CT)));
+    {
+        CT one, zero;
+        one.x = 1; one.y = 0;
+        zero.x = 0; zero.y = 0;
+        CBCHK(blas_gemv_sb(c->blas, CUBLAS_OP_C, (int)ld, lld, &one, left,
+                           (int)nfield, (long long)ld, left, (long long)ld, &zero,
+                           dleft, 1, (long long)lld, nrhs));
+    }
+
     /* right recursion v_n = T_{n-1}(H~) V_b|psiref>; left slot 0 = psiref. */
     if (velo(vb, vob, left, w0)) return 1;        /* w0 = V_b psiref */
     CT *v0 = w0, *v1 = w1, *v2 = w2;
@@ -2809,6 +2824,13 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
     cplx *mu = (cplx *)mu_;
     for (size_t i = 0; i < h.size(); ++i) mu[i] = cplx(h[i].x, h[i].y);
     c->stoch_conversion_s += host_seconds() - conversion_start;
+    /* (lld, nb, nstates) moments for the moment guard, widened to fp64. */
+    std::vector<CT> hl((size_t)lld * nrhs);
+    CUCHK(cudaMemcpy(hl.data(), dleft, hl.size() * sizeof(CT),
+                     cudaMemcpyDeviceToHost));
+    cudaFree(dleft);
+    cplx *mu_left = (cplx *)mu_left_;
+    for (size_t i = 0; i < hl.size(); ++i) mu_left[i] = cplx(hl[i].x, hl[i].y);
 
     return 0;
 }
@@ -2821,8 +2843,8 @@ static int stoch_engine_batch(rsrec_ctx *c, const void *psiref_h, int nstates,
  * ------------------------------------------------------------------------ */
 extern "C" int rsrec_stochastic_moments(rsrec_ctx *c, const void *psiref_,
                                         int nstates, int lld, double a,
-                                        double b, void *mu_) {
-    if (!c || !psiref_ || !mu_) FAIL("stochastic_moments: null argument");
+                                        double b, void *mu_, void *mu_left_) {
+    if (!c || !psiref_ || !mu_ || !mu_left_) FAIL("stochastic_moments: null argument");
     if (!c->have_h) FAIL("stochastic_moments: Hamiltonian not set");
     if (!c->have_v) FAIL("stochastic_moments: velocity operators not set");
     if (nstates < 1) FAIL("stochastic_moments: nstates must be positive");
@@ -2842,13 +2864,13 @@ extern "C" int rsrec_stochastic_moments(rsrec_ctx *c, const void *psiref_,
         if (c->cheb_prec == 0) {
             if (ensure_f32_hoh(c) || ensure_f32_velocity(c)) return 1;
             return stoch_engine_batch<fc, float>(
-                c, psiref_, nstates, lld, (float)(1.0 / a), (float)b, mu_,
+                c, psiref_, nstates, lld, (float)(1.0 / a), (float)b, mu_, mu_left_,
                 c->f_ee_bare, c->f_hall_bare, c->f_va, c->f_vb,
                 c->f_ee_bare, c->f_hall_bare, c->f_eeo, c->f_hallo,
                 c->f_hons, c->f_voa, c->f_vob);
         }
         return stoch_engine_batch<zc, double>(
-            c, psiref_, nstates, lld, 1.0 / a, b, mu_,
+            c, psiref_, nstates, lld, 1.0 / a, b, mu_, mu_left_,
             c->d_ee_bare, c->d_hall_bare, c->d_va, c->d_vb,
             c->d_ee_bare, c->d_hall_bare, c->d_eeo, c->d_hallo, c->d_hons,
             c->d_voa, c->d_vob);
@@ -2856,12 +2878,12 @@ extern "C" int rsrec_stochastic_moments(rsrec_ctx *c, const void *psiref_,
     if (c->cheb_prec == 0) {
         if (ensure_f32_ham(c, a, b) || ensure_f32_velocity(c)) return 1;
         return stoch_engine_batch<fc, float>(
-            c, psiref_, nstates, lld, 1.0f, 0.0f, mu_, c->f_ee, c->f_hall,
+            c, psiref_, nstates, lld, 1.0f, 0.0f, mu_, mu_left_, c->f_ee, c->f_hall,
             c->f_va, c->f_vb, nullptr, nullptr, nullptr, nullptr, nullptr,
             nullptr, nullptr);
     }
     return stoch_engine_batch<zc, double>(
-        c, psiref_, nstates, lld, 1.0 / a, b, mu_, c->d_ee, c->d_hall,
+        c, psiref_, nstates, lld, 1.0 / a, b, mu_, mu_left_, c->d_ee, c->d_hall,
         c->d_va, c->d_vb, nullptr, nullptr, nullptr, nullptr, nullptr,
         nullptr, nullptr);
 }
