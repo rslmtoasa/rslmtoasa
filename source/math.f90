@@ -1100,6 +1100,28 @@ contains
          error stop 'slater_rk function: radii is negative, r(1) < 0, or r(:) is not strictly increasing'
       end if
 
+      ! Assign to 'first' the first nonzero element of r
+      first = 1
+      if (r(1) == 0.0_rp) then
+         if ((rho_ab(1).ne.0.0_rp).or.(rho_cd(1).ne.0.0_rp)) then
+            error stop 'slater_rk function: orbital products rho_ab and rho_cd must vanish at the origin'
+         first = 2
+      end if
+
+      rk = 0.0_rp
+      inner_ab = 0.0_rp
+      inner_cd = 0.0_rp
+      do i = first, n
+         ab = weight_dr(i)*rho_ab(i)
+         cd = weight_dr(i)*rho_cd(i)
+         rk = rk + (ab*inner_cd + cd*inner_ab + ab*cd)/r(i)
+         if (i < n) then
+            scale = (r(i)/r(i+1))**k
+            inner_ab = (inner_ab + ab)*scale
+            inner_cd = (inned_cd + cd)*scale
+         end if
+      end do
+
    end function slater_rk
 
    !> Vector cross product
