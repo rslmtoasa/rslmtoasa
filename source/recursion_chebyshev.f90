@@ -167,8 +167,9 @@ contains
    end subroutine cheb_moments_legacy
 
    !> @brief Return the energy window used to scale Chebyshev Hamiltonians.
-   !> @details Uses Hamiltonian spectral bounds when they have been computed,
-   !>          otherwise falls back to the namelist energy mesh. DOS and Green
+   !> @details Uses the union of the Hamiltonian spectral bounds, when they have been
+   !>          computed, and the namelist energy window, so that both the spectrum and
+   !>          the energy mesh map inside (-1, 1); otherwise the namelist window. DOS and Green
    !>          reconstruction call this so that moment generation and evaluation
    !>          use the same affine map H -> (H-b)/a.
    !> @param[inout] this Recursion object with control, energy, and Hamiltonian bounds.
@@ -191,9 +192,9 @@ contains
          call this%lanczos_window()
 
       if (this%hamiltonian%bounds%e_max > this%hamiltonian%bounds%e_min) then
-         emin = this%hamiltonian%bounds%e_min
-         emax = this%hamiltonian%bounds%e_max
-         msg = 'Chebyshev scaling window from Hamiltonian bounds: ['// &
+         emin = min(this%hamiltonian%bounds%e_min, this%en%energy_min)
+         emax = max(this%hamiltonian%bounds%e_max, this%en%energy_max)
+         msg = 'Chebyshev scaling window from Hamiltonian bounds and energy window: ['// &
                trim(fmt('f12.6', emin))//','//trim(fmt('f12.6', emax))//']'
          call g_logger%info(msg, __FILE__, __LINE__)
       else

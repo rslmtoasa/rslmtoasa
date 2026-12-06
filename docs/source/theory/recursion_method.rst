@@ -247,8 +247,9 @@ Chebyshev scaling in production recursion is driven by Hamiltonian bounds and im
   recursion applies it (``hoh``, SOC, CCOR, Hubbard and impurity blocks included), started from a fixed
   vector with weight on every orbital of every cluster site; computed once per Hamiltonian build. Ritz
   values lie inside the spectrum; ``bounds_scaling`` and the moment guard below cover the remaining
-  distance to the edges. The energy mesh (``energy_min``/``energy_max``) must lie inside the resulting
-  window: conductivity stops otherwise.
+  distance to the edges.
+- With any algorithm other than ``'none'`` the scaling window is the union of the bounds and
+  ``[energy_min, energy_max]``, so that the energy mesh also maps inside :math:`(-1, 1)`.
 - ``bounds_scaling``: symmetric expansion factor applied to the selected interval.
 - Default is ``bounds_algorithm='none'``: keep legacy behavior and use ``energy_min``/``energy_max`` from ``&energy``.
 
