@@ -1051,6 +1051,14 @@ contains
 
    end function real_spharm
 
+   !> Computes the Slater integral Rk, as defined in 
+   !> equation (A6) of PRB 109, 115126 (2024) - this is a 
+   !> unified function for such calculation
+   !> Implemented by Ivan Miranda on 05.12.2026
+   function slater_rk(k, r, Pa, Pb, Pc, Pd) result(rk)
+
+   end function slater_rk
+
    !> Vector cross product
    function cross_product(v1, v2) result(v3)
       real(rp), dimension(:), intent(in) :: v1, v2
