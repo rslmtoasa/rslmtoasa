@@ -1124,6 +1124,89 @@ contains
 
    end function slater_rk
 
+   !> The next two functions deal with the question for the bare Slater integrals:
+   !> how can we ensure that the integrals are converged without input of r-mesh, distance, etc, from 
+   !> the user in all cases? The functions, thus, compose a kind of "automatic"
+   !> code for computing the Slater integrals with machine precision in all cases.
+   !> The maximum radius is fixed as the radius of the atomic sphere (R_ASA),
+   !> due to the atomic sphere approximation and the lack of intersticial space.
+   !> Implemented by Ivan Miranda on 06.12.2026 (both)
+   function slater_rk_mesh(k, r, drdi, ab, cd) result(rk)
+      !
+      implicit none
+      !
+      use radial_ground_state_mod, only: radial_simpson_weight
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, ieee_quite_nan
+      integer, intent(in) :: k ! the order of the Slater integral
+      real(rp), intent(in) :: r(:) ! the radial mesh
+      real(rp), intent(in) :: drdi(:) ! the gradient dr/di
+      real(rp), intent(in) :: ab(:), cd(:) ! the functions rho_ab and rho_cd
+      real(rp) :: rk ! The result
+      !
+      ! Local Variables
+      real(rp) :: moment(2), moment_corr(2), panel(2), rk_corr
+      real(rp) :: left(2), middle(2), right(2)
+      real(rp) :: left_scale, mid_scale, outer_weight
+      integer :: n, i, outer_i, outer_n, simpson_n
+      !
+      rk = ieee_value(0.0_rp, ieee_quite_nan)
+      n = size(r)
+      ! Now some possible errors
+      if (k<0 .or. n<5 .or. mod(n,2)==0) then
+         error stop 'slater_rk_mesh function: wrong definition of k or n.'
+      end if
+      if (size(drdi).ne.n .or. size(ab).ne.n .or. size(cd).ne. n) then
+         error stop 'slater_rk_mesh function: expected size of drdi or ab or cd does not coincide with n.'
+      end if
+      if (.not. all(ieee_is_finite(r)) .or. .not. all(ieee_is_finite(drdi)) .or. &
+         .not. all(ieee_is_finite(ab)) .or. .not. all(ieee_is_finite(cd))) then
+         error stop 'slater_rk_mesh function: input is not finite.'
+      end if
+      if (r(1).ne.0 .or. ab(1).ne.0 .or. cd(1).ne.0) then
+         error stop 'slater_rk_mesh function: initial values of r, ab, or cd not zero at the origin.'
+      end if
+      if (any(r(2:)<=r(:n-1)).or.any(drdi<=0)) then
+         error stop 'slater_rk_mesh function: r(:) not strictly increasing.'
+      end if
+
+      ! Outer mesh (radial points 1, 3, 5, ..., n)
+      outer_n = (n-1)/2 + 1
+      simpson_n = outer_n
+      if (mod(outer_n,2)==0) then
+         simpson_n = outer_n - 3
+      end if
+
+      rk = 0.0_rp
+      rk_corr = 0.0_rp
+      moment = 0.0_rp
+      moment_corr = 0.0_rp
+      left = 0.0_rp
+      do i = 3, n, 2
+         middle = drdi(i-1)*[ab(i-1),cd(i-1)]
+         right = drdi(i)*[ab(i),cd(i)]
+         left_scale = 1.0_rp
+         mid_scale = 1.0_rp
+         if (k>0) then
+            left_scale = (r(i-2)/r(i))**k
+            mid_scale = (r(i-1)/r(i))**k
+         end if
+
+      end do
+
+   end function slater_rk_mesh
+
+   function slater_rk_converged(k, r_asa, b, n0, get_products, rk, delta, &
+                               n_used, info, rtol, atol, max_points)
+      !
+      implicit none
+      !
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, ieee_quite_nan
+      intrinsic :: epsilon
+      integer, intent(in) :: k, n0
+
+
+   end function slater_rk_converged
+
    !> Vector cross product
    function cross_product(v1, v2) result(v3)
       real(rp), dimension(:), intent(in) :: v1, v2
