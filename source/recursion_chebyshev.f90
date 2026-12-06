@@ -1,5 +1,7 @@
 submodule(recursion_mod) recursion_chebyshev
 
+   use spectrum_bounds_mod, only: check_cheb_moments
+
 contains
 
    !> @brief Dispatch Chebyshev moment generation to the configured CPU backend.
@@ -559,9 +561,6 @@ contains
       mu(:, :, 2*ll + 1) = 2.0_rp*dum1(:, :) - mu(:, :, 1)
       mu(:, :, 2*ll + 2) = 2.0_rp*dum2(:, :) - mu(:, :, 2)
 
-      if (sum(real(mu(:, :, 2*ll + 2))) > 1000.d0) then
-         call g_logger%fatal('Chebyshev moments did not converge. Check energy limits energy_min and energy_max', __FILE__, __LINE__)
-      end if
    end subroutine chebyshev_recur_ll
 
    !> @brief Advance one HOH-aware legacy Chebyshev recursion level.
@@ -734,9 +733,6 @@ contains
       mu(:, :, 2*ll + 1) = 2.0_rp*dum1(:, :) - mu(:, :, 1)
       mu(:, :, 2*ll + 2) = 2.0_rp*dum2(:, :) - mu(:, :, 2)
 
-      if (sum(real(mu(:, :, 2*ll + 2))) > 1000.d0) then
-         call g_logger%fatal('Chebyshev moments did not converge. Check energy limits energy_min and energy_max', __FILE__, __LINE__)
-      end if
    end subroutine chebyshev_recur_ll_hoh
 
    !> @brief Generate onsite Chebyshev moments for real-space SCF and DOS.
@@ -794,6 +790,7 @@ contains
             end do
             call this%gpu_backend%chebyshev_moments(this%psi0, this%control%lld, a, b, &
                this%mu_n(:, :, 1:llcheb, i_loc))
+            call check_cheb_moments(this%mu_n(:, :, 1:llcheb, i_loc), 'site '//int2str(j))
             call g_logger%info('CUDA Chebyshev recursion done for atom '// &
                int2str(j), __FILE__, __LINE__)
          end do
@@ -816,6 +813,7 @@ contains
          ! cheb_backend='legacy', the wrapped legacy recursion).
          call cheb_moments_cpu(this, this%psi0, this%control%lld, a, b, &
             this%mu_n(:, :, 1:llcheb, i_loc))
+         call check_cheb_moments(this%mu_n(:, :, 1:llcheb, i_loc), 'site '//int2str(j))
       end do ! End loop on the number of atoms to be treat self-consistently
       call extend_moments()
 

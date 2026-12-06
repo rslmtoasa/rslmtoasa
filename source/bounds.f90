@@ -17,13 +17,18 @@ module spectrum_bounds_mod
    use precision_mod, only: rp
    use logger_mod, only: g_logger
    use string_mod, only: lower
+   use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
    implicit none
 
    real(rp), parameter :: default_scaling = 1.05_rp
    private
 
+   !> Allowed excess of a Chebyshev moment over its bound; covers single-precision kernels.
+   real(rp), parameter, public :: cheb_moment_tol = 1.0e-4_rp
+
    public :: compute_spectrum_bounds
    public :: normalize_bounds_algorithm, select_bounds_interval, apply_bounds_scaling
+   public :: cheb_moment_ratio, check_cheb_moments
 
    !> Single type to store spectrum bounds and user options
    type, public :: bounds
@@ -250,6 +255,75 @@ contains
    end subroutine compute_sturm_bounds
 
 
+
+   !---------------------------------------------------------------------------
+   !> Largest |mu(l,m,n)| / (nrm_bra(l) nrm_ket(m)) over all n. A moment is
+   !> <u_l|T_n(H~)|v_m> and |T_n(H~)| <= 1 when the spectrum of H~ lies in
+   !> [-1, 1], so the ratio is at most 1. Norms default to sqrt(Re mu(l,l,1)),
+   !> for moments whose bra and ket start from the same block. Pairs with a
+   !> zero norm are skipped; a NaN moment gives a NaN ratio.
+   pure function cheb_moment_ratio(mu, nrm_bra, nrm_ket) result(ratio)
+      complex(rp), intent(in) :: mu(:, :, :)
+      real(rp), intent(in), optional :: nrm_bra(:), nrm_ket(:)
+      real(rp) :: ratio
+      real(rp) :: nb_(size(mu, 1)), nk_(size(mu, 2)), den, r
+      integer :: l, m, n
+
+      do l = 1, size(mu, 1)
+         if (present(nrm_bra)) then
+            nb_(l) = nrm_bra(l)
+         else
+            nb_(l) = sqrt(max(real(mu(l, l, 1), rp), 0.0_rp))
+         end if
+      end do
+      do m = 1, size(mu, 2)
+         if (present(nrm_ket)) then
+            nk_(m) = nrm_ket(m)
+         else
+            nk_(m) = sqrt(max(real(mu(m, m, 1), rp), 0.0_rp))
+         end if
+      end do
+      ratio = 0.0_rp
+      do n = 1, size(mu, 3)
+         do m = 1, size(mu, 2)
+            do l = 1, size(mu, 1)
+               den = nb_(l)*nk_(m)
+               if (den <= tiny(1.0_rp)) cycle
+               r = abs(mu(l, m, n))/den
+               if (ieee_is_nan(r)) then
+                  ratio = r
+                  return
+               end if
+               ratio = max(ratio, r)
+            end do
+         end do
+      end do
+   end function cheb_moment_ratio
+
+   !---------------------------------------------------------------------------
+   !> Stop when a moment exceeds its bound (see cheb_moment_ratio): the
+   !> spectrum is then outside the Chebyshev scaling window.
+   subroutine check_cheb_moments(mu, what, nrm_bra, nrm_ket)
+      complex(rp), intent(in) :: mu(:, :, :)
+      character(len=*), intent(in) :: what
+      real(rp), intent(in), optional :: nrm_bra(:), nrm_ket(:)
+      real(rp) :: ratio
+
+      ratio = cheb_moment_ratio(mu, nrm_bra, nrm_ket)
+      if (.not. (ratio <= 1.0_rp + cheb_moment_tol)) then
+         call g_logger%fatal('Chebyshev moment overflow in '//trim(what)//': max|mu_n|/bound = '// &
+                             trim(ratio_text(ratio))//'; the spectrum lies outside the Chebyshev scaling '// &
+                             'window. Widen energy_min/energy_max or set &hamiltonian bounds_algorithm.', &
+                             __FILE__, __LINE__)
+      end if
+   contains
+      function ratio_text(r) result(s)
+         real(rp), intent(in) :: r
+         character(len=16) :: s
+         write (s, '(ES11.3E3)') r
+         s = adjustl(s)
+      end function ratio_text
+   end subroutine check_cheb_moments
 
    subroutine restore_to_default(this)
       class(bounds), intent(inout) :: this

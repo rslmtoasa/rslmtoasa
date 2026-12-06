@@ -296,6 +296,46 @@
       "tier": "standard"
     },
     {
+      "name": "Example_exchange_conductivity_fccPt_periodic_hoh_window_guard",
+      "labels": [
+        "legacy_strux",
+        "conductivity",
+        "periodic",
+        "hoh",
+        "chebyshev"
+      ],
+      "case": "conductivity/fccPt",
+      "timeout": 300,
+      "_note": "Same deck as Example_exchange_conductivity_fccPt_periodic_hoh with cond_ll = 60. The hoh spectrum (top edge 1.557 Ry, measured from the exported H(k)) exceeds the scaling window of the &energy limits (top 1.527 Ry), so the transport moments grow and the moment guard must stop the run.",
+      "expect_fatal": "Chebyshev moment overflow in transport trace",
+      "namelists": {
+        "lattice": {
+          "strux_backend": "legacy",
+          "pbc": true,
+          "b1": true,
+          "b2": true,
+          "b3": true,
+          "n1": 12,
+          "n2": 12,
+          "n3": 12
+        },
+        "control": {
+          "nsp": 2,
+          "recur": "chebyshev",
+          "lld": 50,
+          "cond_ll": 60,
+          "cheb_backend": "legacy"
+        },
+        "self": {
+          "nstep": 1
+        },
+        "hamiltonian": {
+          "hoh": true
+        }
+      },
+      "tier": "standard"
+    },
+    {
       "name": "Example_exchange_conductivity_fccPt_periodic_hoh_fast_sp",
       "labels": [
         "legacy_strux",

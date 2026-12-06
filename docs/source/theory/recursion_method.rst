@@ -248,6 +248,13 @@ Chebyshev scaling in production recursion is driven by Hamiltonian bounds and im
 
 This is a recursion/Chebyshev feature, not a k-space-only feature.
 
+Moment guard: a moment :math:`\langle u|T_n(\tilde H)|v\rangle` is bounded by :math:`\|u\|\,\|v\|` when the
+spectrum of :math:`\tilde H` lies in :math:`[-1, 1]`. The real-space site, pair and one-shot moments (CPU and GPU)
+and the stochastic transport moments (CPU legacy and ``fast_sp``, through :math:`\langle r|T_n|r\rangle`) stop with
+"Chebyshev moment overflow" when a moment exceeds its bound by more than ``cheb_moment_tol`` (1e-4). The GPU
+transport moments, the orbital moments (``chebyshev_orbital_mod``) and the k-space moments are not checked. A
+spectrum just outside the window can stay below the bound at low order and is then not detected.
+
 Example (``&hamiltonian``):
 
 .. code-block:: fortran

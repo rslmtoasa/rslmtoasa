@@ -2,6 +2,7 @@ submodule(recursion_mod) recursion_transport
 
    use iso_fortran_env, only: int64
    use kpm_profile_mod, only: g_kpm_profile
+   use spectrum_bounds_mod, only: check_cheb_moments
 
 contains
 
@@ -1093,7 +1094,7 @@ contains
       integer(int64) :: matrix_dimension, nnz, host_moment_bytes
       complex(rp), dimension(nb, nb) :: dum
       complex(rp) :: diagonal(nb), vertex(nb, nb)
-      complex(rp), dimension(:, :, :), allocatable :: psiref, w0, w1, w2, right_vec, v0, v1, v2
+      complex(rp), dimension(:, :, :), allocatable :: psiref, w0, w1, w2, right_vec, v0, v1, v2, mu_left
       complex(rp), dimension(:, :, :, :), allocatable :: left_vec, work
       complex(rp), dimension(:, :, :, :), allocatable :: kernel_v_a, kernel_v_b, kernel_vo_a, kernel_vo_b
       complex(rp), dimension(:, :, :, :), allocatable :: psi_batch, mu_batch
@@ -1220,6 +1221,7 @@ contains
       end if
       ! The left states of the legacy loops are the largest host buffer; the kernels keep their own.
       allocate(left_vec(hblocksize, hblocksize, this%lattice%kk, merge(0, this%control%cond_ll, use_fast .or. use_gpu)))
+      allocate(mu_left(nb, nb, merge(0, this%control%cond_ll, use_fast .or. use_gpu)))
       if (use_gpu) then
          call this%gpu_plugin_upload_hamiltonian()
          ! fp64 unless gpu_precision is set: fp32 transport is measured, not the default.
@@ -1374,6 +1376,15 @@ contains
             end if
             left_vec(:, :, :, m) = w1(:, :, :)
          end do
+         ! <r|T_{m-1}(H~)|r> from the left states, bounded by |r_l| |r_m|.
+         do m = 1, order
+            mu_left(:, :, m) = czero
+            do k = 1, nat
+               call zgemm('c', 'n', nb, nb, nb, cone, psiref(:, :, k), nb, left_vec(:, :, k, m), nb, cone, &
+                          mu_left(:, :, m), nb)
+            end do
+         end do
+         call check_cheb_moments(mu_left, 'transport trace '//int2str(i))
 
          if (this%control%response_projection == 'local') then
             ! X_n = T_n Z_i. Mix the reference columns, after applying B over
@@ -1456,7 +1467,7 @@ contains
          call g_kpm_profile%stop('P_moments_total')
       end do
 
-      deallocate(psiref, w0, w1, w2, right_vec, v0, v1, v2, left_vec, work)
+      deallocate(psiref, w0, w1, w2, right_vec, v0, v1, v2, left_vec, mu_left, work)
       if (use_fast .or. use_gpu) deallocate(kernel_v_a, kernel_v_b, kernel_vo_a, kernel_vo_b)
       if (use_gpu) deallocate(psi_batch, mu_batch, batch_trace)
 #ifdef USE_MPI
@@ -1806,9 +1817,8 @@ contains
                end do
                call this%gpu_backend%chebyshev_moments(this%psi0, llmax, a, b, &
                   this%mu_n(:, :, 1:2*llmax + 2, ij_loc*4 - 4 + reci))
-               if (real(sum(this%mu_n(:, :, llmax + 2, ij_loc*4 - 4 + reci))) > 1000.d0) then
-                  call g_logger%fatal('Chebyshev moments did not converge. Check energy limits energy_min and energy_max', __FILE__, __LINE__)
-               end if
+               call check_cheb_moments(this%mu_n(:, :, 1:2*llmax + 2, ij_loc*4 - 4 + reci), &
+                                       'pair '//int2str(i)//'-'//int2str(j))
             end do
          end do
          call extend_moments()
@@ -1864,9 +1874,8 @@ contains
             call cheb_moments_cpu(this, this%psi0, llmax, a, b, &
                this%mu_n(:, :, 1:2*llmax + 2, ij_loc*4 - 4 + reci))
 
-            if (real(sum(this%mu_n(:, :, llmax + 2, ij_loc*4 - 4 + reci))) > 1000.d0) then
-               call g_logger%fatal('Chebyshev moments did not converge. Check energy limits energy_min and energy_max', __FILE__, __LINE__)
-            end if
+            call check_cheb_moments(this%mu_n(:, :, 1:2*llmax + 2, ij_loc*4 - 4 + reci), &
+                                    'pair '//int2str(i)//'-'//int2str(j))
          end do
       end do
       call extend_moments()
@@ -1910,6 +1919,7 @@ contains
       class(recursion), intent(inout) :: this
       integer, intent(in) :: pairs(:, :), first, last
       real(rp) :: a, b, emin_win, emax_win
+      real(rp) :: unit_norm(nb)
       integer :: s, k, m, i, nmom, ntot, ntg, p0, kk
       complex(rp), allocatable :: prev(:, :, :), cur(:, :, :), nxt(:, :, :), work(:, :, :, :)
       logical :: on_gpu
@@ -1920,6 +1930,7 @@ contains
       nmom = 2*this%lattice%control%lld + 2
       ntot = this%lp%n_total(this%lattice%control%lld)
       kk = this%lattice%kk
+      unit_norm(:) = 1.0_rp
 
       call this%req%build(pairs, first, last)
       if (this%req%npair == 0) return
@@ -1970,8 +1981,11 @@ contains
                call gather(m, cur)
             end do
          end if
-         if (any(real(sum(sum(this%os_mu(:, :, this%lattice%control%lld + 2, p0:p0 + ntg - 1), 1), 1)) > 1000.d0)) &
-            call g_logger%fatal('Chebyshev moments did not converge. Check energy limits energy_min and energy_max', __FILE__, __LINE__)
+         ! Bra (target) and ket (seed) are unit orbital blocks, so every moment is bounded by 1.
+         do k = 1, ntg
+            call check_cheb_moments(this%os_mu(:, :, 1:nmom, p0 + k - 1), 'one-shot seed '//int2str(i)// &
+                                    ' target '//int2str(this%req%target_site(p0 + k - 1)), unit_norm, unit_norm)
+         end do
 
          ! Linear prediction of M_ji only: its real shared coefficients keep Mij = Mji^H exact for the extension.
          if (this%lp%enabled) then

@@ -24,6 +24,7 @@
 module chebyshev_fast_mod
    use iso_c_binding, only: c_ptr
    use math_mod, only: i_unit, jackson_kernel
+   use spectrum_bounds_mod, only: check_cheb_moments
    implicit none
    private
    public :: cheb_moments_fast, cheb_moments_fast_batched
@@ -1538,6 +1539,7 @@ contains
       complex(sp), pointer :: fva(:, :, :, :), fvb(:, :, :, :), fvoa(:, :, :, :), fvob(:, :, :, :)
       complex(sp), pointer :: fvee(:, :, :, :), fvha(:, :, :, :), fveeo(:, :, :, :), fvhao(:, :, :, :)
       complex(sp), allocatable :: leftst(:, :, :), p0(:, :), p1(:, :), p2(:, :), rr(:, :)
+      complex(rp), allocatable :: mu_left(:, :, :)
       complex(sp), allocatable :: wt(:, :), etmp(:, :), hwt(:, :), qx(:, :), vx(:, :)
       complex(sp) :: dum(nb, nb), fqa(nb, nb), fqb(nb, nb)
       complex(sp), parameter :: cone = (1.0_sp, 0.0_sp), czero = (0.0_sp, 0.0_sp)
@@ -1589,6 +1591,15 @@ contains
          p0 = p1; p1 = p2
          leftst(:, :, m) = p1
       end do
+
+      ! <psiref|T_{m-1}(H~)|psiref> from the left states, bounded by the column norms of psiref.
+      allocate (mu_left(nb, nb, cond_ll))
+      do m = 1, cond_ll
+         call cgemm('C', 'N', nb, nb, ld, cone, leftst(1, 1, 1), ld, leftst(1, 1, m), ld, czero, dum, nb)
+         mu_left(:, :, m) = cmplx(dum, kind=rp)
+      end do
+      call check_cheb_moments(mu_left, 'transport trace (fast_sp)')
+      deallocate (mu_left)
 
       ! --- right recursion v_n = T_{n-1}(H~) (v_b|psiref>); R = v_a v_n ---
       call vapply(fvb, fvob, hoh_vel_b, cur_b, fqb, leftst(:, :, 1), p0)   ! p0 = v_b psiref
