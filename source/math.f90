@@ -897,6 +897,7 @@ contains
    !> Computes the Gaunt coefficients, but for real spherical harmonics
    !> Considering any order of u1, u2, u3 and the symmetry properties
    !> of the gaunt function
+   !> Implemented by Ivan Miranda
    function realgaunt(l1, l2, l3, u1, u2, u3) result(g)
       !
       implicit none
@@ -1131,6 +1132,8 @@ contains
    !> The maximum radius is fixed as the radius of the atomic sphere (R_ASA),
    !> due to the atomic sphere approximation and the lack of intersticial space.
    !> Implemented by Ivan Miranda on 06.12.2026 (both)
+
+   !> This next function 
    function slater_rk_mesh(k, r, drdi, ab, cd) result(rk)
       !
       implicit none
@@ -1190,11 +1193,35 @@ contains
             left_scale = (r(i-2)/r(i))**k
             mid_scale = (r(i-1)/r(i))**k
          end if
-
+         panel = (left_scale*left + 4.0_rp*mid_scale*middle + right)/3.0_rp
+         moment = left_scale*moment
+         moment_corr = left_scale*moment_corr
+         call add_term(moment, moment_corr, panel)
+         outer_i = (i-1)/2 + 1
+         outer_weight = 0.0_rp
+         if (simpson_n<outer_n .and. outer_i>=simpson_n) then
+            outer_weight = outer_weight + merge(0.75_rp,2.25_rp,outer_i==simpson_n .or. outer_i==outer_n)
+         end if
+         call add_term(rk, rk_corr, outer_weight*(right(1)*moment(2)+right(2)*moment(1))/r(i))
+      left = right
       end do
+
+   contains
+
+      pure elemental subroutine add_term(total, corr, term)
+         real(rp), intent(inout) :: total, corr
+         real(rp), intent(in) :: term
+         real(rp) :: y,s
+
+         y = term - corr
+         s = total + y
+         corr = (s-total) - y
+         total = s
+      end subroutine add term
 
    end function slater_rk_mesh
 
+   !> This next function 
    function slater_rk_converged(k, r_asa, b, n0, get_products, rk, delta, &
                                n_used, info, rtol, atol, max_points)
       !
