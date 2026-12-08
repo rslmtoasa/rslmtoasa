@@ -136,6 +136,7 @@ module recursion_mod
       procedure :: cheb_1st_mom
       procedure :: cheb_1st_mom_hoh
       procedure :: resolve_chebyshev_window
+      procedure :: lanczos_window
       procedure :: chebyshev_recur_ij
       procedure :: chebyshev_recur_ij_oneshot
       procedure :: chebyshev_oneshot_pairs
@@ -232,6 +233,11 @@ module recursion_mod
       character(len=256) :: msg
 
    end subroutine resolve_chebyshev_window
+
+   !> @brief Spectral bounds of the applied Hamiltonian by Lanczos (bounds_algorithm = 'lanczos').
+   module subroutine lanczos_window(this)
+      class(recursion), intent(inout) :: this
+   end subroutine lanczos_window
 
    !> @brief Construct a recursion object from Hamiltonian, energy, and sparse helpers.
    !> @details The recursion object is the real-space spectral kernel used by SCF,

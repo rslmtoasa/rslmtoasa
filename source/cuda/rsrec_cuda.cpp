@@ -320,14 +320,14 @@ extern "C" int rsrec_cuda_scalar_lanczos(rsrec_cuda_ctx *ctx, int site_j,
 extern "C" int rsrec_cuda_stochastic_moments(rsrec_cuda_ctx *ctx,
                                              const void *psiref, int nstates,
                                              int lld, double a, double b,
-                                             void *mu_nm) {
+                                             void *mu_nm, void *mu_left) {
     if (!ctx || !ctx->have_h || !ctx->have_v) {
         set_error("rsrec_cuda_stochastic_moments: Hamiltonian/velocity not set");
         return 1;
     }
     if (validate_backend(ctx) != 0) return 1;
     const int status = rsrec_stochastic_moments(ctx->inner, psiref, nstates,
-                                                lld, a, b, mu_nm);
+                                                lld, a, b, mu_nm, mu_left);
     if (status != 0) {
         set_error(std::string("rsrec_cuda_stochastic_moments: ") +
                   rsrec_last_error());

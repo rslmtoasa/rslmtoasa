@@ -162,10 +162,10 @@ module rsrec_cuda_plugin_mod
          integer(c_int) :: rsrec_cuda_set_velocity
       end function rsrec_cuda_set_velocity
 
-      function rsrec_cuda_stochastic_moments(ctx, psiref, nstates, lld, a, b, mu) &
+      function rsrec_cuda_stochastic_moments(ctx, psiref, nstates, lld, a, b, mu, mu_left) &
          bind(C, name='rsrec_cuda_stochastic_moments')
          import :: c_double, c_int, c_ptr
-         type(c_ptr), value :: ctx, psiref, mu
+         type(c_ptr), value :: ctx, psiref, mu, mu_left
          integer(c_int), value :: nstates, lld
          real(c_double), value :: a, b
          integer(c_int) :: rsrec_cuda_stochastic_moments
@@ -665,16 +665,18 @@ contains
 
    !> Diagonal transport moments mu(n, m, l, s) of the reference states psiref(:, :, :, s),
    !> the mu_nm_diag layout; all states run as one block on the device.
-   subroutine stochastic_moments(this, psiref, lld, a, b, mu)
+   !> mu_left(m, l, s) = <psiref_l|T_{m-1}(H~)|psiref_l> of state s, for the moment guard.
+   subroutine stochastic_moments(this, psiref, lld, a, b, mu, mu_left)
       class(rsrec_cuda_backend), intent(inout) :: this
       complex(rp), target, contiguous, intent(in) :: psiref(:, :, :, :)
       integer, intent(in) :: lld
       real(rp), intent(in) :: a, b
       complex(rp), target, contiguous, intent(out) :: mu(:, :, :, :)
+      complex(rp), target, contiguous, intent(out) :: mu_left(:, :, :)
 #ifdef USE_CUDA_PLUGIN
       integer(c_int) :: status
       status = rsrec_cuda_stochastic_moments(this%ctx, c_loc(psiref), int(size(psiref, 4), c_int), &
-         int(lld, c_int), real(a, c_double), real(b, c_double), c_loc(mu))
+         int(lld, c_int), real(a, c_double), real(b, c_double), c_loc(mu), c_loc(mu_left))
       call check_status(status, 'rsrec_cuda_stochastic_moments')
 #endif
    end subroutine stochastic_moments

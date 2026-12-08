@@ -296,6 +296,194 @@
       "tier": "standard"
     },
     {
+      "name": "Example_exchange_conductivity_fccPt_periodic_hoh_window_guard",
+      "labels": [
+        "legacy_strux",
+        "conductivity",
+        "periodic",
+        "hoh",
+        "chebyshev"
+      ],
+      "case": "conductivity/fccPt",
+      "timeout": 300,
+      "_note": "Same deck as Example_exchange_conductivity_fccPt_periodic_hoh with cond_ll = 60. The hoh spectrum (top edge 1.557 Ry, measured from the exported H(k)) exceeds the scaling window of the &energy limits (top 1.527 Ry), so the transport moments grow and the moment guard must stop the run.",
+      "expect_fatal": "Chebyshev moment overflow in transport trace",
+      "namelists": {
+        "lattice": {
+          "strux_backend": "legacy",
+          "pbc": true,
+          "b1": true,
+          "b2": true,
+          "b3": true,
+          "n1": 12,
+          "n2": 12,
+          "n3": 12
+        },
+        "control": {
+          "nsp": 2,
+          "recur": "chebyshev",
+          "lld": 50,
+          "cond_ll": 60,
+          "cheb_backend": "legacy"
+        },
+        "self": {
+          "nstep": 1
+        },
+        "hamiltonian": {
+          "hoh": true
+        }
+      },
+      "tier": "standard"
+    },
+    {
+      "name": "Example_exchange_conductivity_fccPt_periodic_hoh_window_guard_gpu",
+      "labels": [
+        "legacy_strux",
+        "conductivity",
+        "periodic",
+        "hoh",
+        "chebyshev",
+        "cuda"
+      ],
+      "case": "conductivity/fccPt",
+      "timeout": 300,
+      "_note": "GPU transport moments (gpu_plugin = .true.; charge sigma_xx, since the GPU route takes hoh only with charge operators) of Example_exchange_conductivity_fccPt_periodic_hoh_window_guard. Same deck as Example_exchange_conductivity_fccPt_periodic_hoh with cond_ll = 60. The hoh spectrum (top edge 1.557 Ry, measured from the exported H(k)) exceeds the scaling window of the &energy limits (top 1.527 Ry), so the transport moments grow and the moment guard must stop the run.",
+      "expect_fatal": "Chebyshev moment overflow in transport trace 1 (GPU)",
+      "namelists": {
+        "lattice": {
+          "strux_backend": "legacy",
+          "pbc": true,
+          "b1": true,
+          "b2": true,
+          "b3": true,
+          "n1": 12,
+          "n2": 12,
+          "n3": 12
+        },
+        "control": {
+          "nsp": 2,
+          "recur": "chebyshev",
+          "lld": 50,
+          "cond_ll": 60,
+          "cheb_backend": "legacy",
+          "gpu_plugin": true,
+          "linear_out": "charge"
+        },
+        "self": {
+          "nstep": 1
+        },
+        "hamiltonian": {
+          "hoh": true,
+          "v_alpha": [
+            1,
+            0,
+            0
+          ],
+          "v_beta": [
+            1,
+            0,
+            0
+          ]
+        }
+      },
+      "tier": "standard",
+      "requires_cmake_option": "ENABLE_CUDA_PLUGIN"
+    },
+    {
+      "name": "Example_exchange_conductivity_fccPt_periodic_hoh_lanczos_bounds",
+      "labels": [
+        "legacy_strux",
+        "conductivity",
+        "periodic",
+        "hoh",
+        "chebyshev"
+      ],
+      "case": "conductivity/fccPt",
+      "timeout": 300,
+      "_note": "Pt hoh deck with cond_ll = 60 and bounds_algorithm = 'lanczos'. The &energy window alone ([-2.5, 1.2] Ry) does not contain the hoh spectrum (top edge 1.557 Ry, measured from the exported H(k)), so without bounds the moment guard stops this run; the Lanczos bounds alone do not contain the energy mesh, so without the union of both windows conductivity stops. Smoke only: no reference values.",
+      "namelists": {
+        "lattice": {
+          "strux_backend": "legacy",
+          "pbc": true,
+          "b1": true,
+          "b2": true,
+          "b3": true,
+          "n1": 12,
+          "n2": 12,
+          "n3": 12
+        },
+        "control": {
+          "nsp": 2,
+          "recur": "chebyshev",
+          "lld": 50,
+          "cond_ll": 60,
+          "cheb_backend": "legacy"
+        },
+        "self": {
+          "nstep": 1
+        },
+        "hamiltonian": {
+          "hoh": true,
+          "bounds_algorithm": "lanczos"
+        }
+      },
+      "tier": "standard"
+    },
+    {
+      "name": "Example_exchange_conductivity_fccPt_periodic_hoh_lanczos_bounds_gpu",
+      "labels": [
+        "legacy_strux",
+        "conductivity",
+        "periodic",
+        "hoh",
+        "chebyshev",
+        "cuda"
+      ],
+      "case": "conductivity/fccPt",
+      "timeout": 300,
+      "_note": "GPU transport moments (gpu_plugin = .true.; charge sigma_xx, since the GPU route takes hoh only with charge operators) of Example_exchange_conductivity_fccPt_periodic_hoh_lanczos_bounds. Pt hoh deck with cond_ll = 60 and bounds_algorithm = 'lanczos'. The &energy window alone ([-2.5, 1.2] Ry) does not contain the hoh spectrum (top edge 1.557 Ry, measured from the exported H(k)), so without bounds the moment guard stops this run; the Lanczos bounds alone do not contain the energy mesh, so without the union of both windows conductivity stops. Smoke only: no reference values.",
+      "namelists": {
+        "lattice": {
+          "strux_backend": "legacy",
+          "pbc": true,
+          "b1": true,
+          "b2": true,
+          "b3": true,
+          "n1": 12,
+          "n2": 12,
+          "n3": 12
+        },
+        "control": {
+          "nsp": 2,
+          "recur": "chebyshev",
+          "lld": 50,
+          "cond_ll": 60,
+          "cheb_backend": "legacy",
+          "gpu_plugin": true,
+          "linear_out": "charge"
+        },
+        "self": {
+          "nstep": 1
+        },
+        "hamiltonian": {
+          "hoh": true,
+          "bounds_algorithm": "lanczos",
+          "v_alpha": [
+            1,
+            0,
+            0
+          ],
+          "v_beta": [
+            1,
+            0,
+            0
+          ]
+        }
+      },
+      "tier": "standard",
+      "requires_cmake_option": "ENABLE_CUDA_PLUGIN"
+    },
+    {
       "name": "Example_exchange_conductivity_fccPt_periodic_hoh_fast_sp",
       "labels": [
         "legacy_strux",

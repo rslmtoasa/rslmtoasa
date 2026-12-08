@@ -924,6 +924,7 @@ contains
       this%bounds%scaling = 1.05_rp
       this%bounds%e_min = 0.0_rp
       this%bounds%e_max = 0.0_rp
+      this%bounds%generation = -1
       this%hubbard_u_impurity(:, :) = 0.0d0
       this%hubbard_j_impurity(:, :) = 0.0d0
       this%hubbard_u_sc(:, :) = 0
@@ -2218,6 +2219,13 @@ contains
 
       call normalize_bounds_algorithm(this%bounds%algorithm, algo)
       if (algo == 'none') return
+      if (algo == 'lanczos') then
+         ! Needs the cluster apply: computed by recursion%resolve_chebyshev_window for this operator generation.
+         this%bounds%e_min = 0.0_rp
+         this%bounds%e_max = 0.0_rp
+         this%bounds%generation = -1
+         return
+      end if
 
       g_min = huge(1.0_rp)
       g_max = -huge(1.0_rp)

@@ -243,10 +243,24 @@ Chebyshev scaling in production recursion is driven by Hamiltonian bounds and im
 - ``bounds_algorithm='gershgorin'``: use real-space Gershgorin bounds from assembled ``ee``.
 - ``bounds_algorithm='hgamma'`` or ``'sturm'``: use ``H(Gamma)`` spectrum estimate (via ``compute_spectrum_bounds``), with Gershgorin fallback.
 - ``bounds_algorithm='both'`` (or ``'hybrid'``): conservative envelope of both estimators.
+- ``bounds_algorithm='lanczos'``: extreme Ritz values of 30 plain Lanczos steps of the Hamiltonian as the
+  recursion applies it (``hoh``, SOC, CCOR, Hubbard and impurity blocks included), started from a fixed
+  vector with weight on every orbital of every cluster site; computed once per Hamiltonian build. Ritz
+  values lie inside the spectrum; ``bounds_scaling`` and the moment guard below cover the remaining
+  distance to the edges.
+- With any algorithm other than ``'none'`` the scaling window is the union of the bounds and
+  ``[energy_min, energy_max]``, so that the energy mesh also maps inside :math:`(-1, 1)`.
 - ``bounds_scaling``: symmetric expansion factor applied to the selected interval.
 - Default is ``bounds_algorithm='none'``: keep legacy behavior and use ``energy_min``/``energy_max`` from ``&energy``.
 
 This is a recursion/Chebyshev feature, not a k-space-only feature.
+
+Moment guard: a moment :math:`\langle u|T_n(\tilde H)|v\rangle` is bounded by :math:`\|u\|\,\|v\|` when the
+spectrum of :math:`\tilde H` lies in :math:`[-1, 1]`. The real-space site, pair and one-shot moments (CPU and GPU)
+and the stochastic transport moments (CPU legacy, ``fast_sp`` and GPU, through :math:`\langle r|T_n|r\rangle`) stop
+with "Chebyshev moment overflow" when a moment exceeds its bound by more than ``cheb_moment_tol`` (1e-4). The
+orbital moments (``chebyshev_orbital_mod``) and the k-space moments are not checked. A
+spectrum just outside the window can stay below the bound at low order and is then not detected.
 
 Example (``&hamiltonian``):
 

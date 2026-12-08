@@ -211,7 +211,8 @@ Spectral bounds and velocity scaling
      - ``'none'``
      - Spectral bounds of the Chebyshev scaling: ``'none'`` (use ``energy_min``/``energy_max``),
        ``'gershgorin'``, ``'hgamma'`` or ``'sturm'`` (H(Gamma) estimate with Gershgorin
-       fallback), or ``'both'`` (envelope of both). See :ref:`theory/recursion_method`.
+       fallback), ``'both'`` (envelope of both), or ``'lanczos'`` (30 Lanczos steps of the
+       applied Hamiltonian, real-space recursion). See :ref:`theory/recursion_method`.
    * - ``bounds_scaling``
      - real
      - 1.05
