@@ -44,6 +44,7 @@ module timer_mod
    type :: timer
       type(simple_timer), allocatable, dimension(:), private :: started_times
       type(simple_timer), allocatable, dimension(:), private :: finished_times
+      integer, private :: n_finished = 0
       type(simple_timer), private :: t_global
       logical :: auto_couple
       character(len=2*sl) :: coupled_label
@@ -195,7 +196,7 @@ contains
       if ((trim(this%started_times(i)%label) == trim(label) .or. (use_auto_couple .and. endswith(this%started_times(i)%label, label))) .and. .not. this%started_times(i)%has_stoped()) then
          if (use_auto_couple) this%coupled_label = this%coupled_label(:len(trim(this%coupled_label)) - len(trim(label)) - 1)
          call this%started_times(i)%stop()
-         call push(this%finished_times, this%started_times(i))
+         call push_finished(this%finished_times, this%n_finished, this%started_times(i))
          call remove(this%started_times, i)
          has_found = .True.
          continue
@@ -217,7 +218,7 @@ contains
       character(len=:), allocatable :: label
       real(rp) :: delta
       rep = report('total')
-      do i = 1, size(this%finished_times)
+      do i = 1, this%n_finished
          if (.not. this%finished_times(i)%has_stoped()) then
             call this%finished_times(i)%stop()
             call g_logger%error('Label time "'//trim(this%finished_times(i)%label)//'" not closed before report!', __FILE__, __LINE__)
@@ -247,6 +248,27 @@ contains
       aux_list(new_size) = new_element
       call move_alloc(aux_list, list)
    end subroutine push
+
+   !---------------------------------------------------------------------------
+   ! DESCRIPTION:
+   !> @brief Appends to the finished list, doubling its capacity when full (private)
+   !> @param[inout] list list to be pushed
+   !> @param[inout] n number of elements in use
+   !> @param[in] new_element element to be pushed
+   !---------------------------------------------------------------------------
+   subroutine push_finished(list, n, new_element)
+      type(simple_timer), dimension(:), allocatable, intent(inout) :: list
+      integer, intent(inout) :: n
+      type(simple_timer), intent(in) :: new_element
+      type(simple_timer), dimension(:), allocatable :: aux_list
+      if (n == size(list)) then
+         allocate (aux_list(max(16, 2*size(list))))
+         aux_list(:n) = list(:n)
+         call move_alloc(aux_list, list)
+      end if
+      n = n + 1
+      list(n) = new_element
+   end subroutine push_finished
 
    !---------------------------------------------------------------------------
    ! DESCRIPTION:
