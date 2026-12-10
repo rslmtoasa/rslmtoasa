@@ -940,12 +940,15 @@ contains
                isd(nv, 3, 3) = imtrace9(tmat1)
                isc(nv, 3, 3) = imtrace9(tmat2)
             end select
-            ! Combining and calculating the first and second order A(E)
-            ! Second order A = SD + SC
-            itotso(nv, :, :) = isd(nv, :, :) + isc(nv, :, :)
-            ! First order A = - SD + SC
-            itotfo(nv, :, :) = - isd(nv, :, :) + isc(nv, :, :)
          end do
+         ! Symmetrise and double, as dGdG_Anc: A^kl = I^kl + I^lk
+         isd(nv, :, :) = isd(nv, :, :) + transpose(isd(nv, :, :))
+         isc(nv, :, :) = isc(nv, :, :) + transpose(isc(nv, :, :))
+         ! Combining and calculating the first and second order A(E)
+         ! Second order A = SD + SC
+         itotso(nv, :, :) = isd(nv, :, :) + isc(nv, :, :)
+         ! First order A = - SD + SC
+         itotfo(nv, :, :) = - isd(nv, :, :) + isc(nv, :, :)
       end do
       ! Jij integration
       this%jij = 0.0d0

@@ -153,6 +153,11 @@ and combines them into second-order (SO) and first-order (FO) results:
    A^{\text{FO}} &= -A^{\text{SD}} + A^{\text{SC}}
 
 Here the D parts use the real part of the trace, J and A the imaginary part.
+Each A part is symmetrised and doubled like the full kernel above,
+:math:`A^{\alpha\beta}_{\text{SD}} = \text{Im}\,\text{Tr}[\Delta_i G^{\alpha 0}_{ij} \Delta_j G^{\beta 0}_{ji}
++ \Delta_i G^{\beta 0}_{ij} \Delta_j G^{\alpha 0}_{ji}]` (SC with the current parts
+:math:`G^{\alpha 1}`), in the mesh route (``exchange_twoindex_pair``) and the moment route
+(``moment_exchange_pair``).
 
 calculate_jij_auxgreen
 ----------------------

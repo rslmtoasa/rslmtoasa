@@ -615,7 +615,7 @@ contains
          xcparts(7 + k) = f*2.0_rp*dsc
          do l = 1, 3
             idx = k + 3*(l - 1)
-            isd = aimag(tt(s0 + k, s0 + l)); isc = aimag(tt(s1 + k, s1 + l))
+            isd = aimag(tt(s0 + k, s0 + l) + tt(s0 + l, s0 + k)); isc = aimag(tt(s1 + k, s1 + l) + tt(s1 + l, s1 + k))
             xcso(4 + idx) = f*(isd + isc)
             xcfo(4 + idx) = f*(isc - isd)
             xcparts(10 + idx) = f*isd
