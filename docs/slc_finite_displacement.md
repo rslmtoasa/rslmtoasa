@@ -19,7 +19,7 @@ Tests: `tests/slc/test_slc.py` (ctest `SlcImpurity_*`), study: `tests/validation
 | `ndisp` | `&lattice` | integer | 0 | | number of displaced sites (at most 64); impurity mode only |
 | `disp_site(n,:)` | `&lattice` | real(3) | | alat | equilibrium Cartesian position of displaced site n, matched to a cluster site to 1e-6 |
 | `disp_vec(n,:)` | `&lattice` | real(3) | | alat | Cartesian displacement of site n |
-| `local_strux` | `&lattice` | character | `'prototype'` | | `'site'`: structure constants of every local site 1..nmax from its own environment (legacy backend); set automatically when `ndisp > 0` |
+| `local_strux` | `&lattice` | character | `'prototype'` | | `'site'`: structure constants of every local site 1..nmax from its own environment (legacy or strux_lib, impurity in a bulk host); set automatically when `ndisp > 0` |
 | `local_radius` | `&lattice` | real | 0 | alat | radius of the local region around every `inclu` and `disp_site` position; 0 with `ndisp > 0` takes R_strux + R_hop |
 | `herm_tol` | `&lattice` | real | 1e-10 | Ry | fatal threshold of the Hermiticity residual (with `local_strux = 'site'`) |
 | `npair_pos` | `&lattice` | integer | 0 | | number of exchange pairs given by position (at most 100000); excludes `njij`, `ijpair`, `njijk`, `pair_radius` |
@@ -42,7 +42,7 @@ across the hopping radius sqrt(r2) is fatal (choose `r2` away from a neighbour s
 
 Sites 1..nmax get their own Hamiltonian blocks (`hall`), sites above nmax use one block per type (`ee`) built for a
 perfect bulk environment. With `local_strux = 'site'` every local site gets its own screened structure constants,
-computed with the same screening (legacy MICHA, screening cluster radius R_strux = sqrt(9 r2)) from its own,
+computed with the same screening (legacy MICHA, screening cluster radius R_strux = sqrt(9 r2), or the strux_lib solve) from its own,
 possibly displaced, environment; they are stored in `sbar(:,:,m,ntot+ia)` in the slot order of `nn(ia,:)`
 (`lattice%strux_id`). Storage: norb^2 x nn x nmax complex numbers (logged at start; 0.3 MiB for nmax = 15, about 13 MiB
 for nmax = 609 at spd). The bulk blocks `ee` always use the prototype structure constants (`chbar_nc` receives the block
@@ -69,8 +69,11 @@ otherwise, exactly as before; the site-resolved structure constants enter only t
 change. The hoh terms are products of `hall` and the per-type `obarm`, and the `ccor_2c` blocks use the block index of
 the site.
 
-Backends: `local_strux = 'site'` needs `strux_backend = 'legacy'` (strux_lib stops with a fatal; see the final report
-of this task for the status of the strux_lib port).
+Backends: legacy (`site_sbar_legacy`, one MICHA solve per local site, R_strux = sqrt(9 r2)) and strux_lib for an
+impurity in a bulk host (`site_sbar_strux`: one finite solve per local site of radius sqrt(max(strux_solve_scale, 1) r2),
+members in the order of the periodic prototype solve, species of the primitive basis site). With strux_lib the site
+blocks match the prototype to 1.2e-12 (the periodic solve symmetrizes S_ij with S_ji^T, the single-centre solve does not)
+and J to 1.5e-12 mRy; strux_lib with a surface host stops with a fatal.
 
 ## 3. Exchange in impurity mode on a bulk host
 

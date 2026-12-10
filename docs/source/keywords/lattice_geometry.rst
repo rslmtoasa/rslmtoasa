@@ -408,7 +408,7 @@ rarely set by hand. Where the code documents no further meaning, the table says 
    * - ``local_strux``
      - ``'prototype'`` (default): every local site 1..``nmax`` uses the structure constants of its bulk prototype.
        ``'site'``: the structure constants of every local site are computed from its own, possibly displaced,
-       environment (legacy backend only; extra storage norb^2 x nn x ``nmax`` complex, logged at start).
+       environment (legacy, or strux_lib for an impurity in a bulk host; extra storage norb^2 x nn x ``nmax`` complex, logged at start).
    * - ``local_radius``
      - Real (alat), default 0. With ``ndisp > 0`` or a value > 0, the local region 1..``nmax`` is the sphere of this
        radius around every ``inclu`` and ``disp_site`` position (``inclu`` sites first). 0 with ``ndisp > 0`` takes

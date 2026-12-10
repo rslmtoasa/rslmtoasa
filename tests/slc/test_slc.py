@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Spin-lattice coupling (finite displacement, impurity mode) tests. One case per ctest entry (--case):
 
-consistency (mech deck, 3 runs)
+consistency (mech deck, 5 runs; the sl_ checks repeat site_eq_prototype with strux_backend = 'strux_lib', where the
+             site blocks are not symmetrized like the periodic prototype solve: sbar bound 1e-11, measured 1.2e-12 at r2 = 9)
   site_eq_prototype  local_strux='site' without displacement: |J - J_prototype| <= 1e-10 mRy and the report line
                      max |sbar_site - sbar_prototype| <= 1e-12. Bug caught: site blocks stored in the wrong neighbour
                      slot (seen during development: J1 2.51 against 0.718 mRy).
@@ -81,14 +82,16 @@ def runs(binary: Path, base: Path, jobs: dict, workers: int = 2) -> dict:
 
 
 def case_consistency(binary, base, ck):
+    sl = dict(size=c.MECH, strux="strux_lib")
     d = runs(binary, base, {"proto": dict(size=c.MECH), "site": dict(size=c.MECH, lattice="local_strux = 'site'"),
-                            "disp0": dict(size=c.MECH, disp=(0.0, 0.0, 0.0))}, workers=3)
-    j0 = c.jtens(d["proto"])[:, 26]
-    for k in ("site", "disp0"):
-        dj = np.abs(c.jtens(d[k])[:, 26] - j0).max()
+                            "disp0": dict(size=c.MECH, disp=(0.0, 0.0, 0.0)), "sl_proto": sl,
+                            "sl_site": dict(lattice="local_strux = 'site'", **sl)}, workers=3)
+    for k, ref in (("site", "proto"), ("disp0", "proto"), ("sl_site", "sl_proto")):
+        dj = np.abs(c.jtens(d[k])[:, 26] - c.jtens(d[ref])[:, 26]).max()
         ck(f"{k}_eq_prototype", dj <= 1e-10, f"max |dJ| {dj:.2e} mRy (<= 1e-10)")
-    ds = c.report_value(d["site"], "slc max |sbar_site - sbar_prototype| (dimensionless)")[0]
-    ck("site_sbar", ds <= 1e-12, f"max |sbar_site - sbar_prototype| {ds:.2e} (<= 1e-12)")
+    for k, tol in (("site", 1e-12), ("sl_site", 1e-11)):
+        ds = c.report_value(d[k], "slc max |sbar_site - sbar_prototype| (dimensionless)")[0]
+        ck(f"{k}_sbar", ds <= tol, f"max |sbar_site - sbar_prototype| {ds:.2e} (<= {tol})")
 
 
 def case_smooth(binary, base, ck):
