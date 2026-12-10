@@ -348,6 +348,20 @@ are not tracked here; see `docs/DECISIONS.md`.
   which `build_surf_full` does not fill per cluster atom (`this%iz` holds the types). Single-species surface decks run; multi-element surfaces and
   interfaces were not run.
 
+### `strux_lib` in impurity mode (`calctype = 'I'`, bulk host) gives a wrong J and a spurious DM — 2026-12-10
+- **Measured (Fe impurity in bcc Fe with the host's own potential, `tests/postproc/cases/exchange/bccFe` parameters, `nsp = 2`, block,
+  `lld = 20`, `rc = 80`, 5984 sites, exchange after `08a04ab`):** `strux_backend = 'strux_lib'` gives J1 = -0.327793, J2 = -1.192914 mRy and
+  |D| up to 9e-3 mRy; `'legacy'` gives J1 = 0.718063, J2 = 0.485356 mRy and D = 0 (bulk `calctype = 'B'`, `strux_lib`: 0.718822, 0.485395).
+  `structb` took 410 s with `strux_lib` and under 1 s with `legacy`.
+- **Not diagnosed.** Suspects, untested: the periodic branch of `structb_strux` (`finite_cluster` is false for `'I'`) maps the impurity
+  cluster onto primitive-basis pairs through `primitive_basis_label` and `nbas = maxval(no)`; the existing note in `tests/scf/cases.json`
+  ("strux_lib's impurity solve requests an impractical allocation") points the same way. The impurity examples use `'legacy'`.
+
+### `&lattice`: size keys must precede the arrays they size — 2026-12-10
+- **Verified:** `lattice%build_from_file` reads the namelist twice; the first read stops at the first out-of-range array element, so a size key
+  (`nclu`, `njij`, ...) after such an element is never seen and the second read fails with `iostatus = 5010`. Example: `njij = 2` and
+  `ijpair(...)` before `nclu = 1` and `inclu(...)`. Workaround: put all size keys first.
+
 ### `constraints_bfield` is pre-sized like the former `constraints_mom_ref` — 2026-11-01
 - **Not tested:** `source/control.f90` pre-sized `constraints_mom_ref` (1,1), which made indexed input fail; that array was fixed.
   `constraints_bfield` has the same pattern. A zero field is valid there, so the trailing-column cut used for `constraints_mom_ref` does not apply.
