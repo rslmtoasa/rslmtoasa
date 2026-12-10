@@ -1250,6 +1250,9 @@ contains
          write (msg, '(a,i0,a,l1,a,3es14.6,a)') 'Displaced cluster site ', hit, ' (inclu ', any(this%irec == hit), ') by ', &
             this%disp_vec(n, :), ' alat'
          if (rank == 0) call g_logger%info(trim(msg), __FILE__, __LINE__)
+         if (this%control%slc_mode == 'eca' .and. .not. any(this%irec == hit) .and. rank == 0) &
+            call g_logger%warning('slc_mode = ''eca'': displaced site '//int2str(hit)//' is not an inclu site, so the '// &
+               'SCF keeps its (host type) parameters', __FILE__, __LINE__)
       end do
    end subroutine apply_displacements
 

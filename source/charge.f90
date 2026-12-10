@@ -31,7 +31,7 @@ module charge_mod
 #ifdef USE_SAFE_ALLOC
    use safe_alloc_mod, only: g_safe_alloc
 #endif
-   use basis_mod, only: nb, norb, spin_off
+   use basis_mod, only: nb, norb, spin_off, lmax_basis
    use region_registry_mod, only: region_registry, region_kind_vacuum, &
                                   region_kind_lead_b
    implicit none
@@ -190,6 +190,7 @@ module charge_mod
       procedure :: build_alelay
       procedure :: get_charge_transf
       procedure :: impmad
+      procedure :: slc_madelung_shift
       procedure :: imppot
       procedure :: build_region_registry
       procedure :: build_interface_registry
@@ -1427,19 +1428,31 @@ contains
    !>
    !> See docs/conventions/CONVENTIONS_MADELUNG.md (C0, C1, C2).
    !---------------------------------------------------------------------------
-   subroutine impmad(this)
+   subroutine impmad(this, positions)
       implicit none
       class(charge) :: this
+      !> Cluster positions (alat) to use instead of lattice%cr
+      real(rp), dimension(:, :), intent(in), optional, target :: positions
       !> Local variables
       real(rp), dimension(3) :: ddum
       real(rp) :: r2, dd
       integer :: i, j, jj, ii, l, kk
+      real(rp), dimension(:, :), pointer :: cr
 #ifdef USE_SAFE_ALLOC
+      if (allocated(this%wsimp)) call g_safe_alloc%deallocate('charge.wsimp', this%wsimp)
+      if (allocated(this%amad)) call g_safe_alloc%deallocate('charge.amad', this%amad)
       call g_safe_alloc%allocate('charge.wsimp', this%wsimp, this%lattice%nbas)
       call g_safe_alloc%allocate('charge.amad', this%amad, (/this%lattice%nbas, this%lattice%nbas/))
 #else
+      if (allocated(this%wsimp)) deallocate (this%wsimp)
+      if (allocated(this%amad)) deallocate (this%amad)
       allocate (this%wsimp(this%lattice%nbas), this%amad(this%lattice%nbas, this%lattice%nbas))
 #endif
+      if (present(positions)) then
+         cr => positions
+      else
+         cr => this%lattice%cr
+      end if
       !Set as if all the atoms have the same WS radius. Can be improved later
       this%wsimp(:) = this%lattice%wav*ang2au
       r2 = 0
@@ -1468,7 +1481,7 @@ contains
          if (i .ne. j) then
             r2 = 0.0d0
             do l = 1, 3
-               ddum(l) = (this%lattice%cr(l, j) - this%lattice%cr(l, i))*this%lattice%alat
+               ddum(l) = (cr(l, j) - cr(l, i))*this%lattice%alat
                r2 = ddum(l)*ddum(l) + r2
             end do
             r2 = r2*(ang2au**2)
@@ -1486,7 +1499,7 @@ contains
             if (i .ne. j) then
                r2 = 0.0d0
                do l = 1, 3
-                  ddum(l) = (this%lattice%cr(l, j) - this%lattice%cr(l, i))*this%lattice%alat
+                  ddum(l) = (cr(l, j) - cr(l, i))*this%lattice%alat
                   r2 = ddum(l)*ddum(l) + r2
                end do
                r2 = r2*(ang2au**2)
@@ -1502,6 +1515,41 @@ contains
 !    end do
 !  10 FORMAT(2X, 3E16.6)
    end subroutine impmad
+
+   !> @brief sECA Madelung shift: V(displaced) - V(equilibrium) of every recursion (inclu) type, both from imppot with
+   !>        the equilibrium charges of the type files, added to potential%vmad and to center_band (all l, both spins).
+   !> @details At zero displacement the shift is exactly zero. Host-type sites (also a displaced one that is not an
+   !>          inclu site) keep their parameters: their vmad is per type.
+   subroutine slc_madelung_shift(this)
+      class(charge), intent(inout) :: this
+      real(rp) :: vfile(this%lattice%nrec), v0(this%lattice%nrec), dv, vmix
+      integer :: ia, t, lc
+
+      call this%get_charge_transf()
+      do ia = 1, this%lattice%nrec
+         t = this%lattice%nbulk + ia
+         lc = min(this%symbolic_atom(t)%potential%lmax, lmax_basis)
+         this%dq(ia) = sum(this%symbolic_atom(t)%potential%ql(1, 0:lc, :)) - this%symbolic_atom(t)%element%valence
+         vfile(ia) = this%symbolic_atom(t)%potential%vmad
+      end do
+      vmix = this%vmix
+      this%vmix = 1.0_rp
+      call this%impmad(this%lattice%cr_eq)
+      call this%imppot()
+      do ia = 1, this%lattice%nrec
+         v0(ia) = this%symbolic_atom(this%lattice%nbulk + ia)%potential%vmad
+      end do
+      call this%impmad()
+      call this%imppot()
+      this%vmix = vmix
+      do ia = 1, this%lattice%nrec
+         t = this%lattice%nbulk + ia
+         dv = this%symbolic_atom(t)%potential%vmad - v0(ia)
+         this%symbolic_atom(t)%potential%vmad = vfile(ia) + dv
+         this%symbolic_atom(t)%potential%center_band(:, :) = this%symbolic_atom(t)%potential%center_band(:, :) + dv
+         call report_line('slc seca Madelung shift of type '//int2str(t)//' (Ry): '//fmt('es24.16', dv))
+      end do
+   end subroutine slc_madelung_shift
 
 
    !---------------------------------------------------------------------------

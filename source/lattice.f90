@@ -44,7 +44,7 @@ module lattice_mod
    implicit none
 
    private
-   public :: report_line
+   public :: report_line, report_slc_setup
 
    real(rp), parameter :: default_screening_alpha_values(4) = [0.3485_rp, 0.0530_rp, 0.0107_rp, 0.00674_rp]
    ! Exact l-resolved target used by the legacy MICHA/SHLDCH backend.
@@ -1623,5 +1623,15 @@ contains
       write (u, '(a)') line
       close (u)
    end subroutine report_line
+
+   !> @brief report.out line of the spin-lattice coupling setup: mode, frozen parameters, local structure constants
+   !>        and local region.
+   subroutine report_slc_setup(lat, frozen)
+      type(lattice), intent(in) :: lat
+      logical, intent(in) :: frozen
+      call report_line('slc_mode '//trim(lat%control%slc_mode)//' parameters_frozen '//merge('T', 'F', frozen)// &
+         ' local_strux '//trim(lat%local_strux)//' nmax '//int2str(lat%nmax)//' local_radius '// &
+         fmt('f12.6', lat%local_radius)//' alat ndisp '//int2str(lat%ndisp))
+   end subroutine report_slc_setup
 
 end module lattice_mod

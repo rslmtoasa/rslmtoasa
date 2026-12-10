@@ -176,6 +176,9 @@ contains
          case ('I')
             call charge_obj%impmad()
             if (present(preprocessing_route) .or. effective_exchange) call charge_obj%get_charge_transf
+            if (control_obj%slc_mode == 'seca') call charge_obj%slc_madelung_shift()
+            if (control_obj%slc_mode /= 'none' .or. lattice_obj%local_strux == 'site') &
+               call report_slc_setup(lattice_obj, control_obj%slc_mode == 'seca')
          case ('L')
             ! B7.5: same Madelung matrices as ’S’ (no interfacemat exists, by
             ! design), plus the region reference charges and the genuinely

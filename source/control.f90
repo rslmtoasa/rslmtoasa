@@ -21,7 +21,7 @@
 
 module control_mod
    use precision_mod, only: rp
-   use string_mod, only: sl, fmt
+   use string_mod, only: sl, fmt, lower
    use namelist_generator_mod, only: namelist_generator
    use logger_mod, only: g_logger
    use basis_mod, only: basis_init, norb
@@ -262,6 +262,10 @@ module control_mod
       logical :: keep_input
       !> If true, two types with the same element symbol (same <symbol>_out.nml) are fatal; otherwise a warning.
       logical :: strict_out_names
+      !> Spin-lattice coupling finite-displacement mode: 'none', 'seca' (frozen equilibrium parameters, displaced
+      !> structure constants and Madelung shift, no SCF) or 'eca' (impurity SCF of the inclu sites with the displaced
+      !> geometry). Reported in report.out with the final status line.
+      character(len=8) :: slc_mode
       !> Extend the Chebyshev moments by linear prediction before reconstruction.
       logical :: cheb_lp
       !> Extension factor of the linear prediction: N_ext = cheb_lp_factor*(2*lld+2).
@@ -438,6 +442,7 @@ contains
       fresh_start = this%fresh_start
       keep_input = this%keep_input
       strict_out_names = this%strict_out_names
+      slc_mode = this%slc_mode
       cheb_lp = this%cheb_lp
       cheb_lp_factor = this%cheb_lp_factor
       cheb_kernel = this%cheb_kernel
@@ -515,6 +520,11 @@ contains
       this%fresh_start = fresh_start
       this%keep_input = keep_input
       this%strict_out_names = strict_out_names
+      this%slc_mode = lower(trim(adjustl(slc_mode)))
+      if (this%slc_mode /= 'none' .and. this%slc_mode /= 'seca' .and. this%slc_mode /= 'eca') &
+         call g_logger%fatal('&control slc_mode must be ''none'', ''seca'' or ''eca''', __FILE__, __LINE__)
+      if (this%slc_mode /= 'none' .and. trim(adjustl(calctype)) /= 'I') &
+         call g_logger%fatal('&control slc_mode needs calctype = ''I''', __FILE__, __LINE__)
       this%cheb_lp = cheb_lp
       this%cheb_lp_factor = cheb_lp_factor
       this%cheb_kernel = cheb_kernel(:len(this%cheb_kernel))
@@ -659,6 +669,7 @@ contains
       this%fresh_start = .false.
       this%keep_input = .false.
       this%strict_out_names = .false.
+      this%slc_mode = 'none'
       this%cheb_lp = .false.
       this%cheb_lp_factor = 2
       this%cheb_kernel = 'jackson'
