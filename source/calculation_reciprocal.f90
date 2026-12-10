@@ -77,6 +77,8 @@ contains
          route = 'I_bulk'
          if (lattice_obj%nlay > 0) route = 'I_surface'
       end if
+      ! An impurity in a bulk host has no surface to build: build_surf_full would read surftype = 'none' as numbers.
+      if (route == 'I' .and. trim(lattice_obj%surftype) == 'none') route = 'I_bulk'
       if (present(preprocessing_route)) then
          select case (trim(preprocessing_route))
          case ('bravais')
