@@ -63,7 +63,7 @@ G^y=\tfrac{i}{2}\bigl(G^{\up\dn}-G^{\dn\up}\bigr).
 Code names: \code{Ginmag} $=G^0_{ij}$, \code{Gix/Giy/Giz} $=G^{x,y,z}_{ij}$;
 \code{Gjnmag}, \code{Gjx/Gjy/Gjz} are the same for $G_{ji}$.
 
-\subsection{Exchange splitting \texorpdfstring{$\delta_i(E)$}{delta_i(E)}}
+\subsection{Exchange splitting \texorpdfstring{$\delta_i(E)$}{delta_i(E)}}\label{sec:delta}
 
 The real-axis route uses the energy-dependent, orbital-diagonal matrix
 returned by \texttt{symbolic\_atom\%\allowbreak d\_matrix} for $l\le2$:
@@ -140,7 +140,8 @@ gives the coefficient of $a^\mu b^\nu$ as
 \end{equation}
 Relative to $J$, this gives $A$ without the factor $\tfrac12$ used in the
 code. The same factor $\tfrac12$ is used in the moment-space route
-(Sec.~\ref{sec:moments}).
+(Sec.~\ref{sec:moments}). Branch \code{feature/bnf-damping-inertia} removes it
+from both routes.
 
 \subsection{Two-index decomposition (\code{exchange_twoindex_pair})}
 
@@ -255,7 +256,7 @@ elements are $\ge0$ when $m_{s,i}>0$.
 \end{itemize}
 
 %======================================================================
-\section{Moment of inertia (\code{inertia_pair}, \code{inertia_point_pair})}
+\section{Moment of inertia (\code{inertia_pair}, \code{inertia_point_pair})}\label{sec:inertia}
 
 This is the second-order term in frequency of the same torque--torque
 correlation~\cite{thonig2017}, with the structure
@@ -285,6 +286,62 @@ columns 1--9 of \code{allinertias.out} (file columns 3--11) and in
 \code{inertia-energy.out}; $\ImP c$ is in value columns 10--18 of
 \code{allinertias.out} (file columns 12--20). \code{example-real.out} and
 \code{example-imag.out} hold $B_{11}$ and $B''_{11}$ of each pair on the mesh.
+Branch \code{feature/bnf-damping-inertia} reports $\ImP c$ in value columns
+1--9, on stdout and in \code{inertia-energy.out}, and $\ReP c$ in columns 10--18.
+
+%======================================================================
+\section{Exchange-field vertex: \code{damping_model = 'bnf'}}
+
+Branch \code{feature/bnf-damping-inertia} adds \code{damping_model} to
+\code{&calculation}. The default, \code{'soc_torque'}, is the model of the two
+preceding sections. \code{'bnf'} replaces the spin--orbit torque by the vertex
+of Bhattacharjee, Nordstr\"om and Fransson~\cite{bnf}, with their exchange
+coupling $J$ replaced by the exchange field.
+
+\paragraph{Vertex (\code{exchange_vertex}).}
+With $H^{\mathrm{xc}}_i=-B_{xc,i}\,\bsig\cdot\mathbf e_i$ and $\delta_i$ the
+full exchange splitting of the $J_{ij}$ kernels (Sec.~\ref{sec:delta}), $B_{xc,i}=\delta_i/2$.
+The vertex is the change of $H$ when the moment direction rotates,
+\begin{equation}
+V^\mu_i=-\frac{\partial H^{\mathrm{xc}}_i}{\partial e^\mu_i}
+=B_{xc,i}\,\sigma^\mu=\tfrac12\,\delta_i(E)\,\sigma^\mu .
+\end{equation}
+$V$ is Hermitian. Because $\mathbf e_i$ is a unit vector, only the components
+transverse to $\mathbf e_i$ describe a rotation; for $\mathbf e_i\parallel\hat z$
+the $zz$ elements below are longitudinal and not part of the Gilbert tensor.
+Commit \code{27d68af} changed the vertex from $\delta_i\sigma^\mu$ to
+$\tfrac12\delta_i\sigma^\mu$, which divides every \code{'bnf'} damping and
+inertia value by 4.
+
+\paragraph{Damping (their Eq.~13).}
+The same formula and prefactor as for \code{'soc_torque'}, with $T\to V$:
+\begin{equation}
+\alpha^{\mu\nu}_{ij}=\frac{2}{\pi m_{s,i}}\,
+\Tr\bigl[V^\mu_i\,a_{ij}\,V^\nu_j\,a_{ji}\bigr]_{E_F}.
+\end{equation}
+Unlike the spin--orbit torque, $V$ does not vanish without spin--orbit
+coupling, so neither does $\alpha_{ij}$. The Gilbert damping of BNF is the
+$q=0$ sum $\sum_j\alpha_{ij}$; with a constant broadening $\eta$ and no vertex
+correction this sum keeps a part of order $\eta$ that does not involve
+spin--orbit coupling.
+
+\paragraph{Inertia (their Eq.~14).}
+Integrated over the occupied states on the mesh (\code{simpson_f}), in
+Ry$^{-1}$:
+\begin{equation}
+I^{\mu\nu}_{ij}=\frac{1}{2\pi}\int f(E)\,
+\Tr\bigl[V^\mu_i a_{ij}V^\nu_j r''_{ji}+V^\mu_i r''_{ij}V^\nu_j a_{ji}\bigr]\,dE
+=\frac{1}{8\pi}\int f(E)\,\ImP c^{\mu\nu}_{ij}(E)\,dE,
+\end{equation}
+with $c$ the kernel of Sec.~\ref{sec:inertia} built with $V$ in place of $T$.
+\code{allinertias.out} holds this integral (value columns 1--9) and the same
+integral of $\ReP c$ (columns 10--18, zero up to rounding). With
+\code{exchange_integration = 'moments'} the inertia is skipped with a warning.
+
+\paragraph{Measured values, bcc Fe, on-site pair $(1,1)$, recursion route.}
+After the factor change: $\alpha^{xx}=\alpha^{yy}=0.171$ with spin--orbit
+coupling and $0.170$ without; $I^{xx}=I^{yy}=8.33$~Ry$^{-1}$. For comparison,
+\code{'soc_torque'} gives $\alpha^{xx}=1.34\times10^{-3}$ on the same deck.
 
 %======================================================================
 \section{Where each quantity is computed}
@@ -309,6 +366,8 @@ pair loop & \multicolumn{2}{l}{\code{calculate_pairwise} (\code{exchange_dynamic
 \end{center}
 
 \begin{thebibliography}{9}
+\bibitem{bnf} S.~Bhattacharjee, L.~Nordstr\"om and J.~Fransson,
+  Phys. Rev. Lett. \textbf{108}, 057204 (2012).
 \bibitem{lkag} A.~I. Liechtenstein, M.~I. Katsnelson, V.~P. Antropov and
   V.~A. Gubanov, J. Magn. Magn. Mater. \textbf{67}, 65 (1987).
 \bibitem{szilva2013} A.~Szilva et al., Phys. Rev. Lett. \textbf{111}, 127204 (2013).
