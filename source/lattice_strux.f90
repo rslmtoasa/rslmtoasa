@@ -174,8 +174,30 @@ contains
          
          ! 3. Safely move the memory allocation into the derived type component
          call move_alloc(from=temp_atoms, to=this%symbolic_atoms)
+         call check_output_names(this)
       end if
    end subroutine load_symbolic_atoms_if_needed
+
+   !> @brief Two types with the same element symbol write the same <symbol>_out.nml (the last one wins).
+   !> @details Fatal with control%strict_out_names, otherwise a warning.
+   subroutine check_output_names(this)
+      class(lattice), intent(in) :: this
+      integer :: i, j
+      character(len=:), allocatable :: msg
+      do i = 2, size(this%symbolic_atoms)
+         do j = 1, i - 1
+            if (trim(this%symbolic_atoms(i)%element%symbol) /= trim(this%symbolic_atoms(j)%element%symbol)) cycle
+            msg = 'Types '//int2str(j)//' and '//int2str(i)//' have the same symbol '''// &
+                  trim(this%symbolic_atoms(i)%element%symbol)//''' and write the same '// &
+                  trim(this%symbolic_atoms(i)%element%symbol)//'_out.nml; set symbol = label in the type file.'
+            if (this%control%strict_out_names) then
+               call g_logger%fatal(msg, __FILE__, __LINE__)
+            else
+               call g_logger%warning(msg, __FILE__, __LINE__)
+            end if
+         end do
+      end do
+   end subroutine check_output_names
 
    !> @brief Build species muffin-tin radii for strux input.
    !> @param[inout] this Lattice object providing symbolic-atom data.

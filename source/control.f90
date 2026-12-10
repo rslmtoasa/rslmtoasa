@@ -258,6 +258,10 @@ module control_mod
       !> <element>_out.nml restart is present.  The default preserves the
       !> historical restart preference.
       logical :: fresh_start
+      !> If true, the SCF never rewrites the input file; the Fermi energy of each iteration goes to fermi.out.
+      logical :: keep_input
+      !> If true, two types with the same element symbol (same <symbol>_out.nml) are fatal; otherwise a warning.
+      logical :: strict_out_names
       !> Extend the Chebyshev moments by linear prediction before reconstruction.
       logical :: cheb_lp
       !> Extension factor of the linear prediction: N_ext = cheb_lp_factor*(2*lld+2).
@@ -432,6 +436,8 @@ contains
       density_policy = this%density_policy
       gbt_scf_diagnostics = this%gbt_scf_diagnostics
       fresh_start = this%fresh_start
+      keep_input = this%keep_input
+      strict_out_names = this%strict_out_names
       cheb_lp = this%cheb_lp
       cheb_lp_factor = this%cheb_lp_factor
       cheb_kernel = this%cheb_kernel
@@ -507,6 +513,8 @@ contains
       this%density_policy = trim(adjustl(density_policy))
       this%gbt_scf_diagnostics = gbt_scf_diagnostics
       this%fresh_start = fresh_start
+      this%keep_input = keep_input
+      this%strict_out_names = strict_out_names
       this%cheb_lp = cheb_lp
       this%cheb_lp_factor = cheb_lp_factor
       this%cheb_kernel = cheb_kernel(:len(this%cheb_kernel))
@@ -649,6 +657,8 @@ contains
       this%density_policy = 'relaxed_reference'
       this%gbt_scf_diagnostics = .false.
       this%fresh_start = .false.
+      this%keep_input = .false.
+      this%strict_out_names = .false.
       this%cheb_lp = .false.
       this%cheb_lp_factor = 2
       this%cheb_kernel = 'jackson'
