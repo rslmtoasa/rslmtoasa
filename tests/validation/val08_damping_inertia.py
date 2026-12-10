@@ -116,13 +116,14 @@ def parse_inertia(workdir: Path) -> dict:
         rows.append(values)
     if not rows:
         raise RuntimeError(f"missing inertia rows in {workdir}")
-    real = [rows[0][0:3], rows[0][3:6], rows[0][6:9]]
-    imag = [rows[0][9:12], rows[0][12:15], rows[0][15:18]]
-    if not all(math.isfinite(value) for row in real + imag for value in row):
+    # allinertias.out: Im c (the kernel) in columns 3-11, Re c (zero up to rounding) in columns 12-20
+    im_c = [rows[0][0:3], rows[0][3:6], rows[0][6:9]]
+    re_c = [rows[0][9:12], rows[0][12:15], rows[0][15:18]]
+    if not all(math.isfinite(value) for row in im_c + re_c for value in row):
         raise RuntimeError(f"non-finite inertia tensor in {workdir}")
-    return {"real": real, "imag": imag,
-            "max_abs": max(abs(value) for row in real + imag for value in row),
-            "max_antisymmetric_real": max(abs(real[i][j] - real[j][i]) for i in range(3) for j in range(3))}
+    return {"im_c": im_c, "re_c": re_c,
+            "max_abs": max(abs(value) for row in im_c + re_c for value in row),
+            "max_antisymmetric_im_c": max(abs(im_c[i][j] - im_c[j][i]) for i in range(3) for j in range(3))}
 
 
 def main() -> int:

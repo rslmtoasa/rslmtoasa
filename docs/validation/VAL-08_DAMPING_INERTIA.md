@@ -47,15 +47,19 @@ sB_{ij}=\frac{d^2 B_{ij}}{dE^2},
 $$
 
 with the central second difference on the uniform production energy mesh. The
-raw component is the real or imaginary trace of
+raw kernel is the trace
 
 $$
 T_i^a A_{ij}T_j^{b\dagger}sB_{ji}
 +T_i^a sB_{ij}T_j^{b\dagger}A_{ji}.
 $$
 
-`allinertias.out` reports this raw tensor at the Fermi-point mesh index;
-`inertia-energy.out` reports the summed real tensor over the energy mesh.
+Because \(A_{ij}^\dagger=-A_{ji}\), \(sB_{ij}^\dagger=sB_{ji}\) and \(T^\dagger=-T\), the two
+terms are minus the complex conjugates of each other, so the trace is purely imaginary.
+`allinertias.out` reports its imaginary part at the Fermi-point mesh index (columns 3-11) and its
+real part, zero up to rounding (columns 12-20); `inertia-energy.out` reports the summed imaginary
+part over the energy mesh. Before this was changed, the real part was in columns 3-11 and in
+`inertia-energy.out`.
 There is no independently implemented production relation, published
 normalization wired into this code, or legitimate equality to J/D/A or
 Gilbert damping. The common damping-related limit is the SOC-off limit: both
@@ -96,7 +100,9 @@ intrinsic material value.
 
 The Fermi-point raw tensor was finite and symmetric in every run, with the
 largest real-tensor antisymmetric component below \(4\times10^{-15}\). This is
-a symmetry/implementation check, not a physical normalization check.
+a symmetry/implementation check, not a physical normalization check. These runs
+predate the column change above: the real tensor is zero by construction, and the
+max absolute values below come from the imaginary tensor.
 
 | sweep | max absolute raw tensor component |
 |---|---:|

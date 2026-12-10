@@ -879,8 +879,9 @@ contains
       ready = .true.
    end function inertia_ready
 
-   !> Raw inertia kernel of pair (i, j) read from Green-function slot `slot`: pair(1:9) Re and pair(10:18) Im at energy index ief,
-   !> pair_b the Bij(1, 1) trace and its second derivative, contrib(:, nv) the energy-resolved real part.
+   !> Raw inertia kernel c of pair (i, j) read from Green-function slot `slot`: c is purely imaginary (A^dagger_ij = -A_ji,
+   !> B''^dagger_ij = B''_ji, T^dagger = -T), so pair(1:9) holds Im c and pair(10:18) Re c (zero up to rounding) at energy
+   !> index ief; pair_b the Bij(1, 1) trace and its second derivative, contrib(:, nv) the energy-resolved Im c.
    !> bnf: vertex delta(E) sigma of pair_vertices and PRL 108, 057204 Eq. (14) with J -> delta,
    !> I = (1/2 pi) int f Tr[V a V r'' + V r'' V a] dE = (1/8 pi) int f Im c dE (a = A/2i, r'' = B''/2): pair(1:9) that
    !> integral, pair(10:18) the same integral of Re c (zero up to rounding), contrib(:, nv) the integrand Im c/8 pi.
@@ -933,13 +934,14 @@ contains
             call nodes%integrate(real(ck(k, :), rp)/(8.0_rp*pi), pair(9 + k))
          end do
       else
-         contrib = real(ck, rp)
-         pair(1:9) = real(ck(:, ief), rp)
-         pair(10:18) = aimag(ck(:, ief))
+         contrib = aimag(ck)
+         pair(1:9) = aimag(ck(:, ief))
+         pair(10:18) = real(ck(:, ief), rp)
       end if
    end subroutine inertia_pair
 
-   !> Raw inertia kernel of pair (i, j) at E_F from the point values of G and d2G/dE2 (moment space).
+   !> Raw inertia kernel of pair (i, j) at E_F from the point values of G and d2G/dE2 (moment space): pair(1:9) Im c,
+   !> pair(10:18) Re c (zero up to rounding), as in inertia_pair.
    subroutine inertia_point_pair(this, i, j, gij0, gji0, gij2, gji2, pair)
       class(exchange) :: this
       integer, intent(in) :: i, j
@@ -953,8 +955,8 @@ contains
       Aji = gji0 - transpose(conjg(gij0))
       c = torque_trace(ti, Aij, tjd, gji2 + transpose(conjg(gij2))) + &
           torque_trace(ti, gij2 + transpose(conjg(gji2)), tjd, Aji)
-      pair(1:9) = real(reshape(transpose(c), [9]), rp)
-      pair(10:18) = aimag(reshape(transpose(c), [9]))
+      pair(1:9) = aimag(reshape(transpose(c), [9]))
+      pair(10:18) = real(reshape(transpose(c), [9]), rp)
    end subroutine inertia_point_pair
 
    subroutine inertia_finalize(this, pair, pair_b, total_inertia, ief, moments, bnf)
@@ -984,14 +986,14 @@ contains
             if (bnf) then
                write (u_e, '(A)') "# E-Ef (Ry)  damping_model = 'bnf' summed integrand Im c/8pi without f: 9 components (Ry^-2)"
             else
-               write (u_e, '(A)') '# E-Ef total raw inertia kernel: 9 real components'
+               write (u_e, '(A)') '# E-Ef (Ry)  total raw inertia kernel Im c: 9 components'
             end if
          end if
          if (bnf) then
             write (u_p, '(A)') "# i j  damping_model = 'bnf' inertia int f Im c/8pi dE: xx..zz (Ry^-1)"// &
                '  int f Re c/8pi dE: xx..zz (Ry^-1, zero up to rounding)  distance (alat)'
          else
-            write (u_p, '(A)') '# i j 9 real components 9 imaginary components distance'
+            write (u_p, '(A)') '# i j  raw inertia kernel Im c: xx..zz  Re c: xx..zz (zero up to rounding)  distance (alat)'
          end if
          do njij_glob = 1, this%lattice%njij
             i = this%lattice%ijpair(njij_glob, 1)
