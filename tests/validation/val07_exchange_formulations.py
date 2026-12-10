@@ -175,12 +175,13 @@ def check_outputs(workdir: Path) -> dict[str, float]:
         expected = [[amatrix[r][c] for c in range(3)] for r in range(3)]
         for axis in range(3):
             expected[axis][axis] += row[5]
-        expected[0][1] += dvec[2]
-        expected[1][0] -= dvec[2]
-        expected[0][2] -= dvec[1]
-        expected[2][0] += dvec[1]
-        expected[1][2] += dvec[0]
-        expected[2][1] -= dvec[0]
+        # T_ab = J delta_ab + A_ab - eps_abc D_c (DM term + D.(S_i x S_j) with H = -sum S_i.T.S_j)
+        expected[0][1] -= dvec[2]
+        expected[1][0] += dvec[2]
+        expected[0][2] += dvec[1]
+        expected[2][0] -= dvec[1]
+        expected[1][2] -= dvec[0]
+        expected[2][1] += dvec[0]
         for r in range(3):
             for c in range(3):
                 require(close(tensors[index][r][c], expected[r][c], TENSOR_TOL), f"row {index + 1}: full tensor assembly ({r + 1},{c + 1})")

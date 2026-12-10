@@ -357,6 +357,15 @@ are not tracked here; see `docs/DECISIONS.md`.
   cluster onto primitive-basis pairs through `primitive_basis_label` and `nbas = maxval(no)`; the existing note in `tests/scf/cases.json`
   ("strux_lib's impurity solve requests an impractical allocation") points the same way. The impurity examples use `'legacy'`.
 
+### Exchange tensor: absolute DM sign and the factor of A not checked against an independent calculation — 2026-12-10
+- **Convention chosen (owner, 2026-12-10):** `jtens.out` and the stdout tensor use T = J 1 + A + S(D), S(D)_ab = -eps_abc D_c, so that
+  H = -sum e_i.T.e_j has the DM term +D.(e_i x e_j), as in `docs/source/reference/exchange_module.rst`. Before, the stdout tensor had S(D)_ab = +eps_abc D_c.
+- **Read, not run:** expanding Tr_spin[sigma^a G_ij sigma^b G_ji] with G = G0 + G.sigma gives J delta_ab + eps_abc ReTr(a0 b_c - a_c b0) + (a_a b_b + a_b b_a),
+  a = Delta_i G_ij, b = Delta_j G_ji. If `green%Gi*` is the Pauli part of G_ij (i to j) the kernels' antisymmetric part is +eps_abc D_c, i.e. the old stdout
+  sign and a DM term -D.(e_i x e_j); if it is G_ji the sign is the chosen one. The orientation of `gij` was not checked. The same expansion gives the
+  symmetric part a_a b_b + a_b b_a, while `dGdG_Anc` has half of it.
+- **Proposal, not started:** one independent check of the D sign (a frozen spin spiral or a published noncentrosymmetric reference) and of the A factor.
+
 ### `&lattice`: size keys must precede the arrays they size — 2026-12-10
 - **Verified:** `lattice%build_from_file` reads the namelist twice; the first read stops at the first out-of-range array element, so a size key
   (`nclu`, `njij`, ...) after such an element is never seen and the second read fails with `iostatus = 5010`. Example: `njij = 2` and
