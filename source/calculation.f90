@@ -112,7 +112,7 @@ module calculation_mod
       character(len=sl) :: gf_route, exchange_delta
 
       !> Model of do_damping and do_inertia: 'soc_torque' (default, vertex T = [sigma, H_so]) or 'bnf'
-      !> (Bhattacharjee, Nordstrom, Fransson, PRL 108, 057204 (2012): vertex delta*sigma, inertia over the occupied states).
+      !> (Bhattacharjee, Nordstrom, Fransson, PRL 108, 057204 (2012): vertex (delta/2)*sigma, inertia over the occupied states).
       character(len=sl) :: damping_model
 
       !> Gilbert-damping switch for the exchange post-processing (B5.3).

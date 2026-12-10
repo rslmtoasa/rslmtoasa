@@ -654,7 +654,7 @@ contains
 
    !> Torque-correlation damping tensor of pair (i, j) read from Green-function slot `slot`: pair(1:9) Re and pair(10:18) Im
    !> at energy index ief, pair(19) prefactor; contrib(:, nv) is the pair's energy-resolved contribution.
-   !> bnf: vertex delta(E) sigma of pair_vertices in place of the SOC torque.
+   !> bnf: vertex (delta(E)/2) sigma of pair_vertices in place of the SOC torque.
    subroutine damping_pair(this, slot, i, j, ief, bnf, pair, contrib)
       class(exchange) :: this
       integer, intent(in) :: slot, i, j, ief
@@ -723,8 +723,8 @@ contains
    end subroutine damping_setup
 
    !> Vertices of pair (i, j) at energy e: ti = T_i and tjd = (T_j)^dagger, (nb, nb, 3). Default: the SOC torque
-   !> T = [sigma, H_so] (tmat, e unused). bnf: T = delta(e) sigma (Bhattacharjee, Nordstrom, Fransson, PRL 108, 057204
-   !> (2012), J -> delta), which is Hermitian, so tjd = T_j.
+   !> T = [sigma, H_so] (tmat, e unused). bnf: T = (delta(e)/2) sigma (Bhattacharjee, Nordstrom, Fransson, PRL 108, 057204
+   !> (2012), J -> B_xc = delta/2), which is Hermitian, so tjd = T_j.
    subroutine pair_vertices(this, i, j, e, bnf, ti, tjd)
       class(exchange) :: this
       integer, intent(in) :: i, j
@@ -745,8 +745,9 @@ contains
       end do
    end subroutine pair_vertices
 
-   !> delta_i(e) sigma^mu (mu = x, y, z) of cluster atom i in the spin-orbital basis (spin down from nb/2 + 1), with
-   !> delta_i the exchange splitting of the J_ij kernels (d_matrix, or onsite_exchange_delta with exchange_delta = 'onsite').
+   !> (delta_i(e)/2) sigma^mu (mu = x, y, z) of cluster atom i in the spin-orbital basis (spin down from nb/2 + 1), with
+   !> delta_i the exchange splitting of the J_ij kernels (d_matrix, or onsite_exchange_delta with exchange_delta = 'onsite'),
+   !> so delta_i/2 is the exchange field B_xc of H_xc = -B_xc sigma.e.
    function exchange_vertex(this, i, e) result(v)
       class(exchange) :: this
       integer, intent(in) :: i
@@ -761,6 +762,7 @@ contains
       else
          call this%symbolic_atom(this%lattice%iz(i))%d_matrix(d, e)
       end if
+      d = 0.5_rp*d
       v(1:n, n + 1:, 1) = d; v(n + 1:, 1:n, 1) = d
       v(1:n, n + 1:, 2) = -i_unit*d; v(n + 1:, 1:n, 2) = i_unit*d
       v(1:n, 1:n, 3) = d; v(n + 1:, n + 1:, 3) = -d
@@ -882,7 +884,7 @@ contains
    !> Raw inertia kernel c of pair (i, j) read from Green-function slot `slot`: c is purely imaginary (A^dagger_ij = -A_ji,
    !> B''^dagger_ij = B''_ji, T^dagger = -T), so pair(1:9) holds Im c and pair(10:18) Re c (zero up to rounding) at energy
    !> index ief; pair_b the Bij(1, 1) trace and its second derivative, contrib(:, nv) the energy-resolved Im c.
-   !> bnf: vertex delta(E) sigma of pair_vertices and PRL 108, 057204 Eq. (14) with J -> delta,
+   !> bnf: vertex (delta(E)/2) sigma of pair_vertices and PRL 108, 057204 Eq. (14) with J -> delta/2,
    !> I = (1/2 pi) int f Tr[V a V r'' + V r'' V a] dE = (1/8 pi) int f Im c dE (a = A/2i, r'' = B''/2): pair(1:9) that
    !> integral, pair(10:18) the same integral of Re c (zero up to rounding), contrib(:, nv) the integrand Im c/8 pi.
    subroutine inertia_pair(this, slot, i, j, ief, step_size, bnf, pair, pair_b, contrib)

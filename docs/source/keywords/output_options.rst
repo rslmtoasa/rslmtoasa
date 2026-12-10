@@ -240,8 +240,8 @@ damping_model
   :math:`\alpha^{\mu\nu}_{ij} = \frac{2}{\pi m_{s,i}}\,\mathrm{Tr}[T^\mu_i a_{ij} T^{\nu\dagger}_j a_{ji}]`
   at :math:`E_F`, with :math:`a_{ij} = (G_{ij} - G^\dagger_{ji})/2i`. Inertia is the raw kernel at :math:`E_F`.
 - ``'bnf'``: Bhattacharjee, Nordström and Fransson, PRL 108, 057204 (2012), with their exchange
-  coupling :math:`J` replaced by the exchange splitting :math:`\delta_i(E)` of the :math:`J_{ij}` kernels.
-  The vertex is :math:`V^\mu_i = \delta_i(E)\,\sigma^\mu`.
+  coupling :math:`J` replaced by the exchange field :math:`B_{xc,i} = \delta_i(E)/2`, half the exchange splitting
+  :math:`\delta_i(E)` of the :math:`J_{ij}` kernels. The vertex is :math:`V^\mu_i = \frac{1}{2}\delta_i(E)\,\sigma^\mu`.
   Damping (their Eq. 13) is
   :math:`\alpha^{\mu\nu}_{ij} = \frac{2}{\pi m_{s,i}}\,\mathrm{Tr}[V^\mu_i a_{ij} V^\nu_j a_{ji}]` at :math:`E_F`,
   with the same normalization as ``'soc_torque'``. It does not vanish without spin-orbit coupling.
