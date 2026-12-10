@@ -442,6 +442,8 @@ contains
       nl = this%control%lmax + 1
       nl2 = nl*nl
       nbas = this%nbas
+      ! newclu sets nbas to the impurity shell count; the bulk host's primitive cell has ntot sites.
+      if (this%control%calctype == 'I' .and. this%nlay == 0) nbas = this%ntot
       if (nbas <= 0) nbas = max(1, maxval(this%no(1:min(this%kk, size(this%no)))))
       sbar_dim = size(this%sbar, 1)
       call cpu_time(t_total_start)
@@ -931,6 +933,11 @@ contains
       integer, intent(in) :: ia
 
       primitive_basis_label = 0
+      ! Impurity in a bulk host: iz holds the impurity types, num the primitive site.
+      if (this%control%calctype == 'I' .and. this%nlay == 0) then
+         primitive_basis_label = this%num(ia)
+         return
+      end if
       ! For strux_lib mapping, primitive labels must be species labels.
       ! Use iz (species label per cluster atom, indexed like ia) first.
       ! lattice%no may encode prototype classes (not species IDs).

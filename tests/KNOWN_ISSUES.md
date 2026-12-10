@@ -348,14 +348,10 @@ are not tracked here; see `docs/DECISIONS.md`.
   which `build_surf_full` does not fill per cluster atom (`this%iz` holds the types). Single-species surface decks run; multi-element surfaces and
   interfaces were not run.
 
-### `strux_lib` in impurity mode (`calctype = 'I'`, bulk host) gives a wrong J and a spurious DM — 2026-12-10
-- **Measured (Fe impurity in bcc Fe with the host's own potential, `tests/postproc/cases/exchange/bccFe` parameters, `nsp = 2`, block,
-  `lld = 20`, `rc = 80`, 5984 sites, exchange after `08a04ab`):** `strux_backend = 'strux_lib'` gives J1 = -0.327793, J2 = -1.192914 mRy and
-  |D| up to 9e-3 mRy; `'legacy'` gives J1 = 0.718063, J2 = 0.485356 mRy and D = 0 (bulk `calctype = 'B'`, `strux_lib`: 0.718822, 0.485395).
-  `structb` took 410 s with `strux_lib` and under 1 s with `legacy`.
-- **Not diagnosed.** Suspects, untested: the periodic branch of `structb_strux` (`finite_cluster` is false for `'I'`) maps the impurity
-  cluster onto primitive-basis pairs through `primitive_basis_label` and `nbas = maxval(no)`; the existing note in `tests/scf/cases.json`
-  ("strux_lib's impurity solve requests an impractical allocation") points the same way. The impurity examples use `'legacy'`.
+### `strux_lib` with an impurity in a surface host (`calctype = 'I'`, `nlay > 0`) not checked — 2026-12-10
+- **Read, not run:** the bulk-host case was fixed (`lattice_strux.f90:317`): `newclu` sets `nbas` to the impurity shell count, which the
+  periodic `structb_strux` branch took as the primitive basis size (9 coincident sites at the origin for Fe in bcc Fe). The surface-host
+  route still takes that branch with `nbas` from `newclu`; no surface-impurity deck was run with `strux_lib`.
 
 ### Exchange tensor: absolute DM sign and the factor of A not checked against an independent calculation — 2026-12-10
 - **Convention chosen (owner, 2026-12-10):** `jtens.out` and the stdout tensor use T = J 1 + A + S(D), S(D)_ab = -eps_abc D_c, so that
