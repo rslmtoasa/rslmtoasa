@@ -164,7 +164,8 @@ if(RUN_REG_TESTS)
       "Val09KuboBastinTransport|val09_kubo_bastin_transport.py|val09_kubo_bastin_transport|conductivity;transport"
       "Val12LmtoFieldsTorques|val12_lmto_fields_torques.py|val12_lmto_fields_torques|torque;constraints;soc"
       "Val13AbInitioSpinDynamics|val13_abinitio_spin_dynamics.py|val13_abinitio_spin_dynamics|spin_dynamics"
-      "Val15MultilayerVacuumElectrostatics|val15_multilayer_vacuum.py|val15_multilayer_vacuum|electrostatics;vacuum")
+      "Val15MultilayerVacuumElectrostatics|val15_multilayer_vacuum.py|val15_multilayer_vacuum|electrostatics;vacuum"
+      "ValSlcFe|val_slc_fe.py|val_slc_fe|slc;exchange")
     string(REPLACE "|" ";" _f "${_v}")
     list(GET _f 0 _vname)
     list(GET _f 1 _vscript)
@@ -453,6 +454,17 @@ if(RUN_UNIT_TESTS)
   rslmto_add_test(NAME LdaUSurfaceNsp4 TIER standard LABELS lda_u nsp34 TIMEOUT 3600
     COMMAND "${PY}" "${TestDIR}/ldau/test_surface_nsp4_u.py" "--binary" "${TestBinary}"
       "--scratch-root" "${CMAKE_BINARY_DIR}/Testing/ldau/surface_nsp4")
+  # Spin-lattice coupling, finite displacement in impurity mode (tests/slc/test_slc.py, docs/slc_finite_displacement.md)
+  foreach(slc_case consistency smooth guards bulk_equal rotation)
+    rslmto_add_test(NAME SlcImpurity_${slc_case} TIER standard LABELS slc exchange TIMEOUT 1800
+      COMMAND "${PY}" "${TestDIR}/slc/test_slc.py" "--binary" "${TestBinary}" "--case" "${slc_case}"
+        "--scratch-root" "${CMAKE_BINARY_DIR}/Testing/slc")
+  endforeach()
+  if(ENABLE_MPI)
+    rslmto_add_test(NAME SlcImpurity_mpi TIER standard LABELS slc exchange mpi TIMEOUT 1800
+      COMMAND "${PY}" "${TestDIR}/slc/test_slc.py" "--binary" "${TestBinary}" "--case" "mpi"
+        "--mpi-exec" "${MPIEXEC_EXECUTABLE}" "--scratch-root" "${CMAKE_BINARY_DIR}/Testing/slc")
+  endif()
   rslmto_add_test(NAME LdaUImpurityEqualsBulk TIER standard LABELS lda_u hoh
     COMMAND "${PY}" "${TestDIR}/ldau/test_impurity_equals_bulk.py" "--binary" "${TestBinary}"
       "--scratch-root" "${CMAKE_BINARY_DIR}/Testing/ldau/impurity_equals_bulk")

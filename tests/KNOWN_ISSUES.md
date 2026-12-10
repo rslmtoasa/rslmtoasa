@@ -224,6 +224,15 @@ are not tracked here; see `docs/DECISIONS.md`.
   to 6e-6 Ry. Block recursion at `nsp = 4` breaks down at large lld (|m| 2.104, 2.087, 1.776 muB at lld 21, 31, 41), consistent with the lld <= 28
   bound in `docs/DECISIONS.md`; cause not diagnosed.
 
+- **Measured 2026-12-10 (exchange, bulk bcc Fe `tests/slc/Fe.nml`, block, lld 20, legacy strux):** at `nsp = 3` the first-neighbour J is
+  0.735156 mRy with the moments along x or y and 0.724121 along z (1.1e-2), and the symmetry-equivalent second-neighbour bonds (0,0,-1) and
+  (-1,0,0) differ by 2.2e-4 at axis z; at `nsp = 4` the tensor at axis z rotated onto axis x misses the axis-x tensor by up to 9.3e-3 mRy. The
+  Chebyshev one-shot route (moments, lld 100) gives J(x) = J(y) = J(z) to 6.7e-16 at `nsp = 3` and 7.5e-6 at `nsp = 4`, the size of its own
+  second-neighbour bond inequivalence within one run (7.6e-6). `sym_term = .true.` was not tried for the axis test.
+- **Measured 2026-12-10 (impurity, block, lld 20):** J of a displaced impurity jumps by about 3e-8 mRy between u = 0 and |u| >= 1e-7 alat
+  (finite-difference slopes at 1e-7 and 1e-6 alat scatter by 30 %), also with `sym_term = .true.`; the Chebyshev route is smooth to about 1e-13.
+  Not diagnosed; a threshold in the block terminator is a suspect. `docs/slc_finite_displacement.md` recommends the Chebyshev route.
+
 ### Chebyshev and block routes give different d moments and first-neighbour J on bcc Fe (`do_chi0`) — 2026-11-26
 - **Measured (bcc Fe `tests/postproc/cases/exchange/bccFe`, `nsp = 1`, `lld = 21`):** the d moment of the self pair from G_ii (coefficient basis, `m_d`
   of `chi0_types.dat`) is 1.80273 muB on the Chebyshev route (pairs and one-shot, energy mesh and moment space agree to 3e-11) and 2.19925 muB on the
