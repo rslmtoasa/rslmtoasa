@@ -231,6 +231,8 @@ are not tracked here; see `docs/DECISIONS.md`.
   second-neighbour bond inequivalence within one run (7.6e-6). `sym_term = .true.` was not tried for the axis test.
 - **Measured 2026-12-10 (impurity, block, lld 20):** J of a displaced impurity jumps by about 3e-8 mRy between u = 0 and |u| >= 1e-7 alat
   (finite-difference slopes at 1e-7 and 1e-6 alat scatter by 30 %), also with `sym_term = .true.`; the Chebyshev route is smooth to about 1e-13.
+  With the smaller deck of `tests/slc` (r2 = 7, lld 12) the jump is about 3e-5 mRy: e(u) = J(u) + J(-u) - 2 J(0) is -3.6e-5 at
+  u = 1e-3 and -4.3e-5 at 2e-3 alat (ratio 1.2 instead of 4); the same deck on the Chebyshev route (lld 60) gives the ratio 3.9999.
   Not diagnosed; a threshold in the block terminator is a suspect. `docs/slc_finite_displacement.md` recommends the Chebyshev route.
 
 ### Chebyshev and block routes give different d moments and first-neighbour J on bcc Fe (`do_chi0`) — 2026-11-26
