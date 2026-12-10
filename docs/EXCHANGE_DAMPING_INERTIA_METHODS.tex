@@ -1,0 +1,323 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs,tabularx}
+\usepackage{enumitem}
+\usepackage[hidelinks,bookmarks=false]{hyperref}
+
+\setlist{nosep,leftmargin=1.5em}
+\setlength{\emergencystretch}{3em}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\Tr}{\operatorname{Tr}}
+\newcommand{\ReP}{\operatorname{Re}}
+\newcommand{\ImP}{\operatorname{Im}}
+\newcommand{\up}{\uparrow}
+\newcommand{\dn}{\downarrow}
+\newcommand{\bsig}{\bm{\sigma}}
+
+\author{}
+\title{Exchange, Gilbert damping and moment of inertia\\in RS-LMTO-ASA: methods and equations}
+\date{}
+
+\begin{document}
+\maketitle
+
+\noindent This note describes what \code{post_processing = 'exchange'} computes
+with \code{do_damping} and \code{do_inertia}, as implemented in
+\code{source/exchange.f90} and \code{source/exchange_dynamics.f90}. Equations
+are written in the code's own conventions; where these differ from the usual
+literature form, the difference is stated next to the equation.
+
+%======================================================================
+\section{Common ingredients}
+
+\subsection{Intersite Green functions}
+
+All three consumers read the same intersite Green functions $G_{ij}(E)$,
+$G_{ji}(E)$ ($18\times18$ spin-orbital blocks, orthogonal LMTO-ASA
+representation), filled by \code{gf_route}:
+\begin{itemize}
+  \item \code{recursion}: block or Chebyshev recursion. For $i\neq j$ the
+    pair function comes from four ``on-site'' recursions on the states
+    $|i\rangle\pm|j\rangle$ and $|i\rangle\pm i|j\rangle$
+    (\code{fill_intersite_gf_pair}, \code{green_block.f90}):
+    $G_{ij}=\tfrac12\left[g_{+}-g_{-}-i\,(g_{+i}-g_{-i})\right]$.
+  \item \code{lehmann} / \code{dyson}: k-space eigenpairs or
+    $[zS-H-\Sigma]^{-1}$, with the explicit broadening \code{green_eta}.
+  \item \code{exchange_integration = 'moments'}: the Chebyshev moments of the
+    pair are contracted directly, without an energy mesh.
+\end{itemize}
+
+\subsection{Pauli decomposition}
+
+\code{pauli_pair} writes each $9\times9$ orbital block as
+$G_{ij}=G^0_{ij}\,\mathbb 1+\mathbf G_{ij}\cdot\bsig$, with
+\begin{equation}
+G^0=\tfrac12\bigl(G^{\up\up}+G^{\dn\dn}\bigr),\quad
+G^z=\tfrac12\bigl(G^{\up\up}-G^{\dn\dn}\bigr),\quad
+G^x=\tfrac12\bigl(G^{\up\dn}+G^{\dn\up}\bigr),\quad
+G^y=\tfrac{i}{2}\bigl(G^{\up\dn}-G^{\dn\up}\bigr).
+\end{equation}
+Code names: \code{Ginmag} $=G^0_{ij}$, \code{Gix/Giy/Giz} $=G^{x,y,z}_{ij}$;
+\code{Gjnmag}, \code{Gjx/Gjy/Gjz} are the same for $G_{ji}$.
+
+\subsection{Exchange splitting \texorpdfstring{$\delta_i(E)$}{delta_i(E)}}
+
+The real-axis route uses the energy-dependent, orbital-diagonal matrix
+returned by \texttt{symbolic\_atom\%\allowbreak d\_matrix} for $l\le2$:
+\begin{equation}
+\delta_{i,L}(E)=\sqrt{\Delta^\up_l\Delta^\dn_l}\,
+\bigl[P^\up_l(E)-P^\dn_l(E)\bigr],\qquad
+P^\sigma_l(E)=\frac{E-C^\sigma_l}{\Delta^\sigma_l}.
+\end{equation}
+Here $C$ is the band centre (with the Madelung shift) and
+$\Delta=(\code{dele})^2$ the band width. This is the LKAG potential-function
+difference moved from the auxiliary (KKR-like) Green function
+$g=\sqrt\Delta\,G\,\sqrt\Delta$ onto the physical orthogonal $G$. $P(E)$ is the
+first-order (linear) potential function. With \code{hoh = T} the Green function
+contains the second-order Hamiltonian, but $\delta$ is still the first-order one.
+
+Alternatives:
+\begin{itemize}
+  \item \code{use_onsite_delta}:
+    $\delta_i=\ReP\bigl(H^{\up\up}_{ii}-H^{\dn\dn}_{ii}\bigr)$ of the on-site
+    Hamiltonian block (including the L$\cdot$S block), energy-independent.
+  \item Contour route (\code{exchange_p2rs}):
+    $\delta_i=\ReP\bigl(H^{\up\up}-H^{\dn\dn}\bigr)$ of the type's \code{ee}
+    on-site block.
+\end{itemize}
+
+\subsection{Energy mesh and Fermi level}
+
+\code{energy.f90} builds a uniform mesh \code{ene(1:channels_ldos+10)} whose
+step is adjusted so that $E_F$ lies exactly on node \code{enpt+1}. Integrals
+$\int^{E_F}(\dots)\,dE$ use \code{simpson_f}: Simpson's rule with the Fermi
+function $f(E;E_F,T)$ multiplied into the integrand (\code{&energy temperature};
+at $T=0$, $f(E_F)=1/2$ on the node).
+
+%======================================================================
+\section{Exchange: \texorpdfstring{$J_{ij}$, $\mathbf D_{ij}$, $A_{ij}$}{J, D, A}}
+
+\subsection{Spin model}
+
+\begin{equation}
+\mathcal H=-\sum_{i\neq j}\Bigl[J_{ij}\,\mathbf e_i\cdot\mathbf e_j
++\mathbf D_{ij}\cdot(\mathbf e_i\times\mathbf e_j)
++\mathbf e_i\,A_{ij}\,\mathbf e_j\Bigr],
+\end{equation}
+summed over ordered pairs. \code{jtens} (stdout) prints the $3\times3$ tensor
+$\mathcal J_{ij}=J\,\mathbb 1+[\mathbf D]_\times+A$ with
+$\mathcal J^{xy}=D^z$, $\mathcal J^{xz}=-D^y$, $\mathcal J^{yz}=D^x$.
+
+\subsection{Kernels (\code{dGdG_Jnc}, \code{dGdG_Dnc}, \code{dGdG_Anc}, \code{exchange_pair})}
+
+$\Tr$ is the orbital trace ($l\le2$), and $\int$ means
+$\int_{-\infty}^{\infty}f(E)\,dE$ on the real mesh. The output factor is
+$10^3/4\pi$, so values are in mRy (some code comments say meV).
+\begin{align}
+J_{ij}&=\frac{1}{4\pi}\,\ImP\!\int\Tr\Bigl[
+\delta_iG^0_{ij}\delta_jG^0_{ji}-\sum_\mu\delta_iG^\mu_{ij}\delta_jG^\mu_{ji}\Bigr],\\
+D^\mu_{ij}&=\frac{1}{4\pi}\,\ReP\!\int\Tr\Bigl[
+\delta_iG^0_{ij}\delta_jG^\mu_{ji}-\delta_iG^\mu_{ij}\delta_jG^0_{ji}\Bigr],\\
+A^{\mu\nu}_{ij}&=\frac{1}{4\pi}\cdot\frac12\,\ImP\!\int\Tr\Bigl[
+\delta_iG^\mu_{ij}\delta_jG^\nu_{ji}+\delta_iG^\nu_{ij}\delta_jG^\mu_{ji}\Bigr].
+\end{align}
+For a collinear magnet without spin--orbit coupling, $J_{ij}$ is the
+symmetrised LKAG expression
+$\frac{1}{4\pi}\ImP\int\Tr[\delta_iG^\up_{ij}\delta_jG^\dn_{ji}]$~\cite{lkag}.
+The general $J$, $\mathbf D$, $A$ are the Pauli-decomposed forms of
+Szilva et al.~\cite{szilva2013,szilva2017}, with
+$\delta^{\mathrm{Szilva}}=\delta/2$.
+
+\paragraph{Remark on $A$.} The spin trace
+$\Tr_\sigma\bigl[(\mathbf a\cdot\bsig)G_{ij}(\mathbf b\cdot\bsig)G_{ji}\bigr]$
+gives the coefficient of $a^\mu b^\nu$ as
+\begin{equation}
+2\Bigl\{\delta_{\mu\nu}\bigl(G^0_{ij}G^0_{ji}-\mathbf G_{ij}\cdot\mathbf G_{ji}\bigr)
++G^\mu_{ij}G^\nu_{ji}+G^\nu_{ij}G^\mu_{ji}\Bigr\}+(\text{antisymmetric}).
+\end{equation}
+Relative to $J$, this gives $A$ without the factor $\tfrac12$ used in the
+code. The same factor $\tfrac12$ is used in the moment-space route
+(Sec.~\ref{sec:moments}).
+
+\subsection{Two-index decomposition (\code{exchange_twoindex_pair})}
+
+\code{fill_intersite_gf_twoindex_pair} splits each Pauli family into a
+``density'' (0) and a ``current'' (1) part, using the $m\to-m$ partner
+$\tilde G$ and the sign $s=(-1)^{k+j}$:
+\begin{equation}
+G^{\mu0}_{ij}=\tfrac12\bigl(G^\mu_{ij}+s\,\tilde G^\mu_{ji}\bigr),\qquad
+G^{\mu1}_{ij}=\tfrac12\bigl(G^\mu_{ij}-s\,\tilde G^\mu_{ji}\bigr),\qquad
+\mu=0,x,y,z.
+\end{equation}
+With $K[X,Y]=\Tr[\delta_iX_{ij}\delta_jY_{ji}]$:
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+part & integrand\\
+\midrule
+$J_{cd}$, $J_{cc}$ & $\ImP K[G^{00},G^{00}]$, \; $\ImP K[G^{01},G^{01}]$\\
+$J_{sd}$, $J_{sc}$ & $\sum_\mu\ImP K[G^{\mu0},G^{\mu0}]$, \; $\sum_\mu\ImP K[G^{\mu1},G^{\mu1}]$\\
+$D^\mu_{sc}$, $D^\mu_{cc}$ & $\ReP K[G^{00},G^{\mu1}]$, \; $\ReP K[G^{01},G^{\mu0}]$\\
+$A^{\mu\nu}_{sd}$, $A^{\mu\nu}_{sc}$ & $\ImP K[G^{\mu0},G^{\nu0}]$, \; $\ImP K[G^{\mu1},G^{\nu1}]$ \; (not symmetrised)\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Second order: $J=J_{cd}-J_{sd}+J_{cc}-J_{sc}$,
+$\mathbf D=2(\mathbf D_{sc}+\mathbf D_{cc})$, $A=A_{sd}+A_{sc}$.
+First order: $J=J_{cd}+J_{sd}-J_{cc}-J_{sc}$,
+$\mathbf D=2(\mathbf D_{sc}-\mathbf D_{cc})$, $A=A_{sc}-A_{sd}$.
+All carry the same factor $10^3/4\pi$.
+
+\subsection{Moment space (\code{moment_exchange_pair})}\label{sec:moments}
+
+With $\delta_i(E)=\alpha_i+\beta_iE$ (from \code{d_matrix} at $E=0,1$), the
+Fermi integral of a product of two Chebyshev expansions is evaluated exactly in
+the expansion,
+\begin{equation}
+\int f\,\Tr\bigl[\delta_iX(E)\,\delta_jY(E)\bigr]\,dE
+=\sum_{p=0}^{2}\sum_m\Tr\bigl[\dots X_m\dots\tilde Y^{(p)}_m\bigr],
+\end{equation}
+where $\tilde Y^{(p)}$ is the bilinear transform of the $j$-side moments with
+weight column $h(:,p)$ for the $E^p$ term. The family-pair traces $T(X,Y)$ are
+combined into $J$, $\mathbf D$, $A$ exactly as above.
+
+\subsection{Contour route (\code{exchange_contour_pair}, \code{exchange_p2rs})}
+
+64 Gauss--Legendre nodes $x\in(0,1)$ on $z=E_F+i(1-x)/x$. For $F$ analytic in
+the upper half-plane and decaying like $z^{-2}$,
+$\int_{-\infty}^{E_F}F\,dE=-i\int_0^\infty F(E_F+iy)\,dy$, so
+\begin{equation}
+\ImP\!\int F=-\sum_n\frac{w_n}{x_n^2}\ReP F(z_n)\quad(J,A),\qquad
+\ReP\!\int F=+\sum_n\frac{w_n}{x_n^2}\ImP F(z_n)\quad(\mathbf D).
+\end{equation}
+These are the signs used in the code.
+
+%======================================================================
+\section{Gilbert damping}
+
+\subsection{Torque operator (\code{torque_operator_collinear})}
+
+\begin{equation}
+T^\mu_i=\bigl[\sigma^\mu,H^{\mathrm{so}}_i\bigr],\qquad
+H^{\mathrm{so}}_i=\tfrac12\,\xi_{il}\,\mathbf L\cdot\bsig\ \ (l=p,d),\qquad
+\xi_{il}=\operatorname{sign}(\xi^\up)\sqrt{|\xi^\up\xi^\dn|}.
+\end{equation}
+Explicitly,
+$T^x=i\xi(L_y\sigma_z-L_z\sigma_y)$,
+$T^y=i\xi(L_z\sigma_x-L_x\sigma_z)$,
+$T^z=i\xi(L_x\sigma_y-L_y\sigma_x)$.
+Orbital-polarisation terms are not included. $T^\mu$ is anti-Hermitian.
+
+\subsection{Torque-correlation formula (\code{damping_pair}, \code{damping_point_pair})}
+
+The torque--torque correlation model is due to Kamberský~\cite{kambersky};
+the nonlocal tensor form is in Thonig et al.~\cite{thonig2018}, and the source
+cites PRB 108, 014433 (2023), Eq.~15. In the limit $T\to0$,
+$\eta(\varepsilon)=-\partial f/\partial\varepsilon\to\delta(\varepsilon-E_F)$, and
+\begin{equation}
+\alpha^{\mu\nu}_{ij}=\frac{g}{\pi m_t}\,
+\Tr\bigl[T^\mu_i\,a_{ij}\,T^{\nu\dagger}_j\,a_{ji}\bigr]_{E_F},\qquad
+a_{ij}=\frac{G_{ij}-G^\dagger_{ji}}{2i},\qquad
+\frac{g}{m_t}=\frac{2}{m_{s,i}},
+\end{equation}
+since $g=2(1+m_o/m_s)$. The code forms $A_{ij}=G_{ij}-G^\dagger_{ji}=2i\,a_{ij}$
+and uses the prefactor $-\tfrac14\cdot2/(\pi m_{s,i})$ to undo $(2i)^2$.
+$m_{s,i}=\sum_l(q^\up_l-q^\dn_l)$ is the spin moment of atom $i$ (from \code{ql}).
+
+From $A^\dagger_{ij}=-A_{ji}$ and $T^\dagger=-T$,
+$\Tr[T^\mu_iA_{ij}T^{\nu\dagger}_jA_{ji}]$ is real for every $\mu,\nu$; the
+imaginary tensor printed to stdout is rounding only. For $i=j$ the diagonal
+elements are $\ge0$ when $m_{s,i}>0$.
+
+\paragraph{Evaluation.}
+\begin{itemize}
+  \item Mesh route: the value at the node nearest \texttt{en\%fermi}, which by
+    construction of the mesh is $E_F$ itself. There is no energy integral, and
+    the electronic temperature is not used.
+  \item Moment route: \code{chebyshev_point_pair} sums $G$ from the
+    kernel-damped moments at exactly $E_F$.
+\end{itemize}
+
+\paragraph{Outputs.}
+\begin{itemize}
+  \item \code{alldampings.out}: $\alpha^{\mu\nu}_{ij}$ row-major
+    ($xx,xy,xz,yx,\dots$), then the transverse scalar
+    $\tfrac12\bigl(\Tr\alpha-\hat{\mathbf m}\cdot\alpha\cdot\hat{\mathbf m}\bigr)$
+    with $\hat{\mathbf m}=$ \texttt{potential\%mom} of atom $i$.
+  \item \code{damping-energy.out}: $\sum_{ij}\alpha_{ij}(E)$ on the mesh, each
+    pair with its own prefactor; a diagnostic of the $E$-dependence, not an
+    integral.
+\end{itemize}
+
+%======================================================================
+\section{Moment of inertia (\code{inertia_pair}, \code{inertia_point_pair})}
+
+This is the second-order term in frequency of the same torque--torque
+correlation~\cite{thonig2017}, with the structure
+$I^{\mu\nu}_{ij}\propto\frac{g\hbar}{\pi m}\int\eta(\varepsilon)\,
+\Tr\bigl[T^\mu\,\ImP G\,T^\nu\,\partial^2_\varepsilon\ReP G\bigr]$.
+The code evaluates the raw, unnormalised kernel
+\begin{equation}
+c^{\mu\nu}_{ij}(E)=\Tr\bigl[T^\mu_iA_{ij}T^{\nu\dagger}_jB''_{ji}\bigr]
++\Tr\bigl[T^\mu_iB''_{ij}T^{\nu\dagger}_jA_{ji}\bigr],\qquad
+B_{ij}=G_{ij}+G^\dagger_{ji}=2r_{ij},
+\end{equation}
+with $B''=d^2B/dE^2$:
+\begin{itemize}
+  \item mesh route: central second difference on the uniform mesh;
+  \item moment route: analytic second derivative of the Chebyshev sum at $E_F$.
+\end{itemize}
+No $g\hbar/\pi m$ prefactor and no $\eta$ weighting are applied.
+
+From $A^\dagger_{ij}=-A_{ji}$, $B''^\dagger_{ij}=B''_{ji}$ and $T^\dagger=-T$,
+the two terms are minus the complex conjugates of each other, so
+$c=2i\,\ImP(\text{first term})$ is purely imaginary and
+\begin{equation}
+\ImP c=4\Tr\bigl[T a T^\dagger r''\bigr]+4\Tr\bigl[T r'' T^\dagger a\bigr]
+\end{equation}
+is the physical combination. The code reports $\ReP c$ on stdout, in value
+columns 1--9 of \code{allinertias.out} (file columns 3--11) and in
+\code{inertia-energy.out}; $\ImP c$ is in value columns 10--18 of
+\code{allinertias.out} (file columns 12--20). \code{example-real.out} and
+\code{example-imag.out} hold $B_{11}$ and $B''_{11}$ of each pair on the mesh.
+
+%======================================================================
+\section{Where each quantity is computed}
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}l l l X@{}}
+\toprule
+quantity & mesh route & moment route & output\\
+\midrule
+$J$, $\mathbf D$, $A$ & \code{exchange_pair} & \code{moment_exchange_pair} &
+  \code{jij.out}, \code{dij.out}, \code{aij.out}, \code{exchange_stars.out}\\
+two-index parts & \code{exchange_twoindex_pair} & \code{moment_exchange_pair} &
+  \code{*so.out}, \code{*fo.out}, \code{*parts.out}\\
+$\alpha_{ij}$ & \code{damping_pair} & \code{damping_point_pair} &
+  \code{alldampings.out}, \code{damping-energy.out}\\
+inertia kernel & \code{inertia_pair} & \code{inertia_point_pair} &
+  \code{allinertias.out}, \code{inertia-energy.out}\\
+pair loop & \multicolumn{2}{l}{\code{calculate_pairwise} (\code{exchange_dynamics.f90})} & ---\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{thebibliography}{9}
+\bibitem{lkag} A.~I. Liechtenstein, M.~I. Katsnelson, V.~P. Antropov and
+  V.~A. Gubanov, J. Magn. Magn. Mater. \textbf{67}, 65 (1987).
+\bibitem{szilva2013} A.~Szilva et al., Phys. Rev. Lett. \textbf{111}, 127204 (2013).
+\bibitem{szilva2017} A.~Szilva et al., Phys. Rev. B \textbf{96}, 144413 (2017).
+\bibitem{kambersky} V.~Kamberský, Czech. J. Phys. B \textbf{26}, 1366 (1976).
+\bibitem{thonig2018} D.~Thonig, Y.~Kvashnin, O.~Eriksson and M.~Pereiro,
+  Phys. Rev. Materials \textbf{2}, 013801 (2018).
+\bibitem{thonig2017} D.~Thonig, O.~Eriksson and M.~Pereiro, Sci. Rep.
+  \textbf{7}, 931 (2017).
+\end{thebibliography}
+
+\end{document}
