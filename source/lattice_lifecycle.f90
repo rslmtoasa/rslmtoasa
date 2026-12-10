@@ -138,6 +138,18 @@ contains
       morton_sfc = this%morton_sfc
       pair_radius = this%pair_radius
       pair_unique = this%pair_unique
+      ndisp = this%ndisp
+      local_strux = this%local_strux
+      local_radius = this%local_radius
+      herm_tol = this%herm_tol
+      ! Pre-sized to max_disp rows, so the order of ndisp and disp_* in the input does not matter
+      allocate (disp_site(max_disp, 3), disp_vec(max_disp, 3))
+      disp_site = 0.0_rp
+      disp_vec = 0.0_rp
+      npair_pos = this%npair_pos
+      allocate (pair_ri(max_pair_pos, 3), pair_rj(max_pair_pos, 3))
+      pair_ri = 0.0_rp
+      pair_rj = 0.0_rp
 
       if (.not. allocated(this%izp) .or. size(this%izp) .ne. this%ndim) then
 #ifdef USE_SAFE_ALLOC
@@ -409,6 +421,25 @@ contains
       this%morton_sfc = morton_sfc
       this%pair_radius = pair_radius
       this%pair_unique = pair_unique
+      if (ndisp < 0 .or. ndisp > max_disp) &
+         call g_logger%fatal('&lattice ndisp must be between 0 and '//int2str(max_disp), __FILE__, __LINE__)
+      this%ndisp = ndisp
+      this%disp_site = disp_site(1:ndisp, :)
+      this%disp_vec = disp_vec(1:ndisp, :)
+      this%local_strux = lower(trim(adjustl(local_strux)))
+      if (this%local_strux /= 'prototype' .and. this%local_strux /= 'site') &
+         call g_logger%fatal('&lattice local_strux must be ''prototype'' or ''site''', __FILE__, __LINE__)
+      if (ndisp > 0 .and. this%local_strux /= 'site') then
+         this%local_strux = 'site'
+         call g_logger%info('&lattice ndisp > 0: local_strux set to ''site''', __FILE__, __LINE__)
+      end if
+      this%local_radius = local_radius
+      this%herm_tol = herm_tol
+      if (npair_pos < 0 .or. npair_pos > max_pair_pos) &
+         call g_logger%fatal('&lattice npair_pos must be between 0 and '//int2str(max_pair_pos), __FILE__, __LINE__)
+      this%npair_pos = npair_pos
+      this%pair_ri = pair_ri(1:npair_pos, :)
+      this%pair_rj = pair_rj(1:npair_pos, :)
       this%b1 = b1
       this%b2 = b2
       this%b3 = b3
@@ -933,6 +964,11 @@ contains
       this%morton_sfc = .false.
       this%pair_radius = 0.0_rp
       this%pair_unique = .false.
+      this%ndisp = 0
+      this%npair_pos = 0
+      this%local_strux = 'prototype'
+      this%local_radius = 0.0_rp
+      this%herm_tol = 1.0e-10_rp
       ! 0 = not given: build_data then takes ct(1)**2 (without this r2 kept whatever the memory held, e.g. huge from an
       ! earlier buffer, and every cluster atom became a neighbour of the structure constants)
       this%r2 = 0.0_rp

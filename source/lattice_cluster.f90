@@ -889,7 +889,7 @@ contains
    module subroutine newclu(this)
       class(lattice), intent(inout) :: this
       ! Local variables
-      integer :: ndi, nnmx, ncnt, nmax
+      integer :: ndi, nnmx, ncnt, nmax, nsphere
       logical :: isopen
       integer :: i, j, kk, k, ntypecount, ireccount, inclucheck
       integer, dimension(:), allocatable ::  ibulk
@@ -1032,6 +1032,8 @@ contains
          if (acr(i, 4) > this%ntype) acr(i, 4) = acr(i, 7)
       end do
       call bubble(kk - ncnt, kk - ncnt, acr(ncnt + 1:(kk), 1:7), 7, 6)
+      nsphere = 0
+      if (this%ndisp > 0 .or. this%local_radius > 0.0_rp) call local_sphere_first(this, acr, kk, ncnt, nsphere)
 
       open (unit=10, file='clust')
       write (10, 10004) kk
@@ -1065,7 +1067,10 @@ contains
          this%chargetrf_type(k) = int(acr(k, 7))
       end do
       this%nbas = ncnt
+      if (nsphere > nmax) nmax = nsphere
       this%nmax = nmax
+      if (nsphere > 0 .and. rank == 0) call g_logger%info('Local region: nmax = '//int2str(nmax)//', local_radius = '// &
+         fmt('f10.6', this%local_radius)//' alat', __FILE__, __LINE__)
       ! Temporary hack for full HALL
       !this%nmax = kk
       write (11, *) "--Info-for-control-----------------"
@@ -1127,9 +1132,126 @@ contains
       end do
 
       close (11)
+      call apply_displacements(this)
 10002 format(3f14.6, 2i4, 3f14.6, 2i4)
 10004 format(3x, "II =", i7)
    end subroutine newclu
+
+   !> @brief Move every site within local_radius of a centre (inclu and disp_site positions) directly after the inclu
+   !>        sites, keeping the order otherwise. nsphere is the number of inclu plus sphere sites.
+   !> @details acr(:, 1:3) are equilibrium positions in alat. local_radius = 0 with ndisp > 0 takes safe_local_radius().
+   subroutine local_sphere_first(this, acr, kk, ncnt, nsphere)
+      class(lattice), intent(inout) :: this
+      integer, intent(in) :: kk, ncnt
+      real(rp), intent(inout) :: acr(kk, 7)
+      integer, intent(out) :: nsphere
+      real(rp), allocatable :: centre(:, :), tmp(:, :)
+      integer :: k, c, n
+
+      if (this%local_radius <= 0.0_rp) this%local_radius = this%safe_local_radius()
+      centre = reshape([this%inclu(:, :), this%disp_site(:, :)], [this%nclu + this%ndisp, 3])
+      allocate (tmp(kk, 7))
+      n = 0
+      do k = 1, this%nclu
+         n = n + 1
+         tmp(n, :) = acr(k, :)
+      end do
+      do k = this%nclu + 1, kk
+         do c = 1, size(centre, 1)
+            if (norm2(acr(k, 1:3) - centre(c, :)) < this%local_radius) exit
+         end do
+         if (c > size(centre, 1)) then
+            if (k <= ncnt) call g_logger%fatal('local_radius '//fmt('f10.6', this%local_radius)// &
+               ' alat does not contain the first neighbours of the impurities', __FILE__, __LINE__)
+            cycle
+         end if
+         n = n + 1
+         tmp(n, :) = acr(k, :)
+         acr(k, 4) = -1.0_rp
+      end do
+      nsphere = n
+      do k = this%nclu + 1, kk
+         if (acr(k, 4) == -1.0_rp) cycle
+         n = n + 1
+         tmp(n, :) = acr(k, :)
+      end do
+      acr = tmp
+   end subroutine local_sphere_first
+
+   !> @brief Write cluster_map.out (rank 0): one row per cluster site, sorted by cluster index.
+   !> @details Columns: index, type iz, label, symbol, cr_eq (alat), cr (alat), is_inclu, is_local (<= nmax),
+   !>          is_displaced, has_site_strux, bulk basis index num and the integer lattice translation n with
+   !>          cr_eq = crd(:, num) + n1 a1 + n2 a2 + n3 a3 ('n/a' when cr_eq is not a lattice point of that basis site).
+   module subroutine write_cluster_map(this)
+      class(lattice), intent(inout) :: this
+      integer :: u, k, funit, iostatus, nt(3)
+      real(rp) :: ainv(3, 3), f(3)
+      character(len=32) :: trans
+      character(len=sl), dimension(:), allocatable :: label
+      character(len=pl) :: database
+
+      namelist /atoms/ database, label
+
+      if (rank /= 0) return
+      allocate (label(this%ntype))
+      label = ''
+      open (newunit=funit, file=this%control%fname, action='read', iostat=iostatus, status='old')
+      read (funit, nml=atoms, iostat=iostatus)
+      close (funit)
+      call this%load_symbolic_atoms_if_needed()
+      ainv = inverse_3x3(this%a)
+      open (newunit=u, file='cluster_map.out', status='replace', action='write')
+      write (u, '(a)') '# index iz label symbol cr_eq_x cr_eq_y cr_eq_z cr_x cr_y cr_z (alat) is_inclu is_local '// &
+         'is_displaced has_site_strux num n1 n2 n3'
+      do k = 1, this%kk
+         trans = ' n/a n/a n/a'
+         if (this%num(k) >= 1 .and. this%num(k) <= size(this%crd, 2)) then
+            f = matmul(ainv, this%cr_eq(:, k) - this%crd(:, this%num(k)))
+            if (all(abs(f - nint(f)) < 1.0e-4_rp)) then
+               nt = nint(f)
+               write (trans, '(3(1x,i0))') nt
+            end if
+         end if
+         write (u, '(i8,1x,i5,1x,a,1x,a,6es24.16,4(1x,l1),1x,i5,a)') k, this%iz(k), trim(label(this%iz(k))), &
+            trim(this%symbolic_atoms(this%iz(k))%element%symbol), this%cr_eq(:, k), this%cr(:, k), &
+            any(this%irec(1:this%nrec) == k), k <= this%nmax, any(this%disp_idx == k), this%strux_id(k) > this%ntot, &
+            this%num(k), trim(trans)
+      end do
+      close (u)
+   end subroutine write_cluster_map
+
+   !> @brief R_strux + R_hop (alat) of the legacy structure constants: sqrt(9 r2) + max(sqrt(r2), ct).
+   module function safe_local_radius(this) result(r)
+      class(lattice), intent(in) :: this
+      real(rp) :: r
+      r = (sqrt(9.0_rp*this%r2) + max(sqrt(this%r2), maxval(this%ct(1:this%ntype))))/this%alat
+   end function safe_local_radius
+
+   !> @brief Store the equilibrium cluster (cr_eq) and displace the ndisp sites of &lattice disp_site by disp_vec.
+   !> @details disp_site is matched to cr_eq with the 1e-6 tolerance of inclu. A displaced site need not be an inclu site.
+   subroutine apply_displacements(this)
+      class(lattice), intent(inout) :: this
+      integer :: n, k, hit
+      character(len=160) :: msg
+
+      this%cr_eq = this%cr
+      if (allocated(this%disp_idx)) deallocate (this%disp_idx)
+      allocate (this%disp_idx(this%ndisp))
+      do n = 1, this%ndisp
+         hit = 0
+         do k = 1, this%kk
+            if (all(abs(this%cr_eq(:, k) - this%disp_site(n, :)) < 1.0e-6_rp)) hit = k
+         end do
+         if (hit == 0) call g_logger%fatal('&lattice disp_site('//int2str(n)//',:) matches no cluster site', __FILE__, __LINE__)
+         if (any(this%disp_idx(1:n - 1) == hit)) &
+            call g_logger%fatal('&lattice disp_site('//int2str(n)//',:) repeats an earlier displaced site', __FILE__, __LINE__)
+         this%disp_idx(n) = hit
+         this%cr(:, hit) = this%cr_eq(:, hit) + this%disp_vec(n, :)
+         write (msg, '(a,i0,a,l1,a,3es14.6,a)') 'Displaced cluster site ', hit, ' (inclu ', any(this%irec == hit), ') by ', &
+            this%disp_vec(n, :), ' alat'
+         if (rank == 0) call g_logger%info(trim(msg), __FILE__, __LINE__)
+      end do
+   end subroutine apply_displacements
 
    !> @brief Build atom-list metadata for self-consistent atom types.
    !> @details Fills atlist/chargetrf_type-style mappings used by impurity and

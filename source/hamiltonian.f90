@@ -808,14 +808,14 @@ module hamiltonian_mod
    !> @param[inout] this Hamiltonian object; updates local noncollinear arrays.
    !> @param[in] ia Cluster atom index.
    !> @param[in] nr Number of neighbors considered.
-   !> @param[in] ino Bravais/type index for ia.
+   !> @param[in] ino Index of the sbar block of ia.
    !> @param[in] ntype Atom type index.
    module subroutine chbar_nc(this, ia, nr, ino, ntype)
       class(hamiltonian), intent(inout) :: this
       ! Input
       integer, intent(in) :: ia ! Atom number in clust
       integer, intent(in) :: nr ! Number of neighbours considered
-      integer, intent(in) :: ino ! Atom bravais type of ia
+      integer, intent(in) :: ino ! Index of the sbar block of ia (lattice%num, or lattice%strux_id for a local site)
       integer, intent(in) :: ntype ! Atom type
       ! Local variables
       real(rp) :: r2
@@ -838,15 +838,15 @@ module hamiltonian_mod
    !> @param[inout] hhh Orbital hopping block output.
    !> @param[in] m Neighbor counter being resolved.
    !> @param[in] ia Cluster atom index.
-   !> @param[in] jn Neighbor-list index.
+   !> @param[in] isb Index of the sbar block (lattice%num or lattice%strux_id of the site).
    !> @param[out] ni Matched neighbor index.
    !> @param[in] ham_vec Precomputed neighbor vectors.
-   module subroutine hmfind(this, vet, nr, hhh, m, ia, jn, ni, ham_vec)
+   module subroutine hmfind(this, vet, nr, hhh, m, ia, isb, ni, ham_vec)
       class(hamiltonian), intent(inout) :: this
       ! Input
       integer, intent(in) :: m ! Number of the given neighbour
       integer, intent(in) :: ia ! Atom number in clust
-      integer, intent(in) :: jn ! ?
+      integer, intent(in) :: isb ! Index of the sbar block
       integer, intent(in) :: nr ! Number of neighbours
       real(rp), dimension(3), intent(in) :: vet
       ! Output

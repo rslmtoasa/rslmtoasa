@@ -14,7 +14,7 @@ contains
       logical, intent(in) :: do_str
       ! Local variables
       integer :: i, ia, nr, ii, j, nm, np, nlim, nomx, ncut, kk, nnmx
-      integer :: sbar_dim, nm_store, nt_tmp
+      integer :: sbar_dim, nm_store, nt_tmp, nstrux
       integer, dimension(:, :), allocatable :: nn
       integer, dimension(:), allocatable :: idnn
       logical :: do_str_
@@ -48,8 +48,10 @@ contains
       write (17, 10000) kk
       write (17, 10001)
       write (17, 10002) (i, (this%cr(j, i)*this%alat, j=1, 3), i=1, max(this%nmax, this%ntype))
+      ! Neighbour lists come from the equilibrium cluster, so a displacement never changes their count or order
+      if (this%ndisp == 0) this%cr_eq = this%cr
       ! write (*, '(a,10f10.4)') 'NNCAL ct=', this%ct(1:min(this%ntype, size(this%ct)))
-      call this%nncal(this%ct, this%cr*this%alat, 3, kk, this%iz, nn, kk, nm, mapa, this%ntype)
+      call this%nncal(this%ct, this%cr_eq*this%alat, 3, kk, this%iz, nn, kk, nm, mapa, this%ntype)
 
 #ifdef USE_SAFE_ALLOC
       call g_safe_alloc%allocate('lattice.nn', this%nn, (/this%kk, nm + 1/))
@@ -61,21 +63,35 @@ contains
       end do
       write (17, *) 'ndi=', kk
       write (17, *) 'remd'
-      call this%remd(this%cr*this%alat, this%num, this%iu, this%nn, kk, this%ntot, nomx, kk, nnmx, set, idnn, ret)
+      call this%remd(this%cr_eq*this%alat, this%num, this%iu, this%nn, kk, this%ntot, nomx, kk, nnmx, set, idnn, ret)
       nm_store = max(1, maxval(this%nn(:, 1)))
       do ii = 1, this%ntot
          ia = this%iu(ii)
          if (ia <= 0) cycle
          nt_tmp = this%kk
-         call this%clusba(this%r2, this%cr*this%alat, ia, kk, kk, nt_tmp)
+         call this%clusba(this%r2, this%cr_eq*this%alat, ia, kk, kk, nt_tmp)
          nm_store = max(nm_store, nt_tmp)
       end do
       this%nn_max = nm_store
       sbar_dim = max(norb, this%control%npold)
+      ! Site-resolved local structure constants occupy the blocks ntot + 1 .. ntot + nmax
+      if (allocated(this%strux_id)) deallocate (this%strux_id)
+      allocate (this%strux_id(kk))
+      this%strux_id(:) = this%num(1:kk)
+      nstrux = this%ntot
+      if (this%local_strux == 'site') then
+         nstrux = this%ntot + this%nmax
+         do ia = 1, this%nmax
+            this%strux_id(ia) = this%ntot + ia
+         end do
+         if (rank == 0) call g_logger%info('local_strux = ''site'': '//int2str(this%nmax)//' local sites, sbar storage '// &
+            fmt('f10.1', real(sbar_dim, rp)**2*nm_store*this%nmax*16.0_rp/1024.0_rp**2)//' MiB (norb^2 x nn x nmax complex)', &
+            __FILE__, __LINE__)
+      end if
 #ifdef USE_SAFE_ALLOC
-      call g_safe_alloc%allocate('lattice.sbar', this%sbar, (/sbar_dim, sbar_dim, nm_store, this%ntot/))
+      call g_safe_alloc%allocate('lattice.sbar', this%sbar, (/sbar_dim, sbar_dim, nm_store, nstrux/))
 #else
-      allocate (this%sbar(sbar_dim, sbar_dim, nm_store, this%ntot))
+      allocate (this%sbar(sbar_dim, sbar_dim, nm_store, nstrux))
 #endif
       call this%init_strux_storage(sbar_dim, nm_store)
       write (17, *) 'outmap', this%nmax, maxval(this%irec)
@@ -88,6 +104,8 @@ contains
             call g_logger%fatal('lmax='//int2str(this%control%lmax)//' requires strux_lib backend for structure constants; legacy backend is only valid up to spd (lmax=2).', __FILE__, __LINE__)
          end if
          if (trim(lower(this%strux_backend)) == 'strux_lib') then
+            if (this%local_strux == 'site') call g_logger%fatal('local_strux = ''site'' (or ndisp > 0) needs '// &
+               'strux_backend = ''legacy'': strux_lib in impurity mode is wrong at baseline (tests/KNOWN_ISSUES.md)', __FILE__, __LINE__)
             call this%structb_strux()
          else
             do ii = 1, this%ntot
@@ -96,8 +114,16 @@ contains
                write (17, '(1x, a, i5, a, i5)') 'Sbar atom no:', ii, ' Ntot:', this%ntot
                call this%dbar1(ia, ncut*this%r2, this%wav, this%cr*this%alat, kk, kk, norb, nr, ii)
             end do
+            if (this%local_strux == 'site') then
+               call check_local_region(this)
+               do ia = 1, this%nmax
+                  call site_sbar_legacy(this, ia, ncut*this%r2)
+               end do
+               call report_site_sbar(this, sqrt(ncut*this%r2)/this%alat)
+            end if
          end if
       end if
+      if (this%control%calctype == 'I') call this%write_cluster_map()
       call g_timer%stop('structb')
 10000 format(i5)
 10001 format(" LATTICE COORDINATES")
@@ -106,6 +132,109 @@ contains
 10004 format(3i5)
 10005 format(7x, i7)
    end subroutine structb
+
+   !> @brief Fatal unless every site within safe_local_radius() of a displaced site is local (index <= nmax).
+   subroutine check_local_region(this)
+      class(lattice), intent(in) :: this
+      integer :: n, k, need
+      real(rp) :: rs
+
+      rs = this%safe_local_radius()
+      need = 0
+      do n = 1, this%ndisp
+         do k = this%nmax + 1, this%kk
+            if (norm2(this%cr_eq(:, k) - this%cr_eq(:, this%disp_idx(n))) < rs) need = max(need, k)
+         end do
+      end do
+      if (need > 0) call g_logger%fatal('Local region too small: every site within R_strux + R_hop = '// &
+         fmt('f10.6', rs)//' alat of a displaced site must be local; nmax = '//int2str(this%nmax)//' needs >= '// &
+         int2str(need)//'. Set &lattice local_radius >= '//fmt('f10.6', rs)//' (or leave it 0)', __FILE__, __LINE__)
+   end subroutine check_local_region
+
+   !> @brief Log and append to report.out max |sbar_site - sbar_prototype| over local sites whose screening cluster
+   !>        (radius rs, alat) holds no displaced site, and over the others.
+   subroutine report_site_sbar(this, rs)
+      class(lattice), intent(in) :: this
+      real(rp), intent(in) :: rs
+      real(rp) :: dfree, dnear, d
+      integer :: ia, n, nr
+      logical :: near
+
+      dfree = 0.0_rp
+      dnear = 0.0_rp
+      do ia = 1, this%nmax
+         nr = this%nn(ia, 1)
+         d = maxval(abs(this%sbar(:, :, 1:nr, this%strux_id(ia)) - this%sbar(:, :, 1:nr, this%num(ia))))
+         near = .false.
+         do n = 1, this%ndisp
+            near = near .or. norm2(this%cr_eq(:, ia) - this%cr_eq(:, this%disp_idx(n))) < rs
+         end do
+         if (near) then
+            dnear = max(dnear, d)
+         else
+            dfree = max(dfree, d)
+         end if
+      end do
+      call report_line('slc max |sbar_site - sbar_prototype| (dimensionless), sites without a displaced site within R_strux: '// &
+         fmt('es12.4', dfree))
+      call report_line('slc max |sbar_site - sbar_prototype|, sites with a displaced site within R_strux: '//fmt('es12.4', dnear))
+   end subroutine report_site_sbar
+
+   !> @brief Screened structure constants of local site ia from its own environment (legacy MICHA), stored in block
+   !>        strux_id(ia) in the slot order of nn(ia, :).
+   !> @details The screening cluster (radius^2 rs2, Angstrom^2) is selected from the equilibrium positions cr_eq and
+   !>          evaluated at the actual positions cr, so a displacement changes the values but never the cluster.
+   subroutine site_sbar_legacy(this, ia, rs2)
+      class(lattice), intent(inout) :: this
+      integer, intent(in) :: ia
+      real(rp), intent(in) :: rs2
+      integer :: k, nt, nrl, na, m, s, j, h, nh
+      integer, allocatable :: idx(:)
+      real(rp), allocatable :: vec(:, :), sb(:, :, :), a(:), bet(:), wk(:), smat(:, :)
+
+      allocate (idx(this%kk))
+      nt = 1
+      idx(1) = ia
+      do k = 1, this%kk
+         if (k == ia) cycle
+         if (sum(((this%cr_eq(:, k) - this%cr_eq(:, ia))*this%alat)**2) < rs2) then
+            nt = nt + 1
+            idx(nt) = k
+         end if
+      end do
+      allocate (vec(3, nt))
+      do s = 1, nt
+         vec(:, s) = (this%cr(:, idx(s)) - this%cr(:, ia))*this%alat
+      end do
+      nrl = norb*nt
+      na = (nrl*(nrl + 1))/2
+      allocate (sb(norb, norb, nt), a(na), bet(nrl), wk(nrl), smat(nrl, nrl))
+      call micha(this%wav, vec, nt, norb, nrl, na, sb, a, wk, bet, smat, ia, rs2)
+      ! shldch keeps the members with |r|^2 <= rs2/9 (the hopping radius) in cluster order: block h is member hop(h)
+      nh = 0
+      do s = 1, nt
+         if (sum(vec(:, s)**2) <= rs2/9.0_rp) then
+            nh = nh + 1
+            idx(nh) = idx(s)
+            if (sum(((this%cr_eq(:, idx(s)) - this%cr_eq(:, ia))*this%alat)**2) > rs2/9.0_rp) nh = -huge(1)
+         else if (sum(((this%cr_eq(:, idx(s)) - this%cr_eq(:, ia))*this%alat)**2) <= rs2/9.0_rp) then
+            nh = -huge(1)
+         end if
+      end do
+      if (nh < 0) call g_logger%fatal('site sbar: a displacement moves a neighbour of site '//int2str(ia)// &
+         ' across the hopping radius sqrt(r2); choose r2 away from a neighbour shell', __FILE__, __LINE__)
+      do m = 1, this%nn(ia, 1)
+         j = ia
+         if (m > 1) j = this%nn(ia, m)
+         if (j == 0) cycle
+         do h = 1, nh
+            if (idx(h) == j) exit
+         end do
+         if (h > nh) call g_logger%fatal('site sbar: neighbour '//int2str(j)//' of site '//int2str(ia)// &
+            ' is outside its hopping radius', __FILE__, __LINE__)
+         this%sbar(1:norb, 1:norb, m, this%strux_id(ia)) = sb(:, :, h)
+      end do
+   end subroutine site_sbar_legacy
 
    !> @brief Allocate storage for strux structure constants.
    !> @param[inout] this Lattice object whose sbar/sdot/alpha storage is reset.
@@ -117,14 +246,14 @@ contains
 
 #ifdef USE_SAFE_ALLOC
       if (allocated(this%sdot)) call g_safe_alloc%deallocate('lattice.sdot', this%sdot)
-      call g_safe_alloc%allocate('lattice.sdot', this%sdot, (/sbar_dim, sbar_dim, nm, this%ntot/))
+      call g_safe_alloc%allocate('lattice.sdot', this%sdot, (/sbar_dim, sbar_dim, nm, size(this%sbar, 4)/))
       if (allocated(this%alpha)) call g_safe_alloc%deallocate('lattice.alpha', this%alpha)
       call g_safe_alloc%allocate('lattice.alpha', this%alpha, (/sbar_dim, this%kk, this%ntot/))
       if (allocated(this%alpha_dot)) call g_safe_alloc%deallocate('lattice.alpha_dot', this%alpha_dot)
       call g_safe_alloc%allocate('lattice.alpha_dot', this%alpha_dot, (/sbar_dim, this%kk, this%ntot/))
 #else
       if (allocated(this%sdot)) deallocate (this%sdot)
-      allocate (this%sdot(sbar_dim, sbar_dim, nm, this%ntot))
+      allocate (this%sdot(sbar_dim, sbar_dim, nm, size(this%sbar, 4)))
       if (allocated(this%alpha)) deallocate (this%alpha)
       allocate (this%alpha(sbar_dim, this%kk, this%ntot))
       if (allocated(this%alpha_dot)) deallocate (this%alpha_dot)

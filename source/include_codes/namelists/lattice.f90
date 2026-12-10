@@ -14,6 +14,11 @@ real(rp), dimension(:, :), allocatable :: primcell, inclu, crsurf, crd, cr, acr
 logical :: strux_want_sdot
 real(rp) :: strux_solve_scale, pair_radius
 logical :: pair_unique
+integer :: ndisp
+real(rp), dimension(:, :), allocatable :: disp_site, disp_vec, pair_ri, pair_rj
+integer :: npair_pos
+character(len=16) :: local_strux
+real(rp) :: local_radius, herm_tol
 
 namelist /lattice/ a, z, ct, primcell, inclu, crsurf, crd, cr, njij, njijk, &
    acr, zmin, zmax, zstep, wav, vol, rc, r2, celldm, alat, reduced_acr, &
@@ -21,4 +26,5 @@ namelist /lattice/ a, z, ct, primcell, inclu, crsurf, crd, cr, njij, njijk, &
    reduced_nbas, ntype, ntot, nrec, nmax, nlay, nlay_a, nlay_b, ndim, npe, nclu, &
    nbulk_bulk, nbulk, nbas, kk, dx, dy, dz, dw, crystal_sym, surftype, ijpair, ijktrio, &
    b1, b2, b3, pbc, morton_sfc, n1, n2, n3, strux_backend, screening, strux_want_sdot, &
-   strux_solve_scale, screening_alpha, screening_sigma, region_b_kind, pair_radius, pair_unique
+   strux_solve_scale, screening_alpha, screening_sigma, region_b_kind, pair_radius, pair_unique, &
+   ndisp, disp_site, disp_vec, local_strux, local_radius, herm_tol, npair_pos, pair_ri, pair_rj

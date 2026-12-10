@@ -61,7 +61,7 @@ contains
       call validate_ccor_inputs(this)
 
       do nlim = 1, this%charge%lattice%nmax
-         ino = this%charge%lattice%num(nlim)
+         ino = this%charge%lattice%strux_id(nlim)
          it = this%charge%lattice%iz(nlim)
          nr = this%charge%lattice%nn(nlim, 1)
          do m = 1, nr
