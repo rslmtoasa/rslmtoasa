@@ -211,6 +211,11 @@ Spin-axis invariance (bulk bcc Fe, `tests/slc/test_slc.py --case rotation`):
 - Chebyshev one-shot (moments, lld 100): nsp = 3, J(x) = J(y) = J(z) to 6.7e-16 mRy; nsp = 4, rotated tensors agree to
   7.5e-6 mRy, the size of the inequivalence of symmetry-equivalent second-neighbour bonds within one run (7.6e-6).
 
+Spin axis from `&par mom` (measured 2026-12-10): a bulk nsp = 4 SCF started with `mom = 1, 0, 0` keeps it (deviation
+2.4e-12 after 6 steps); an Fe impurity with host and impurity `mom` along x (nsp = 4, Chebyshev) reproduces the bulk
+axis-x tensor to 2.1e-15 mRy and `jtens.out` reports `spin_axis 1 0 0`; an ECA SCF (nsp = 4, axis x, u = 0.01 alat) with
+`density_policy = 'constrained_spiral'` ends with `mom` exactly (1, 0, 0) (1e-15 drift without it).
+
 Prefer the Chebyshev one-shot route (`recur = 'chebyshev'`, `intersite_mode = 'one_shot'`,
 `exchange_integration = 'moments'`) for production finite differences and for every run with nsp = 3, 4, with an lld
 converged for the quantity (J of bcc Fe: 0.7517 mRy at lld 100 against 0.7181 with block lld 20; `tests/KNOWN_ISSUES.md`
