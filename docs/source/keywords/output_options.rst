@@ -223,6 +223,10 @@ torque-correlation route already present in the ``gij_eta`` ladder.
 - In ``&calculation`` namelist.
 - Runs on whichever Green's function ``gf_route`` filled — recursion,
   Lehmann, or Dyson — with no separate wiring per route.
+- Only the Fermi-surface term is evaluated: the off-diagonal elements lack the
+  Fermi-sea term of the Kubo-Bastin formula. For moments along :math:`z` the
+  :math:`zz` element is longitudinal; the transverse scalar column of
+  ``alldampings.out`` is the Gilbert damping (see :doc:`../reference/exchange_module`).
 
 **Related code:** ``source/calculation.f90`` (search ``do_damping``)
 

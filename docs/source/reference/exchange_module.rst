@@ -231,6 +231,14 @@ where :math:`E_k` is the energy-mesh point nearest to :math:`E_F` (no energy
 integral) and :math:`S_i = \sum_l (q_{l}^{\uparrow} - q_{l}^{\downarrow})`
 is taken from ``potential%ql`` of atom :math:`i`. No g factor is applied.
 
+Only the Fermi-surface (Kubo--Greenwood) term is evaluated. The diagonal elements are
+complete; the off-diagonal elements, in particular their antisymmetric part, also have a
+Fermi-sea term of the Kubo--Bastin formula that is not computed (Nagyfalusi et al.,
+PRB 109, 094417 (2024)). A rotation of the moment is transverse to it, so the Gilbert
+tensor is the block transverse to the moment direction; for moments along :math:`z` the
+:math:`zz` element is the longitudinal response. The transverse scalar in
+``alldampings.out`` projects it out.
+
 inertia_pair
 ------------
 
@@ -261,7 +269,11 @@ Physical Interpretation
 **Anisotropy** :math:`\mathbf{A}_{ij}`:
 
 - Direction-dependent exchange
-- :math:`A_{ij}^{zz} - \frac{1}{2}(A_{ij}^{xx} + A_{ij}^{yy})` gives uniaxial anisotropy
+- :math:`A_{ij}^{zz} - \frac{1}{2}(A_{ij}^{xx} + A_{ij}^{yy})` gives uniaxial anisotropy, with
+  :math:`A_{ij}^{zz}` from a run whose moments are perpendicular to :math:`z`. With moments
+  along :math:`z`, :math:`A_{ij}^{zz}` (and the :math:`zz` element of ``jtens.out``) is the
+  longitudinal :math:`G^zG^z` term, which does not vanish without spin-orbit coupling, and is
+  not an anisotropy.
 - Important for magnetic domain orientation
 
 Output Files
