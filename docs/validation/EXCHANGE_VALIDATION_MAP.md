@@ -75,8 +75,8 @@ and
 
 \[
  K_A^{ab}=\operatorname{ImTr}\left[
- \tfrac12(\Delta_iG^a_{ij}\Delta_jG^b_{ji}
- +\Delta_jG^a_{ji}\Delta_iG^b_{ij})\right].
+ \Delta_iG^a_{ij}\Delta_jG^b_{ji}
+ +\Delta_jG^a_{ji}\Delta_iG^b_{ij}\right].
 \]
 
 These are the source-level conventions in `dGdG_Jnc`, `dGdG_Dnc`, and

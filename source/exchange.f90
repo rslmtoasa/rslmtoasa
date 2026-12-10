@@ -769,7 +769,8 @@ contains
             if (l == 2) tmat2 = matmul(di, this%green%Giy(1:9, 1:9, nv, njij))
             if (l == 3) tmat2 = matmul(di, this%green%Giz(1:9, 1:9, nv, njij))
             tmat4 = matmul(tmat1, tmat2)
-            Amats(:, :, k, l) = 0.5d0*(tmat3 + tmat4)
+            ! The spin trace of (a.sigma) G_ij (b.sigma) G_ji weights G^k G^l + G^l G^k like the J term: no factor 1/2
+            Amats(:, :, k, l) = tmat3 + tmat4
          end do
       end do
 

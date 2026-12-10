@@ -597,7 +597,7 @@ contains
       do k = 1, 3
          xc(1 + k) = f*real(tt(1, 1 + k) - tt(1 + k, 1))
          do l = 1, 3
-            xc(4 + k + 3*(l - 1)) = f*0.5_rp*aimag(tt(1 + k, 1 + l) + tt(1 + l, 1 + k))
+            xc(4 + k + 3*(l - 1)) = f*aimag(tt(1 + k, 1 + l) + tt(1 + l, 1 + k))
          end do
       end do
       ! Two-index J (charge/spin density and current parts), D, A

@@ -120,9 +120,9 @@ intersite Green function:
               - \sum_\alpha \Delta_i G_i^\alpha \Delta_j G_j^\alpha \Big] \\
    D_{ij}^\alpha(E) &= \text{Re}\,\text{Tr}\Big[ \Delta_i G_i^0 \Delta_j G_j^\alpha
               - \Delta_j G_j^0 \Delta_i G_i^\alpha \Big] \\
-   A_{ij}^{\alpha\beta}(E) &= \text{Im}\,\text{Tr}\Big[ \tfrac{1}{2}\big(
+   A_{ij}^{\alpha\beta}(E) &= \text{Im}\,\text{Tr}\Big[
               \Delta_i G_i^\alpha \Delta_j G_j^\beta
-              + \Delta_j G_j^\alpha \Delta_i G_i^\beta \big) \Big]
+              + \Delta_j G_j^\alpha \Delta_i G_i^\beta \Big]
 
 Each kernel is integrated with ``simpson_f`` up to the Fermi energy with
 the Fermi weight at ``en%temperature`` and multiplied by
