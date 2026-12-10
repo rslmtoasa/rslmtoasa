@@ -1220,11 +1220,14 @@ contains
       close (u)
    end subroutine write_cluster_map
 
-   !> @brief R_strux + R_hop (alat) of the legacy structure constants: sqrt(9 r2) + max(sqrt(r2), ct).
+   !> @brief R_strux + R_hop (alat): R_strux = sqrt(9 r2) (legacy) or the strux_lib solve radius
+   !>        sqrt(max(strux_solve_scale, 1) r2), R_hop = max(sqrt(r2), ct).
    module function safe_local_radius(this) result(r)
       class(lattice), intent(in) :: this
-      real(rp) :: r
-      r = (sqrt(9.0_rp*this%r2) + max(sqrt(this%r2), maxval(this%ct(1:this%ntype))))/this%alat
+      real(rp) :: r, rs2
+      rs2 = 9.0_rp*this%r2
+      if (trim(lower(this%strux_backend)) == 'strux_lib') rs2 = max(this%strux_solve_scale, 1.0_rp)*this%r2
+      r = (sqrt(rs2) + max(sqrt(this%r2), maxval(this%ct(1:this%ntype))))/this%alat
    end function safe_local_radius
 
    !> @brief Store the equilibrium cluster (cr_eq) and displace the ndisp sites of &lattice disp_site by disp_vec.

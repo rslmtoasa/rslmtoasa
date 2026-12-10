@@ -364,6 +364,20 @@ are not tracked here; see `docs/DECISIONS.md`.
   periodic `structb_strux` branch took as the primitive basis size (9 coincident sites at the origin for Fe in bcc Fe). The surface-host
   route still takes that branch with `nbas` from `newclu`; no surface-impurity deck was run with `strux_lib`.
 
+### `strux_lib` screened constants depend on the member order of the solve cluster at 1e-9 — 2026-12-10
+- **Measured** (Fe in bcc Fe, `local_strux = 'site'`, r2 = 9, 259-site solve): the same finite solve with members ordered by cartesian
+  coordinate (as `structb_strux_local`) instead of the periodic `strux_pairs` order changed the (1,0,0) block by 8.6e-10 (max |S| 3.09),
+  other blocks by <= 4.5e-12; the site path now uses the periodic order (`lattice_strux.f90`, `skey`) and agrees to 1.2e-12.
+- **Measured:** the periodic solve averages S_ij and S_ji^T (`symstr`); the source-only finite solve does not (asymmetry 2.4e-12 here).
+- **Not checked:** the order dependence of the surface / crystal_sym = 'file' local path, and `screening = 'fitted'`, where the local solve
+  passes `hcr` and the periodic one does not.
+
+### Impurity displacement: J at u = +-1e-5 alat has an even offset from u = 0 not explained by the u = 1e-2 curvature — 2026-12-10
+- **Measured** (Fe in bcc Fe, ndisp = 1 on the origin along x, nmax = 609, jtens.out col. 27, mRy): (J(+u) + J(-u))/2 - J(0) at u = 1e-5 is
+  -2.3e-8 (pair 1-2) and +1.7e-8 (pair 1-10) with legacy, +9.0e-8 and +9.1e-9 with strux_lib; the strux_lib u = 1e-2 run implies a
+  curvature of about -3 mRy/alat^2 for pair 1-2 (even part -1.6e-10 at 1e-5). Odd parts are linear: -1.685 mRy/alat (strux_lib, pair 1-2).
+- **Not triaged:** whether u = 0 takes a different route (e.g. a cr == cr_eq test) or the offset is physical; my decks are hand-built.
+
 ### Exchange tensor: absolute DM sign and the factor of A not checked against an independent calculation — 2026-12-10
 - **Convention chosen (owner, 2026-12-10):** `jtens.out` and the stdout tensor use T = J 1 + A + S(D), S(D)_ab = -eps_abc D_c, so that
   H = -sum e_i.T.e_j has the DM term +D.(e_i x e_j), as in `docs/source/reference/exchange_module.rst`. Before, the stdout tensor had S(D)_ab = +eps_abc D_c.
