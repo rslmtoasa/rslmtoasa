@@ -233,6 +233,9 @@ are not tracked here; see `docs/DECISIONS.md`.
   (finite-difference slopes at 1e-7 and 1e-6 alat scatter by 30 %), also with `sym_term = .true.`; the Chebyshev route is smooth to about 1e-13.
   With the smaller deck of `tests/slc` (r2 = 7, lld 12) the jump is about 3e-5 mRy: e(u) = J(u) + J(-u) - 2 J(0) is -3.6e-5 at
   u = 1e-3 and -4.3e-5 at 2e-3 alat (ratio 1.2 instead of 4); the same deck on the Chebyshev route (lld 60) gives the ratio 3.9999.
+  With `strux_backend = 'strux_lib'` and `local_strux = 'site'` (block, lld 20) the even offset at u = 1e-5 is +9.0e-8 (pair 1-2) against
+  about -1.6e-10 expected from the u = 1e-2 curvature. Displacements of 1e-9 and 1e-8 alat (legacy, block) follow the linear slope without a
+  jump, so u = 0 does not take a separate code path.
   Not diagnosed; a threshold in the block terminator is a suspect. `docs/slc_finite_displacement.md` recommends the Chebyshev route.
 
 ### Chebyshev and block routes give different d moments and first-neighbour J on bcc Fe (`do_chi0`) — 2026-11-26
@@ -371,12 +374,6 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Measured:** the periodic solve averages S_ij and S_ji^T (`symstr`); the source-only finite solve does not (asymmetry 2.4e-12 here).
 - **Not checked:** the order dependence of the surface / crystal_sym = 'file' local path, and `screening = 'fitted'`, where the local solve
   passes `hcr` and the periodic one does not.
-
-### Impurity displacement: J at u = +-1e-5 alat has an even offset from u = 0 not explained by the u = 1e-2 curvature — 2026-12-10
-- **Measured** (Fe in bcc Fe, ndisp = 1 on the origin along x, nmax = 609, jtens.out col. 27, mRy): (J(+u) + J(-u))/2 - J(0) at u = 1e-5 is
-  -2.3e-8 (pair 1-2) and +1.7e-8 (pair 1-10) with legacy, +9.0e-8 and +9.1e-9 with strux_lib; the strux_lib u = 1e-2 run implies a
-  curvature of about -3 mRy/alat^2 for pair 1-2 (even part -1.6e-10 at 1e-5). Odd parts are linear: -1.685 mRy/alat (strux_lib, pair 1-2).
-- **Not triaged:** whether u = 0 takes a different route (e.g. a cr == cr_eq test) or the offset is physical; my decks are hand-built.
 
 ### Exchange tensor: absolute DM sign and the factor of A not checked against an independent calculation — 2026-12-10
 - **Convention chosen (owner, 2026-12-10):** `jtens.out` and the stdout tensor use T = J 1 + A + S(D), S(D)_ab = -eps_abc D_c, so that
