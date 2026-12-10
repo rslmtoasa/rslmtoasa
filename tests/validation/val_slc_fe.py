@@ -9,7 +9,8 @@ Miranda et al., Phys. Rev. Materials 9, 024409 (2025). Prints values; fails only
    and the antisymmetry |dJ(+u) + dJ(-u)| / |dJ(+u)| (O(u)).
 3. Local region: Gamma^{xx,x} of bond (1,1,1)/2 (hoh = F) at local_radius R0, R0 + 0.5, R0 + 1.0 alat
    (R0 = R_strux + R_hop).
-4. Moriya, nsp = 4, spin axis z, sECA: D^z of bond (1,1,1)/2 for u = 0.01 alat along z and along x.
+4. Moriya, nsp = 4, spin axis z, sECA on the Chebyshev one-shot route (lld 100): D^z of bond (1,1,1)/2 for u = 0.01
+   alat along z and along x. Also Gamma^{xx,x} of bond (1,1,1)/2 on that route (hoh = F).
 5. sECA against ECA (hoh = F): ECA = impurity SCF of the origin and its eight first neighbours (inclu) with the
    displaced geometry, 40 steps, host E_F fixed; Gamma^{xx,x} of bond (1,1,1)/2 from both, and ECA at u = 0 against
    sECA at u = 0.
@@ -83,8 +84,12 @@ def main() -> int:
         for s, u in (("p", U), ("m", -U)):
             jobs[f"seca_{k}_{s}"] = dict(pairs=pairs, disp=(u, 0, 0), control=seca,
                                          lattice=f"local_radius = {4.194044 + dr}", **host["F"])
+    cheb = dict(recur="chebyshev", size=dict(c.FULL, lld=100))
+    cheb_seca = seca + "\nintersite_mode = 'one_shot'\nexchange_integration = 'moments'"
+    for s, u in (("p", U), ("m", -U)):
+        jobs[f"seca_cheb_{s}"] = dict(pairs=pairs, disp=(u, 0, 0), control=cheb_seca, **cheb, **host["F"])
     for s, v in (("z", (0, 0, U)), ("x", (U, 0, 0))):
-        jobs[f"moriya_{s}"] = dict(pairs=pairs, disp=v, control=seca, nsp=4, **host["F"])
+        jobs[f"moriya_{s}"] = dict(pairs=pairs, disp=v, control=cheb_seca, nsp=4, **cheb, **host["F"])
     eca = dict(inclu=[(0.0, 0.0, 0.0), *NN8], calc="pre_processing = 'newclubulk'\npost_processing = 'exchange'",
                nstep=40, control="slc_mode = 'eca'", **{k: v for k, v in host["F"].items()})
     for s, u in (("p", U), ("m", -U), ("0", 0.0)):
@@ -100,11 +105,12 @@ def main() -> int:
         jp, jm = c.jtens(dp)[0, 26] - j0[0], c.jtens(dm)[0, 26] - j0[0]
         print(f"| sECA hoh={h} J1(0), dJ(+u), dJ(-u) | {j0[0]:.6f}, {jp:+.3e}, {jm:+.3e} mRy | "
               f"|dJ+ + dJ-|/|dJ+| = {abs(jp + jm) / abs(jp):.3e} |")
+    print(f"| sECA hoh=F Chebyshev one-shot lld 100: Gamma bond {B1} | {gamma(d['seca_cheb_p'], d['seca_cheb_m']):+.6f} mRy/A | |")
     print(f"| local_radius R0 = 4.194044: Gamma | {gamma(d['seca_hohF_p'], d['seca_hohF_m']):+.6f} mRy/A | hoh F |")
     for k, dr in (("r1", 0.5), ("r2", 1.0)):
         print(f"| local_radius R0+{dr}: Gamma | {gamma(d[f'seca_{k}_p'], d[f'seca_{k}_m']):+.6f} mRy/A | hoh F |")
     for s in "zx":
-        print(f"| Moriya nsp=4 u || {s}: D^z bond {B1} | {c.jtens(d[f'moriya_{s}'])[0, 29]:+.3e} mRy | sECA |")
+        print(f"| Moriya nsp=4 u || {s}: D^z bond {B1} | {c.jtens(d[f'moriya_{s}'])[0, 29]:+.3e} mRy | sECA, Chebyshev |")
     gs, ge = gamma(d["seca_hohF_p"], d["seca_hohF_m"]), gamma(d["eca_p"], d["eca_m"])
     print(f"| ECA Gamma bond {B1} | {ge:+.6f} mRy/A | sECA {gs:+.6f}, (ECA - sECA)/sECA = {(ge - gs) / gs:+.3%} |")
     print(f"| ECA u=0 against sECA u=0, J1 | {c.jtens(d['eca_0'])[0, 26] - c.jtens(d['seca_hohF_0'])[0, 26]:+.3e} mRy | "
