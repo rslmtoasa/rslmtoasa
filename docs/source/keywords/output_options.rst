@@ -226,6 +226,48 @@ torque-correlation route already present in the ``gij_eta`` ladder.
 
 **Related code:** ``source/calculation.f90`` (search ``do_damping``)
 
+damping_model
+-------------
+
+**Type:** String
+
+**Purpose:** Choose the correlator used by ``do_damping`` and ``do_inertia``.
+
+**Values:**
+
+- ``'soc_torque'`` (default): the vertex is the spin-orbit torque
+  :math:`T^\mu_i = [\sigma^\mu, H^{so}_i]`. Damping is
+  :math:`\alpha^{\mu\nu}_{ij} = \frac{2}{\pi m_{s,i}}\,\mathrm{Tr}[T^\mu_i a_{ij} T^{\nu\dagger}_j a_{ji}]`
+  at :math:`E_F`, with :math:`a_{ij} = (G_{ij} - G^\dagger_{ji})/2i`. Inertia is the raw kernel at :math:`E_F`.
+- ``'bnf'``: Bhattacharjee, Nordström and Fransson, PRL 108, 057204 (2012), with their exchange
+  coupling :math:`J` replaced by the exchange splitting :math:`\delta_i(E)` of the :math:`J_{ij}` kernels.
+  The vertex is :math:`V^\mu_i = \delta_i(E)\,\sigma^\mu`.
+  Damping (their Eq. 13) is
+  :math:`\alpha^{\mu\nu}_{ij} = \frac{2}{\pi m_{s,i}}\,\mathrm{Tr}[V^\mu_i a_{ij} V^\nu_j a_{ji}]` at :math:`E_F`,
+  with the same normalization as ``'soc_torque'``. It does not vanish without spin-orbit coupling.
+  Inertia (their Eq. 14) is integrated over the occupied states,
+  :math:`I^{\mu\nu}_{ij} = \frac{1}{2\pi}\int f(E)\,\mathrm{Tr}[V^\mu_i a_{ij} V^\nu_j r''_{ji}
+  + V^\mu_i r''_{ij} V^\nu_j a_{ji}]\,dE` in Ry\ :sup:`-1`, with :math:`r_{ij} = (G_{ij} + G^\dagger_{ji})/2`
+  and :math:`r''` its second energy derivative on the mesh. ``allinertias.out`` then holds this integral
+  (9 columns) and the same integral of the real part, which is zero up to rounding (9 columns).
+  Inertia needs the energy mesh: with ``exchange_integration = 'moments'`` it is skipped with a warning.
+
+**Default:** ``'soc_torque'``
+
+**Example:**
+
+.. code-block:: fortran
+
+   damping_model = 'bnf'
+
+**Notes:**
+
+- In ``&calculation`` namelist.
+- Output files and columns are the same for both values. The headers of ``alldampings.out``,
+  ``allinertias.out`` and ``inertia-energy.out`` name ``'bnf'`` when it is selected.
+
+**Related code:** ``source/exchange_dynamics.f90`` (``pair_vertices``, ``exchange_vertex``, ``inertia_pair``)
+
 do_chi0
 -------
 
@@ -647,6 +689,7 @@ Magnetic inertia (&calculation)
      - With ``post_processing = 'exchange'`` and ``nsp = 2``, also write the raw
        torque-correlation inertia kernel per pair (``allinertias.out``, ``inertia-energy.out``,
        ``example-real.out``, ``example-imag.out``). Needs at least three energy points.
+       ``damping_model = 'bnf'`` replaces the kernel by the integral of PRL 108, 057204, Eq. 14 (see ``damping_model``).
 
 See Also
 ========

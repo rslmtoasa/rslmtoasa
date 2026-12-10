@@ -39,10 +39,10 @@ contains
    !>          (k-space routes) and the kernels read slot = local pair index. With stream = .true. (real-space recursion
    !>          route) the Green-function arrays hold one slot: each pair is reconstructed into slot 1 before the kernels.
    !---------------------------------------------------------------------------
-   module subroutine calculate_pairwise(this, stream, do_exchange, do_damping, do_inertia, do_chi0)
+   module subroutine calculate_pairwise(this, stream, do_exchange, do_damping, do_inertia, do_chi0, bnf)
       use mpi_mod
       class(exchange) :: this
-      logical, intent(in) :: stream, do_exchange, do_damping, do_inertia, do_chi0
+      logical, intent(in) :: stream, do_exchange, do_damping, do_inertia, do_chi0, bnf
       type(energy_nodes) :: nodes
       integer :: i, j, njij_glob, slot, ief, nenergy, nres, nb
       real(rp) :: step_size
@@ -64,7 +64,7 @@ contains
       inertia = do_inertia
       moments = this%control%exchange_integration == 'moments'
       juelich = .false.
-      if (inertia) inertia = inertia_ready(this, step_size, moments)
+      if (inertia) inertia = inertia_ready(this, step_size, moments, bnf)
       nenergy = size(this%en%ene)
       ief = fermi_index(this%en%ene, this%en%fermi)
       if (do_exchange) then
@@ -152,15 +152,15 @@ contains
          end if
          if (moments .and. (damping .or. inertia)) then
             call this%green%chebyshev_point_pair(njij_glob, gij0, gji0, gij2, gji2)
-            if (damping) call damping_point_pair(this, i, j, gij0, gji0, dpair(:, njij_glob))
+            if (damping) call damping_point_pair(this, i, j, bnf, gij0, gji0, dpair(:, njij_glob))
             if (inertia) call inertia_point_pair(this, i, j, gij0, gji0, gij2, gji2, ipair(:, njij_glob))
          else
             if (damping) then
-               call damping_pair(this, slot, i, j, ief, dpair(:, njij_glob), dcontrib)
+               call damping_pair(this, slot, i, j, ief, bnf, dpair(:, njij_glob), dcontrib)
                dtotal = dtotal + dcontrib
             end if
             if (inertia) then
-               call inertia_pair(this, slot, i, j, ief, step_size, ipair(:, njij_glob), ipair_b(:, :, njij_glob), icontrib)
+               call inertia_pair(this, slot, i, j, ief, step_size, bnf, ipair(:, njij_glob), ipair_b(:, :, njij_glob), icontrib)
                itotal = itotal + icontrib
             end if
          end if
@@ -177,8 +177,8 @@ contains
             call chi0_finalize(this, chi0, md, xc=xc, j0=j0, chi0w=chi0w, omega=omega)
          end if
       end if
-      if (damping) call damping_finalize(this, dpair, dtotal, ief, moments)
-      if (inertia) call inertia_finalize(this, ipair, ipair_b, itotal, ief, moments)
+      if (damping) call damping_finalize(this, dpair, dtotal, ief, moments, bnf)
+      if (inertia) call inertia_finalize(this, ipair, ipair_b, itotal, ief, moments, bnf)
    end subroutine calculate_pairwise
 
    !> chi0_ij of the pair in Green-function slot `slot` on the real energy mesh (Simpson with the Fermi function), and for a
@@ -654,23 +654,26 @@ contains
 
    !> Torque-correlation damping tensor of pair (i, j) read from Green-function slot `slot`: pair(1:9) Re and pair(10:18) Im
    !> at energy index ief, pair(19) prefactor; contrib(:, nv) is the pair's energy-resolved contribution.
-   subroutine damping_pair(this, slot, i, j, ief, pair, contrib)
+   !> bnf: vertex delta(E) sigma of pair_vertices in place of the SOC torque.
+   subroutine damping_pair(this, slot, i, j, ief, bnf, pair, contrib)
       class(exchange) :: this
       integer, intent(in) :: slot, i, j, ief
+      logical, intent(in) :: bnf
       real(rp), intent(out) :: pair(19), contrib(:, :)
-      complex(rp), allocatable :: Aij(:, :), Aji(:, :), tjd(:, :, :)
+      complex(rp), allocatable :: Aij(:, :), Aji(:, :), ti(:, :, :), tjd(:, :, :)
       complex(rp) :: c(3, 3)
       integer :: k, l, m, nv, nb_ij, nenergy
 
       nenergy = size(this%en%ene)
       nb_ij = size(this%green%gij, 1)
       allocate (Aij(nb_ij, nb_ij), Aji(nb_ij, nb_ij))
-      call damping_setup(this, i, j, tjd, pair(19))
+      call damping_setup(this, i, pair(19))
       do nv = 1, nenergy
+         call pair_vertices(this, i, j, this%en%ene(nv), bnf, ti, tjd)
          ! Anti-Hermitian parts of the intersite Green functions (times 2i)
          Aij = this%green%gij(:, :, nv, slot) - transpose(conjg(this%green%gji(:, :, nv, slot)))
          Aji = this%green%gji(:, :, nv, slot) - transpose(conjg(this%green%gij(:, :, nv, slot)))
-         c = torque_trace(this%hamiltonian%tmat(:, :, :, this%lattice%iz(i)), Aij, tjd, Aji)
+         c = torque_trace(ti, Aij, tjd, Aji)
          m = 0
          do k = 1, 3
             do l = 1, 3
@@ -686,31 +689,30 @@ contains
    end subroutine damping_pair
 
    !> Torque-correlation damping tensor of pair (i, j) at E_F from the point values of G_ij, G_ji (moment space).
-   subroutine damping_point_pair(this, i, j, gij0, gji0, pair)
+   subroutine damping_point_pair(this, i, j, bnf, gij0, gji0, pair)
       class(exchange) :: this
       integer, intent(in) :: i, j
+      logical, intent(in) :: bnf
       complex(rp), intent(in) :: gij0(:, :), gji0(:, :)
       real(rp), intent(out) :: pair(19)
-      complex(rp), allocatable :: tjd(:, :, :)
+      complex(rp), allocatable :: ti(:, :, :), tjd(:, :, :)
       complex(rp) :: c(3, 3)
 
-      call damping_setup(this, i, j, tjd, pair(19))
-      c = torque_trace(this%hamiltonian%tmat(:, :, :, this%lattice%iz(i)), gij0 - transpose(conjg(gji0)), tjd, &
-                       gji0 - transpose(conjg(gij0)))
+      call damping_setup(this, i, pair(19))
+      call pair_vertices(this, i, j, this%en%fermi, bnf, ti, tjd)
+      c = torque_trace(ti, gij0 - transpose(conjg(gji0)), tjd, gji0 - transpose(conjg(gij0)))
       pair(1:9) = real(reshape(transpose(c), [9]), rp)
       pair(10:18) = aimag(reshape(transpose(c), [9]))
    end subroutine damping_point_pair
 
-   !> (T_j^mu)^dagger (nb, nb, 3) and the damping prefactor -(1/4) 2/(pi m_spin) of atom i.
-   subroutine damping_setup(this, i, j, tjd, prefactor)
+   !> The damping prefactor -(1/4) 2/(pi m_spin) of atom i.
+   subroutine damping_setup(this, i, prefactor)
       class(exchange) :: this
-      integer, intent(in) :: i, j
-      complex(rp), allocatable, intent(out) :: tjd(:, :, :)
+      integer, intent(in) :: i
       real(rp), intent(out) :: prefactor
-      integer :: k, l
+      integer :: k
       real(rp) :: spin_i
 
-      allocate (tjd(size(this%green%gij, 1), size(this%green%gij, 1), 3))
       ! Spin magnetic moment of atom i
       spin_i = 0.0_rp
       do k = 0, this%symbolic_atom(this%lattice%iz(i))%potential%lmax
@@ -718,17 +720,58 @@ contains
                   this%symbolic_atom(this%lattice%iz(i))%potential%ql(1, k, 2)
       end do
       prefactor = (-0.25_rp)*(2.0_rp/(pi*spin_i))
+   end subroutine damping_setup
+
+   !> Vertices of pair (i, j) at energy e: ti = T_i and tjd = (T_j)^dagger, (nb, nb, 3). Default: the SOC torque
+   !> T = [sigma, H_so] (tmat, e unused). bnf: T = delta(e) sigma (Bhattacharjee, Nordstrom, Fransson, PRL 108, 057204
+   !> (2012), J -> delta), which is Hermitian, so tjd = T_j.
+   subroutine pair_vertices(this, i, j, e, bnf, ti, tjd)
+      class(exchange) :: this
+      integer, intent(in) :: i, j
+      real(rp), intent(in) :: e
+      logical, intent(in) :: bnf
+      complex(rp), allocatable, intent(out) :: ti(:, :, :), tjd(:, :, :)
+      integer :: l
+
+      if (bnf) then
+         ti = exchange_vertex(this, i, e)
+         tjd = exchange_vertex(this, j, e)
+         return
+      end if
+      ti = this%hamiltonian%tmat(:, :, :, this%lattice%iz(i))
+      allocate (tjd(size(ti, 1), size(ti, 2), 3))
       do l = 1, 3
          tjd(:, :, l) = transpose(conjg(this%hamiltonian%tmat(:, :, l, this%lattice%iz(j))))
       end do
-   end subroutine damping_setup
+   end subroutine pair_vertices
 
-   subroutine damping_finalize(this, pair, total_damping, ief, moments)
+   !> delta_i(e) sigma^mu (mu = x, y, z) of cluster atom i in the spin-orbital basis (spin down from nb/2 + 1), with
+   !> delta_i the exchange splitting of the J_ij kernels (d_matrix, or onsite_exchange_delta with exchange_delta = 'onsite').
+   function exchange_vertex(this, i, e) result(v)
+      class(exchange) :: this
+      integer, intent(in) :: i
+      real(rp), intent(in) :: e
+      complex(rp), allocatable :: v(:, :, :), d(:, :)
+      integer :: n
+
+      n = size(this%green%gij, 1)/2
+      allocate (v(2*n, 2*n, 3), d(n, n), source=czero)
+      if (this%use_onsite_delta) then
+         d(1:9, 1:9) = onsite_exchange_delta(this, i)
+      else
+         call this%symbolic_atom(this%lattice%iz(i))%d_matrix(d, e)
+      end if
+      v(1:n, n + 1:, 1) = d; v(n + 1:, 1:n, 1) = d
+      v(1:n, n + 1:, 2) = -i_unit*d; v(n + 1:, 1:n, 2) = i_unit*d
+      v(1:n, 1:n, 3) = d; v(n + 1:, n + 1:, 3) = -d
+   end function exchange_vertex
+
+   subroutine damping_finalize(this, pair, total_damping, ief, moments, bnf)
       use mpi_mod
       class(exchange) :: this
       real(rp), intent(inout) :: pair(:, :), total_damping(:, :)
       integer, intent(in) :: ief
-      logical, intent(in) :: moments
+      logical, intent(in) :: moments, bnf
       integer :: i, j, njij_glob, nv, nenergy, unit_e, unit_p
       real(rp) :: factor, distance_alat, alpha(3, 3), mhat(3)
 
@@ -741,8 +784,13 @@ contains
       if (rank == 0) then
          if (.not. moments) open (newunit=unit_e, FILE='damping-energy.out', STATUS='replace', ACTION='write')
          open (newunit=unit_p, FILE='alldampings.out', STATUS='replace', ACTION='write')
-         write (unit_p, '(A)') '#     i      j  alpha: xx xy xz yx yy yz zx zy zz transverse (dimensionless)'// &
-            '  dist rij=ri-rj (alat)'
+         if (bnf) then
+            write (unit_p, '(A)') '#     i      j  alpha: xx xy xz yx yy yz zx zy zz transverse (dimensionless)'// &
+               "  dist rij=ri-rj (alat)  damping_model = 'bnf'"
+         else
+            write (unit_p, '(A)') '#     i      j  alpha: xx xy xz yx yy yz zx zy zz transverse (dimensionless)'// &
+               '  dist rij=ri-rj (alat)'
+         end if
          if (moments) then
             write (*, *) 'Fermi energy used = ', this%en%fermi
          else
@@ -790,10 +838,10 @@ contains
    !> The following calculation works better with hoh.
    !> Implemented by Ivan Miranda on 22.11.2023
    !---------------------------------------------------------------------------
-   function inertia_ready(this, step_size, moments) result(ready)
+   function inertia_ready(this, step_size, moments, bnf) result(ready)
       class(exchange) :: this
       real(rp), intent(out) :: step_size
-      logical, intent(in) :: moments
+      logical, intent(in) :: moments, bnf
       logical :: ready
       integer :: nenergy
 
@@ -808,6 +856,11 @@ contains
          return
       end if
       nenergy = size(this%en%ene)
+      if (moments .and. bnf) then
+         call g_logger%warning("calculate_moment_of_inertia: damping_model = 'bnf' needs the energy mesh "// &
+                               "(exchange_integration /= 'moments'); skipped.", __FILE__, __LINE__)
+         return
+      end if
       if (moments) then
          call this%hamiltonian%torque_operator_collinear()
          ready = .true.
@@ -828,22 +881,25 @@ contains
 
    !> Raw inertia kernel of pair (i, j) read from Green-function slot `slot`: pair(1:9) Re and pair(10:18) Im at energy index ief,
    !> pair_b the Bij(1, 1) trace and its second derivative, contrib(:, nv) the energy-resolved real part.
-   subroutine inertia_pair(this, slot, i, j, ief, step_size, pair, pair_b, contrib)
+   !> bnf: vertex delta(E) sigma of pair_vertices and PRL 108, 057204 Eq. (14) with J -> delta,
+   !> I = (1/2 pi) int f Tr[V a V r'' + V r'' V a] dE = (1/8 pi) int f Im c dE (a = A/2i, r'' = B''/2): pair(1:9) that
+   !> integral, pair(10:18) the same integral of Re c (zero up to rounding), contrib(:, nv) the integrand Im c/8 pi.
+   subroutine inertia_pair(this, slot, i, j, ief, step_size, bnf, pair, pair_b, contrib)
       class(exchange) :: this
       integer, intent(in) :: slot, i, j, ief
       real(rp), intent(in) :: step_size
+      logical, intent(in) :: bnf
       real(rp), intent(out) :: pair(18), pair_b(:, :), contrib(:, :)
       complex(rp), allocatable :: Aij(:, :, :), Aji(:, :, :), Bij(:, :, :), Bji(:, :, :)
       complex(rp), allocatable :: sBij(:, :, :), sBji(:, :, :)
-      complex(rp), allocatable :: tjd(:, :, :)
-      complex(rp) :: c(3, 3)
-      integer :: k, l, m, nv, nenergy, nb_ij
+      complex(rp), allocatable :: ti(:, :, :), tjd(:, :, :), ck(:, :)
+      type(energy_nodes) :: nodes
+      integer :: k, l, nv, nenergy, nb_ij
 
       nenergy = size(this%en%ene)
       nb_ij = size(this%green%gij, 1)
       allocate (Aij(nb_ij, nb_ij, nenergy), Aji(nb_ij, nb_ij, nenergy), Bij(nb_ij, nb_ij, nenergy), Bji(nb_ij, nb_ij, nenergy))
-      allocate (sBij(nb_ij, nb_ij, nenergy), sBji(nb_ij, nb_ij, nenergy))
-      allocate (tjd(nb_ij, nb_ij, 3))
+      allocate (sBij(nb_ij, nb_ij, nenergy), sBji(nb_ij, nb_ij, nenergy), ck(9, nenergy))
 
       do nv = 1, nenergy
          Aij(:, :, nv) = this%green%gij(:, :, nv, slot) - transpose(conjg(this%green%gji(:, :, nv, slot)))
@@ -863,24 +919,24 @@ contains
 
       pair_b(1, :) = real(Bij(1, 1, :)); pair_b(2, :) = real(sBij(1, 1, :))
       pair_b(3, :) = aimag(Bij(1, 1, :)); pair_b(4, :) = aimag(sBij(1, 1, :))
-      do l = 1, 3
-         tjd(:, :, l) = transpose(conjg(this%hamiltonian%tmat(:, :, l, this%lattice%iz(j))))
-      end do
+      ! ck(m, nv) = c(k, l) at energy nv, m = 3 (k - 1) + l
       do nv = 1, nenergy
-         c = torque_trace(this%hamiltonian%tmat(:, :, :, this%lattice%iz(i)), Aij(:, :, nv), tjd, sBji(:, :, nv)) + &
-             torque_trace(this%hamiltonian%tmat(:, :, :, this%lattice%iz(i)), sBij(:, :, nv), tjd, Aji(:, :, nv))
-         m = 0
-         do k = 1, 3
-            do l = 1, 3
-               m = m + 1
-               contrib(m, nv) = real(c(k, l), rp)
-               if (nv == ief) then
-                  pair(m) = real(c(k, l), rp)
-                  pair(9 + m) = aimag(c(k, l))
-               end if
-            end do
-         end do
+         call pair_vertices(this, i, j, this%en%ene(nv), bnf, ti, tjd)
+         ck(:, nv) = reshape(transpose(torque_trace(ti, Aij(:, :, nv), tjd, sBji(:, :, nv)) + &
+                                       torque_trace(ti, sBij(:, :, nv), tjd, Aji(:, :, nv))), [9])
       end do
+      if (bnf) then
+         nodes = real_mesh_nodes(this)
+         contrib = aimag(ck)/(8.0_rp*pi)
+         do k = 1, 9
+            call nodes%integrate(contrib(k, :), pair(k))
+            call nodes%integrate(real(ck(k, :), rp)/(8.0_rp*pi), pair(9 + k))
+         end do
+      else
+         contrib = real(ck, rp)
+         pair(1:9) = real(ck(:, ief), rp)
+         pair(10:18) = aimag(ck(:, ief))
+      end if
    end subroutine inertia_pair
 
    !> Raw inertia kernel of pair (i, j) at E_F from the point values of G and d2G/dE2 (moment space).
@@ -889,25 +945,24 @@ contains
       integer, intent(in) :: i, j
       complex(rp), intent(in) :: gij0(:, :), gji0(:, :), gij2(:, :), gji2(:, :)
       real(rp), intent(out) :: pair(18)
-      complex(rp), allocatable :: tjd(:, :, :)
+      complex(rp), allocatable :: ti(:, :, :), tjd(:, :, :)
       complex(rp) :: c(3, 3), Aij(size(gij0, 1), size(gij0, 1)), Aji(size(gij0, 1), size(gij0, 1))
-      real(rp) :: unused
 
-      call damping_setup(this, i, j, tjd, unused)
+      call pair_vertices(this, i, j, this%en%fermi, .false., ti, tjd)
       Aij = gij0 - transpose(conjg(gji0))
       Aji = gji0 - transpose(conjg(gij0))
-      c = torque_trace(this%hamiltonian%tmat(:, :, :, this%lattice%iz(i)), Aij, tjd, gji2 + transpose(conjg(gij2))) + &
-          torque_trace(this%hamiltonian%tmat(:, :, :, this%lattice%iz(i)), gij2 + transpose(conjg(gji2)), tjd, Aji)
+      c = torque_trace(ti, Aij, tjd, gji2 + transpose(conjg(gij2))) + &
+          torque_trace(ti, gij2 + transpose(conjg(gji2)), tjd, Aji)
       pair(1:9) = real(reshape(transpose(c), [9]), rp)
       pair(10:18) = aimag(reshape(transpose(c), [9]))
    end subroutine inertia_point_pair
 
-   subroutine inertia_finalize(this, pair, pair_b, total_inertia, ief, moments)
+   subroutine inertia_finalize(this, pair, pair_b, total_inertia, ief, moments, bnf)
       use mpi_mod
       class(exchange) :: this
       real(rp), intent(inout) :: pair(:, :), pair_b(:, :, :), total_inertia(:, :)
       integer, intent(in) :: ief
-      logical, intent(in) :: moments
+      logical, intent(in) :: moments, bnf
       integer :: i, j, njij_glob, nv, nenergy, u_re, u_im, u_e, u_p
       real(rp) :: distance_alat
 
@@ -926,9 +981,18 @@ contains
             open (newunit=u_e, FILE='inertia-energy.out', STATUS='replace', ACTION='write')
             write (u_re, '(A)') '# i j E Re(Bij_11) Re(d2Bij_11/dE2)'
             write (u_im, '(A)') '# i j E Im(Bij_11) Im(d2Bij_11/dE2)'
-            write (u_e, '(A)') '# E-Ef total raw inertia kernel: 9 real components'
+            if (bnf) then
+               write (u_e, '(A)') "# E-Ef (Ry)  damping_model = 'bnf' summed integrand Im c/8pi without f: 9 components (Ry^-2)"
+            else
+               write (u_e, '(A)') '# E-Ef total raw inertia kernel: 9 real components'
+            end if
          end if
-         write (u_p, '(A)') '# i j 9 real components 9 imaginary components distance'
+         if (bnf) then
+            write (u_p, '(A)') "# i j  damping_model = 'bnf' inertia int f Im c/8pi dE: xx..zz (Ry^-1)"// &
+               '  int f Re c/8pi dE: xx..zz (Ry^-1, zero up to rounding)  distance (alat)'
+         else
+            write (u_p, '(A)') '# i j 9 real components 9 imaginary components distance'
+         end if
          do njij_glob = 1, this%lattice%njij
             i = this%lattice%ijpair(njij_glob, 1)
             j = this%lattice%ijpair(njij_glob, 2)
@@ -940,7 +1004,12 @@ contains
             end if
             distance_alat = norm2(this%lattice%cr(:, i) - this%lattice%cr(:, j))
             write (u_p, '(2I7,18ES18.8,F12.6)') i, j, pair(:, njij_glob), distance_alat
-            write (*, '(A,I6,A,I6,A,ES14.6)') 'Raw inertia kernel pair ', i, ' and ', j, ' at Ef = ', merge(this%en%fermi, this%en%ene(ief), moments)
+            if (bnf) then
+               write (*, '(A,I6,A,I6,A)') 'BNF inertia pair ', i, ' and ', j, ' (Ry^-1)'
+            else
+               write (*, '(A,I6,A,I6,A,ES14.6)') 'Raw inertia kernel pair ', i, ' and ', j, ' at Ef = ', &
+                  merge(this%en%fermi, this%en%ene(ief), moments)
+            end if
             write (*, '(3ES14.6)') pair(1:3, njij_glob)
             write (*, '(3ES14.6)') pair(4:6, njij_glob)
             write (*, '(3ES14.6)') pair(7:9, njij_glob)

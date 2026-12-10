@@ -111,6 +111,10 @@ module calculation_mod
       !> override its green_backend with this key.
       character(len=sl) :: gf_route, exchange_delta
 
+      !> Model of do_damping and do_inertia: 'soc_torque' (default, vertex T = [sigma, H_so]) or 'bnf'
+      !> (Bhattacharjee, Nordstrom, Fransson, PRL 108, 057204 (2012): vertex delta*sigma, inertia over the occupied states).
+      character(len=sl) :: damping_model
+
       !> Gilbert-damping switch for the exchange post-processing (B5.3).
       !> When .true., `post_processing_exchange` also evaluates the pairwise (on-site and nonlocal)
       !> Kamberský torque-correlation Gilbert damping (`damping_pair`)
@@ -319,6 +323,7 @@ contains
       post_processing = this%post_processing(:len(post_processing))
       gf_route = this%gf_route(:len(gf_route))
       exchange_delta = this%exchange_delta
+      damping_model = this%damping_model
       do_damping = this%do_damping
       do_inertia = this%do_inertia
       do_chi0 = this%do_chi0
@@ -365,6 +370,9 @@ contains
          call g_logger%fatal("exchange_delta='onsite' requires exchange_import.", __FILE__, __LINE__)
       this%gf_route = gf_route
       this%exchange_delta = exchange_delta
+      if (damping_model /= 'soc_torque' .and. damping_model /= 'bnf') &
+         call g_logger%fatal("damping_model must be 'soc_torque' or 'bnf'.", __FILE__, __LINE__)
+      this%damping_model = damping_model
       this%do_damping = do_damping
       this%do_inertia = do_inertia
       this%do_chi0 = do_chi0
@@ -905,7 +913,7 @@ contains
       ! in the potential (xi_p/xi_d); the k-space routes additionally need
       ! kspace_ham_order=’second’.
       call exchange_obj%calculate_pairwise(stream, (lattice_obj%njij .ne. 0) .and. (lattice_obj%njijk .eq. 0), &
-                                           this%do_damping, this%do_inertia, this%do_chi0)
+                                           this%do_damping, this%do_inertia, this%do_chi0, this%damping_model == 'bnf')
    end subroutine post_processing_exchange
 
 
@@ -1835,6 +1843,7 @@ contains
       this%post_processing = 'none'
       this%gf_route = 'recursion'
       this%exchange_delta = 'lmto'
+      this%damping_model = 'soc_torque'
       this%do_damping = .false.
       this%do_inertia = .false.
       this%do_chi0 = .false.

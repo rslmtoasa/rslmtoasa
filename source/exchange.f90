@@ -115,9 +115,9 @@ module exchange_mod
    end interface exchange
 
    interface
-      module subroutine calculate_pairwise(this, stream, do_exchange, do_damping, do_inertia, do_chi0)
+      module subroutine calculate_pairwise(this, stream, do_exchange, do_damping, do_inertia, do_chi0, bnf)
          class(exchange) :: this
-         logical, intent(in) :: stream, do_exchange, do_damping, do_inertia, do_chi0
+         logical, intent(in) :: stream, do_exchange, do_damping, do_inertia, do_chi0, bnf
       end subroutine calculate_pairwise
    end interface
 
