@@ -226,3 +226,28 @@ Prefer the Chebyshev one-shot route (`recur = 'chebyshev'`, `intersite_mode = 'o
 converged for the quantity (J of bcc Fe: 0.7517 mRy at lld 100 against 0.7181 with block lld 20; `tests/KNOWN_ISSUES.md`
 has the depth dependence). The CUDA plugin runs the same Chebyshev recursion on `hall`/`ee` and needs no change for
 this workflow; it was not run here (no GPU).
+
+## 8. Measured bcc Fe numbers (2026-12-11, `tests/validation/val_slc_fe.py`)
+
+Converged bulk hosts (nsp = 2, block, lld 20, legacy): E_F -0.069559 Ry (hoh F), -0.085291 Ry (hoh T). Fe at the
+origin displaced along x by u = +-0.01 alat; bond (1,1,1)/2; Gamma^{xx,x}_{iji} = (T_xx(+u) - T_xx(-u))/(2 u alat).
+
+| quantity | hoh F | hoh T |
+|---|---|---|
+| J1(u = 0), mRy | 0.704457 | 1.256180 |
+| sECA Gamma^{xx,x}, mRy/A (block) | +0.511355 | +2.017201 |
+| bond (-1,1,1)/2, mRy/A | -0.511354 | -2.020675 |
+| \|dJ(+u) + dJ(-u)\| / \|dJ(+u)\| at u = 0.01 alat | 0.295 | 0.019 |
+| ECA Gamma^{xx,x} (origin + 8 neighbours self-consistent, 40 steps), mRy/A | +0.689984 | +2.260730 |
+| (ECA - sECA) / sECA | +34.9 % | +12.1 % |
+| ECA u = 0 against sECA u = 0, J1, mRy | -1.2e-5 | |
+
+- Miranda et al. report about 1.9 mRy/A for this Gamma (Fig. 2b) and 3-5 % between ECA and sECA. With these settings
+  hoh T gives 2.02 mRy/A; the ECA-sECA difference measured here is larger and was not analysed (the ECA runs end with
+  the strict SCF criterion unmet, with the moment of the displaced site changing by 1e-6 over the last steps).
+- sECA hoh F on the Chebyshev one-shot route (lld 100): +0.383576 mRy/A (block lld 20: +0.511355); the recursion depth
+  is not converged for this quantity in either run.
+- Local region: Gamma (hoh F) is +0.511355 mRy/A at local_radius 4.194044 (minimum), 4.694044 and 5.194044 alat.
+- Moriya (nsp = 4, axis z, sECA, Chebyshev): D^z of bond (1,1,1)/2 is +3.3e-8 mRy for u along z and -1.104e-3 mRy for u
+  along x.
+
