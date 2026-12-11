@@ -73,7 +73,9 @@ Backends: legacy (`site_sbar_legacy`, one MICHA solve per local site, R_strux = 
 impurity in a bulk host (`site_sbar_strux`: one finite solve per local site of radius sqrt(max(strux_solve_scale, 1) r2),
 members in the order of the periodic prototype solve, species of the primitive basis site). With strux_lib the site
 blocks match the prototype to 1.2e-12 (the periodic solve symmetrizes S_ij with S_ji^T, the single-centre solve does not)
-and J to 1.5e-12 mRy; strux_lib with a surface host stops with a fatal.
+and J to 1.5e-12 mRy (r2 = 9). With r2 = 7 the difference is 1.3e-8 and the Hermiticity residual 8e-10 Ry, so the run
+stops at the default `herm_tol` (`tests/KNOWN_ISSUES.md`); legacy is round-off on both. strux_lib with a surface host
+stops with a fatal.
 
 ## 3. Exchange in impurity mode on a bulk host
 

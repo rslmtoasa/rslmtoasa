@@ -374,6 +374,11 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Measured:** the periodic solve averages S_ij and S_ji^T (`symstr`); the source-only finite solve does not (asymmetry 2.4e-12 here).
 - **Not checked:** the order dependence of the surface / crystal_sym = 'file' local path, and `screening = 'fitted'`, where the local solve
   passes `hcr` and the periodic one does not.
+- **Measured 2026-12-11 (smaller deck of `tests/slc`, r2 = 7, ct = 2.65, no displacement):** `local_strux = 'site'` with strux_lib gives
+  max |sbar_site - sbar_prototype| 1.3e-8 and a Hermiticity residual of 8.0e-10 (local block) and 4.0e-10 Ry (local-bulk boundary), so the run
+  stops at `herm_tol = 1e-10`; at r2 = 9 the same quantities are 1.2e-12 and 1.5e-13. Legacy gives 7.6e-15 and 3.3e-13 on both decks.
+- **Proposal, not started:** symmetrize the strux_lib site blocks of local-local pairs (S_ij and S_ji^T, as `symstr` does for the periodic
+  solve) and copy the prototype block for local sites with no displaced site within the solve radius (about 40 lines).
 
 ### Exchange tensor: absolute DM sign and the factor of A not checked against an independent calculation — 2026-12-10
 - **Convention chosen (owner, 2026-12-10):** `jtens.out` and the stdout tensor use T = J 1 + A + S(D), S(D)_ab = -eps_abc D_c, so that

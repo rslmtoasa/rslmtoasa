@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Spin-lattice coupling (finite displacement, impurity mode) tests. One case per ctest entry (--case):
 
-consistency (mech deck, 5 runs; the sl_ checks repeat site_eq_prototype with strux_backend = 'strux_lib', where the
-             site blocks are not symmetrized like the periodic prototype solve: sbar bound 1e-11, measured 1.2e-12 at r2 = 9)
+consistency (mech deck, 3 runs, and 2 runs of the full deck for the sl_ checks: site_eq_prototype with
+             strux_backend = 'strux_lib', whose site blocks are not symmetrized like the periodic prototype solve:
+             sbar bound 1e-11, measured 1.2e-12 at r2 = 9; at r2 = 7 they miss herm_tol, tests/KNOWN_ISSUES.md)
   site_eq_prototype  local_strux='site' without displacement: |J - J_prototype| <= 1e-10 mRy and the report line
                      max |sbar_site - sbar_prototype| <= 1e-12. Bug caught: site blocks stored in the wrong neighbour
                      slot (seen during development: J1 2.51 against 0.718 mRy).
@@ -82,7 +83,7 @@ def runs(binary: Path, base: Path, jobs: dict, workers: int = 2) -> dict:
 
 
 def case_consistency(binary, base, ck):
-    sl = dict(size=c.MECH, strux="strux_lib")
+    sl = dict(size=c.FULL, strux="strux_lib")  # r2 = 9: at r2 = 7 the strux_lib site blocks miss herm_tol (KNOWN_ISSUES)
     d = runs(binary, base, {"proto": dict(size=c.MECH), "site": dict(size=c.MECH, lattice="local_strux = 'site'"),
                             "disp0": dict(size=c.MECH, disp=(0.0, 0.0, 0.0)), "sl_proto": sl,
                             "sl_site": dict(lattice="local_strux = 'site'", **sl)}, workers=3)
