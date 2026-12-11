@@ -11,7 +11,7 @@ Miranda et al., Phys. Rev. Materials 9, 024409 (2025). Prints values; fails only
    (R0 = R_strux + R_hop).
 4. Moriya, nsp = 4, spin axis z, sECA on the Chebyshev one-shot route (lld 100): D^z of bond (1,1,1)/2 for u = 0.01
    alat along z and along x. Also Gamma^{xx,x} of bond (1,1,1)/2 on that route (hoh = F).
-5. sECA against ECA (hoh = F): ECA = impurity SCF of the origin and its eight first neighbours (inclu) with the
+5. sECA against ECA (hoh = F and T): ECA = impurity SCF of the origin and its eight first neighbours (inclu) with the
    displaced geometry, 40 steps, host E_F fixed; Gamma^{xx,x} of bond (1,1,1)/2 from both, and ECA at u = 0 against
    sECA at u = 0.
 
@@ -90,10 +90,11 @@ def main() -> int:
         jobs[f"seca_cheb_{s}"] = dict(pairs=pairs, disp=(u, 0, 0), control=cheb_seca, **cheb, **host["F"])
     for s, v in (("z", (0, 0, U)), ("x", (U, 0, 0))):
         jobs[f"moriya_{s}"] = dict(pairs=pairs, disp=v, control=cheb_seca, nsp=4, **cheb, **host["F"])
-    eca = dict(inclu=[(0.0, 0.0, 0.0), *NN8], calc="pre_processing = 'newclubulk'\npost_processing = 'exchange'",
-               nstep=40, control="slc_mode = 'eca'", **{k: v for k, v in host["F"].items()})
-    for s, u in (("p", U), ("m", -U), ("0", 0.0)):
-        jobs[f"eca_{s}"] = dict(pairs=pairs, disp=(u, 0, 0), **eca)
+    for h in ham:
+        eca = dict(inclu=[(0.0, 0.0, 0.0), *NN8], calc="pre_processing = 'newclubulk'\npost_processing = 'exchange'",
+                   nstep=40, control="slc_mode = 'eca'", **host[h])
+        for s, u in (("p", U), ("m", -U), ("0", 0.0)):
+            jobs[f"eca_hoh{h}_{s}"] = dict(pairs=pairs, disp=(u, 0, 0), **eca)
     d = run_all(binary, base, jobs, w)
 
     print("\n| quantity | measured | note |\n|---|---|---|")
@@ -111,10 +112,11 @@ def main() -> int:
         print(f"| local_radius R0+{dr}: Gamma | {gamma(d[f'seca_{k}_p'], d[f'seca_{k}_m']):+.6f} mRy/A | hoh F |")
     for s in "zx":
         print(f"| Moriya nsp=4 u || {s}: D^z bond {B1} | {c.jtens(d[f'moriya_{s}'])[0, 29]:+.3e} mRy | sECA, Chebyshev |")
-    gs, ge = gamma(d["seca_hohF_p"], d["seca_hohF_m"]), gamma(d["eca_p"], d["eca_m"])
-    print(f"| ECA Gamma bond {B1} | {ge:+.6f} mRy/A | sECA {gs:+.6f}, (ECA - sECA)/sECA = {(ge - gs) / gs:+.3%} |")
-    print(f"| ECA u=0 against sECA u=0, J1 | {c.jtens(d['eca_0'])[0, 26] - c.jtens(d['seca_hohF_0'])[0, 26]:+.3e} mRy | "
-          f"40 SCF steps |")
+    for h in ham:
+        gs, ge = gamma(d[f"seca_hoh{h}_p"], d[f"seca_hoh{h}_m"]), gamma(d[f"eca_hoh{h}_p"], d[f"eca_hoh{h}_m"])
+        print(f"| ECA hoh={h} Gamma bond {B1} | {ge:+.6f} mRy/A | sECA {gs:+.6f}, (ECA - sECA)/sECA = {(ge - gs) / gs:+.3%} |")
+        dj0 = c.jtens(d[f"eca_hoh{h}_0"])[0, 26] - c.jtens(d[f"seca_hoh{h}_0"])[0, 26]
+        print(f"| ECA hoh={h} u=0 against sECA u=0, J1 | {dj0:+.3e} mRy | 40 SCF steps |")
     return 0
 
 
