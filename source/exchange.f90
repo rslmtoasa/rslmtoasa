@@ -1451,7 +1451,7 @@ contains
       end do
       write (u, '(i8,2i8,2i6,12es24.16,9es24.16,es24.16,3es24.16,9es24.16)') ipair, i, j, &
          this%lattice%iz(i), this%lattice%iz(j), this%lattice%cr(:, i), this%lattice%cr(:, j), &
-         this%lattice%cr(:, i), this%lattice%cr(:, j), ((t(k, l), l=1, 3), k=1, 3), this%jij, d, ((a(k, l), l=1, 3), k=1, 3)
+         this%lattice%cr_eq(:, i), this%lattice%cr_eq(:, j), ((t(k, l), l=1, 3), k=1, 3), this%jij, d, ((a(k, l), l=1, 3), k=1, 3)
    end subroutine write_jtens_row
 
    !> Full star expansion of the pair_unique list, one row per member pair of every star: J, D' = Rt D, A' = Rt A Rt^T

@@ -15,6 +15,9 @@ smooth (mech deck on the Chebyshev one-shot route, lld 60, 7 runs, displacement 
                      function has e ~ u^2, ratio 4). Bug caught: a jump of J at u != 0 (ratio near 1).
   slope_continuity   (J(u) - J(-u))/2u at u = 1e-5 and 1e-3 agree within 1 %. Bug caught: a change of neighbour lists or
                      cluster with the displacement (a discontinuity at small u).
+  positions          jtens.out of the run displaced by 1e-3 alat: r_i (cols 6-8) is the displaced position, r_i_eq
+                     (12-14) the origin, r_j = r_j_eq = the input bond (1e-12). Bug caught: equilibrium columns written
+                     from the actual positions (found by RS-utils, fixed 2026-12-11).
   hermiticity        the report.out residual max |H_ij - H_ji^+| of every displaced run is <= herm_tol (1e-10 Ry).
                      Bug caught: local and bulk rows built from different structure constants.
 guards (mech deck, short runs that stop at set-up)
@@ -104,6 +107,10 @@ def case_smooth(binary, base, ck):
     ck("even_scaling", 3.0 <= e2 / e1 <= 5.0, f"e(2e-3)/e(1e-3) = {e2 / e1:.4f} (in [3, 5]); e(1e-3) = {e1:.3e} mRy")
     s5, s3 = (j["p5"] - j["m5"]) / 2e-5, (j["p3"] - j["m3"]) / 2e-3
     ck("slope_continuity", abs(s5 - s3) <= 0.01 * abs(s3), f"slope 1e-5: {s5:.6f}, 1e-3: {s3:.6f} mRy/alat (1 %)")
+    r = c.jtens(d["p3"])[0]
+    ck("positions", np.allclose(r[5:8], [1e-3, 0, 0], atol=1e-12) and np.allclose(r[11:14], 0, atol=1e-12)
+       and np.allclose(r[8:11], r[14:17], atol=1e-12) and np.allclose(r[14:17], c.NN, atol=1e-12),
+       f"jtens.out r_i {r[5:8]}, r_i_eq {r[11:14]}, r_j {r[8:11]}, r_j_eq {r[14:17]} (displaced, equilibrium, input)")
     h = max(max(c.report_value(v, "slc max |H_ij - H_ji^+|")[:2]) for k, v in d.items() if k != "u0")
     ck("hermiticity", h <= HERM_TOL, f"max residual {h:.2e} Ry (<= {HERM_TOL})")
 
