@@ -44,12 +44,17 @@ module lattice_mod
    implicit none
 
    private
+   public :: report_line, report_slc_setup
 
    real(rp), parameter :: default_screening_alpha_values(4) = [0.3485_rp, 0.0530_rp, 0.0107_rp, 0.00674_rp]
    ! Exact l-resolved target used by the legacy MICHA/SHLDCH backend.
    ! Keep this separate from the newer strux default table: the legacy path
    ! has historically used distinct higher-channel values.
    real(rp), parameter :: legacy_micha_alpha(0:3) = [0.3485_rp, 0.05303_rp, 0.010714_rp, 0.00337_rp]
+   !> Capacity of the &lattice disp_site/disp_vec input arrays
+   integer, parameter :: max_disp = 64
+   !> Capacity of the &lattice pair_ri/pair_rj input arrays
+   integer, parameter :: max_pair_pos = 100000
 
    !> Module´s main structure
    type, public :: lattice
@@ -380,6 +385,27 @@ module lattice_mod
       !> Impurity number
       integer :: nclu
 
+      !> Number of displaced cluster sites (impurity mode, finite-displacement spin-lattice coupling)
+      integer :: ndisp
+      !> Equilibrium Cartesian position of each displaced site, alat units, matched to a cluster site to 1e-6 (ndisp, 3)
+      real(rp), dimension(:, :), allocatable :: disp_site
+      !> Cartesian displacement of each displaced site, alat units (ndisp, 3)
+      real(rp), dimension(:, :), allocatable :: disp_vec
+      !> Cluster index of each displaced site
+      integer, dimension(:), allocatable :: disp_idx
+      !> Equilibrium cluster positions (alat); cr holds the actual, possibly displaced, positions.
+      !> Neighbour lists are built from cr_eq, all geometry from cr.
+      real(rp), dimension(:, :), allocatable :: cr_eq
+      !> Structure constants of the local sites 1..nmax: 'prototype' (those of the bulk prototype num(ia)) or 'site'
+      !> (computed for every local site from its own, possibly displaced, environment)
+      character(len=16) :: local_strux
+      !> Radius (alat) of the local region 1..nmax around the impurity/displaced sites; 0 = not given
+      real(rp) :: local_radius
+      !> Fatal threshold (Ry) of the Hermiticity residual of the local and local-bulk boundary blocks
+      real(rp) :: herm_tol
+      !> Index of the sbar/sdot block used by cluster site ia: num(ia), or ntot + ia for a local site with local_strux = 'site'
+      integer, dimension(:), allocatable :: strux_id
+
       !> Clust variables from impurity
       real(rp), dimension(:, :), allocatable :: acr
 
@@ -392,6 +418,10 @@ module lattice_mod
       integer :: njij
       !> Radius (units of alat) of the generated pair list around each recursion atom; 0 reads njij and ijpair
       real(rp) :: pair_radius
+      !> Number of exchange pairs given by position (pair_ri, pair_rj); 0 reads njij and ijpair
+      integer :: npair_pos
+      !> Equilibrium Cartesian positions (alat) of the first and second site of each pair, matched to 1e-6 (npair_pos, 3)
+      real(rp), dimension(:, :), allocatable :: pair_ri, pair_rj
       !> Keep one pair per symmetry star of the generated list (nsp = 1)
       logical :: pair_unique
       !> Full generated pair list (all pairs inside pair_radius) when pair_unique is set
@@ -419,6 +449,8 @@ module lattice_mod
       procedure :: build_surf_full
       procedure :: build_interface_full
       procedure :: newclu
+      procedure :: safe_local_radius
+      procedure :: write_cluster_map
       procedure :: structb
       procedure :: atomlist
       procedure :: check_atoms_in_volume
@@ -670,6 +702,20 @@ module lattice_mod
       logical :: isopen
 
    end subroutine build_surf
+
+   !> @brief R_strux + R_hop (alat): screening-cluster radius of the structure constants plus the hopping range.
+   !> @details A displaced site changes the structure constants of every site within R_strux; those sites and their
+   !>          hopping neighbours must all be local (index <= nmax) for the local and bulk rows to stay Hermitian.
+   module function safe_local_radius(this) result(r)
+      class(lattice), intent(in) :: this
+      real(rp) :: r
+   end function safe_local_radius
+
+   !> @brief Write cluster_map.out: one row per cluster site with type, label, symbol, equilibrium and actual position
+   !>        and the inclu/local/displaced/site-strux flags.
+   module subroutine write_cluster_map(this)
+      class(lattice), intent(inout) :: this
+   end subroutine write_cluster_map
 
    !> @brief Build an impurity/local cluster from a bulk or surface host.
    !> @details Combines host cluster coordinates with impurity inclusions,
@@ -1564,5 +1610,28 @@ module lattice_mod
    end subroutine print_state_formatted
 
    end interface
+
+contains
+
+   !> @brief Log one line and append it to report.out (rank 0). Used by the spin-lattice coupling diagnostics.
+   subroutine report_line(line)
+      character(len=*), intent(in) :: line
+      integer :: u
+      if (rank /= 0) return
+      call g_logger%info(line, __FILE__, __LINE__)
+      open (newunit=u, file='report.out', position='append', action='write')
+      write (u, '(a)') line
+      close (u)
+   end subroutine report_line
+
+   !> @brief report.out line of the spin-lattice coupling setup: mode, frozen parameters, local structure constants
+   !>        and local region.
+   subroutine report_slc_setup(lat, frozen)
+      type(lattice), intent(in) :: lat
+      logical, intent(in) :: frozen
+      call report_line('slc_mode '//trim(lat%control%slc_mode)//' parameters_frozen '//merge('T', 'F', frozen)// &
+         ' local_strux '//trim(lat%local_strux)//' nmax '//int2str(lat%nmax)//' local_radius '// &
+         fmt('f12.6', lat%local_radius)//' alat ndisp '//int2str(lat%ndisp))
+   end subroutine report_slc_setup
 
 end module lattice_mod

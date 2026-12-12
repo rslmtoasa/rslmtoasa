@@ -77,6 +77,8 @@ contains
          route = 'I_bulk'
          if (lattice_obj%nlay > 0) route = 'I_surface'
       end if
+      ! An impurity in a bulk host has no surface to build: build_surf_full would read surftype = 'none' as numbers.
+      if (route == 'I' .and. trim(lattice_obj%surftype) == 'none') route = 'I_bulk'
       if (present(preprocessing_route)) then
          select case (trim(preprocessing_route))
          case ('bravais')
@@ -174,6 +176,9 @@ contains
          case ('I')
             call charge_obj%impmad()
             if (present(preprocessing_route) .or. effective_exchange) call charge_obj%get_charge_transf
+            if (control_obj%slc_mode == 'seca') call charge_obj%slc_madelung_shift()
+            if (control_obj%slc_mode /= 'none' .or. lattice_obj%local_strux == 'site') &
+               call report_slc_setup(lattice_obj, control_obj%slc_mode == 'seca')
          case ('L')
             ! B7.5: same Madelung matrices as ’S’ (no interfacemat exists, by
             ! design), plus the region reference charges and the genuinely

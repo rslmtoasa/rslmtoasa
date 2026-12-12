@@ -158,3 +158,10 @@ TransportOperatorSource,quick,regression;transport,0.41,unit core,tests;tests/re
 TransportRegression,standard,regression;transport,81.41,unit core,tests;tests/regression;tests/regression/test_hoh_transport.py;tests/regression/test_response_units.py;tests/regression/transport_driver.f90;tests/regression/response_units_driver.f90;CMakeLists.txt;cmake;source;example/transport
 TransportBackend,standard,regression;transport,134.75,unit core,tests;tests/regression;tests/regression/test_transport_backend.py;tests/postproc/cases/conductivity/fccPt;tests/postproc/cases/conductivity/fccPt/Pt.nml;tests/postproc/cases/conductivity/fccPt/input.nml
 SigmaGloc_bccFe,quick,functional;scf;sigma,5.70,SCF example,tests/sigma;tests/sigma/input.nml;tests/sigma/Fe.nml;tests/sigma/sigma.dat;tests/sigma/test_sigma_gloc.py
+SlcImpurity_consistency,standard,exchange;slc,110.00,unit core,tests;tests/slc;tests/slc/Fe.nml;tests/slc/slc_common.py;tests/slc/test_slc.py
+SlcImpurity_smooth,standard,exchange;slc,131.00,unit core,tests;tests/slc;tests/slc/Fe.nml;tests/slc/slc_common.py;tests/slc/test_slc.py
+SlcImpurity_guards,standard,exchange;slc,8.00,unit core,tests;tests/slc;tests/slc/Fe.nml;tests/slc/slc_common.py;tests/slc/test_slc.py
+SlcImpurity_bulk_equal,standard,exchange;slc,76.00,unit core,tests;tests/slc;tests/slc/Fe.nml;tests/slc/slc_common.py;tests/slc/test_slc.py
+SlcImpurity_rotation,standard,exchange;slc,123.00,unit core,tests;tests/slc;tests/slc/Fe.nml;tests/slc/slc_common.py;tests/slc/test_slc.py
+SlcImpurity_mpi,standard,exchange;slc;mpi,134.00,unit core,tests;tests/slc;tests/slc/Fe.nml;tests/slc/slc_common.py;tests/slc/test_slc.py
+ValSlcFe,validation,exchange;functional;slc,3600.00,validation,tests;tests/slc;tests/slc/Fe.nml;tests/slc/slc_common.py;tests/slc/test_slc.py;tests/validation;tests/validation/val_slc_fe.py

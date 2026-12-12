@@ -940,6 +940,30 @@ Transport and GPU options (&control, &conductivity)
      - ``.false.``
      - Start from the named elemental files even when a ``<element>_out.nml`` restart
        is present.
+   * - ``keep_input``
+     - logical
+     - ``.false.``
+     - The SCF never rewrites the input file. Without it, every SCF iteration rewrites the
+       ``fermi`` line of ``&energy`` in the input file (and strips leading blanks of all lines).
+       With it, the Fermi energy of the last iteration is written to ``fermi.out``
+       (``# fermi (Ry)`` header, one value in ``es24.16``).
+   * - ``slc_mode``
+     - character
+     - ``'none'``
+     - Finite-displacement spin-lattice coupling (impurity mode, ``calctype = 'I'`` only).
+       ``'seca'``: post-processing only (``pre_processing = 'none'``); the equilibrium parameters of all types are kept
+       (no SCF, no mixing, Fermi energy from ``&energy``), the structure constants come from the displaced geometry
+       (``&lattice ndisp``) and the Madelung potential of every ``inclu`` type is shifted by V(displaced) - V(equilibrium),
+       both from the equilibrium charges, before the Hamiltonian is built. ``'eca'``: the impurity SCF
+       (``pre_processing = 'newclubulk'``) of the ``inclu`` sites runs with the displaced geometry and Madelung matrix;
+       a displaced site that is not an ``inclu`` site keeps its host parameters (warning). Both write the mode lines and
+       the final status line to ``report.out``. See ``docs/slc_finite_displacement.md``.
+   * - ``strict_out_names``
+     - logical
+     - ``.false.``
+     - Output files are named after the element ``symbol`` of each type file, so two types with
+       the same symbol write the same ``<symbol>_out.nml`` and the last one wins. With
+       ``.true.`` this is fatal; otherwise a warning is logged.
    * - ``gpu_stochastic_block``
      - integer
      - 1

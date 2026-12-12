@@ -398,6 +398,29 @@ rarely set by hand. Where the code documents no further meaning, the table says 
      - Number of atom trios and the trios (i, j, k) for spin-lattice interactions.
    * - ``nclu``, ``inclu``
      - Number of impurity sites and their coordinates (impurity cluster build).
+   * - ``ndisp``, ``disp_site``, ``disp_vec``
+     - Impurity mode (``calctype = 'I'``) only. ``ndisp`` (integer, default 0, at most 64) sites are displaced:
+       ``disp_site(n, :)`` is the equilibrium Cartesian position (alat), matched to a cluster site to 1e-6 like
+       ``inclu``, and ``disp_vec(n, :)`` the Cartesian displacement (alat). A displaced site need not be an ``inclu``
+       site. Neighbour lists are built from the equilibrium positions, structure constants and the Madelung matrix
+       from the displaced ones; the atomic-sphere radii keep their equilibrium values. ``ndisp > 0`` sets
+       ``local_strux = 'site'``. See ``docs/slc_finite_displacement.md``.
+   * - ``local_strux``
+     - ``'prototype'`` (default): every local site 1..``nmax`` uses the structure constants of its bulk prototype.
+       ``'site'``: the structure constants of every local site are computed from its own, possibly displaced,
+       environment (legacy, or strux_lib for an impurity in a bulk host; extra storage norb^2 x nn x ``nmax`` complex, logged at start).
+   * - ``local_radius``
+     - Real (alat), default 0. With ``ndisp > 0`` or a value > 0, the local region 1..``nmax`` is the sphere of this
+       radius around every ``inclu`` and ``disp_site`` position (``inclu`` sites first). 0 with ``ndisp > 0`` takes
+       the smallest safe value, sqrt(9 r2) + max(sqrt(r2), ct) over alat; a smaller value with ``ndisp > 0`` is fatal.
+   * - ``npair_pos``, ``pair_ri``, ``pair_rj``
+     - Exchange pairs by position: ``npair_pos`` (integer, default 0, at most 100000) pairs with the equilibrium
+       Cartesian positions (alat) ``pair_ri(n, :)`` of site i and ``pair_rj(n, :)`` of site j, each matched to one
+       cluster site to 1e-6, so the list does not depend on the cluster order. Fatal together with ``njij``,
+       ``ijpair``, ``njijk`` or ``pair_radius``.
+   * - ``herm_tol``
+     - Real (Ry), default 1e-10. With ``local_strux = 'site'``, :math:`\max |H_{ij} - H_{ji}^\dagger|` over the local block and the
+       local-bulk boundary is written to ``report.out`` and is fatal above ``herm_tol``.
    * - ``acr``, ``reduced_acr``
      - Cluster bookkeeping from the impurity build; no further meaning documented in the code.
    * - ``surftype``

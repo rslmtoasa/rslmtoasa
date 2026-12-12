@@ -224,6 +224,20 @@ are not tracked here; see `docs/DECISIONS.md`.
   to 6e-6 Ry. Block recursion at `nsp = 4` breaks down at large lld (|m| 2.104, 2.087, 1.776 muB at lld 21, 31, 41), consistent with the lld <= 28
   bound in `docs/DECISIONS.md`; cause not diagnosed.
 
+- **Measured 2026-12-10 (exchange, bulk bcc Fe `tests/slc/Fe.nml`, block, lld 20, legacy strux):** at `nsp = 3` the first-neighbour J is
+  0.735156 mRy with the moments along x or y and 0.724121 along z (1.1e-2), and the symmetry-equivalent second-neighbour bonds (0,0,-1) and
+  (-1,0,0) differ by 2.2e-4 at axis z; at `nsp = 4` the tensor at axis z rotated onto axis x misses the axis-x tensor by up to 9.3e-3 mRy. The
+  Chebyshev one-shot route (moments, lld 100) gives J(x) = J(y) = J(z) to 6.7e-16 at `nsp = 3` and 7.5e-6 at `nsp = 4`, the size of its own
+  second-neighbour bond inequivalence within one run (7.6e-6). `sym_term = .true.` was not tried for the axis test.
+- **Measured 2026-12-10 (impurity, block, lld 20):** J of a displaced impurity jumps by about 3e-8 mRy between u = 0 and |u| >= 1e-7 alat
+  (finite-difference slopes at 1e-7 and 1e-6 alat scatter by 30 %), also with `sym_term = .true.`; the Chebyshev route is smooth to about 1e-13.
+  With the smaller deck of `tests/slc` (r2 = 7, lld 12) the jump is about 3e-5 mRy: e(u) = J(u) + J(-u) - 2 J(0) is -3.6e-5 at
+  u = 1e-3 and -4.3e-5 at 2e-3 alat (ratio 1.2 instead of 4); the same deck on the Chebyshev route (lld 60) gives the ratio 3.9999.
+  With `strux_backend = 'strux_lib'` and `local_strux = 'site'` (block, lld 20) the even offset at u = 1e-5 is +9.0e-8 (pair 1-2) against
+  about -1.6e-10 expected from the u = 1e-2 curvature. Displacements of 1e-9 and 1e-8 alat (legacy, block) follow the linear slope without a
+  jump, so u = 0 does not take a separate code path.
+  Not diagnosed; a threshold in the block terminator is a suspect. `docs/slc_finite_displacement.md` recommends the Chebyshev route.
+
 ### Chebyshev and block routes give different d moments and first-neighbour J on bcc Fe (`do_chi0`) — 2026-11-26
 - **Measured (bcc Fe `tests/postproc/cases/exchange/bccFe`, `nsp = 1`, `lld = 21`):** the d moment of the self pair from G_ii (coefficient basis, `m_d`
   of `chi0_types.dat`) is 1.80273 muB on the Chebyshev route (pairs and one-shot, energy mesh and moment space agree to 3e-11) and 2.19925 muB on the
@@ -347,6 +361,38 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Not checked:** the local branch of `structb_strux` (`source/lattice_strux.f90`) reads the species of each cluster atom from `this%izp(1:kk)`,
   which `build_surf_full` does not fill per cluster atom (`this%iz` holds the types). Single-species surface decks run; multi-element surfaces and
   interfaces were not run.
+
+### `strux_lib` with an impurity in a surface host (`calctype = 'I'`, `nlay > 0`) not checked — 2026-12-10
+- **Read, not run:** the bulk-host case was fixed (`lattice_strux.f90:317`): `newclu` sets `nbas` to the impurity shell count, which the
+  periodic `structb_strux` branch took as the primitive basis size (9 coincident sites at the origin for Fe in bcc Fe). The surface-host
+  route still takes that branch with `nbas` from `newclu`; no surface-impurity deck was run with `strux_lib`.
+
+### `strux_lib` screened constants depend on the member order of the solve cluster at 1e-9 — 2026-12-10
+- **Measured** (Fe in bcc Fe, `local_strux = 'site'`, r2 = 9, 259-site solve): the same finite solve with members ordered by cartesian
+  coordinate (as `structb_strux_local`) instead of the periodic `strux_pairs` order changed the (1,0,0) block by 8.6e-10 (max |S| 3.09),
+  other blocks by <= 4.5e-12; the site path now uses the periodic order (`lattice_strux.f90`, `skey`) and agrees to 1.2e-12.
+- **Measured:** the periodic solve averages S_ij and S_ji^T (`symstr`); the source-only finite solve does not (asymmetry 2.4e-12 here).
+- **Not checked:** the order dependence of the surface / crystal_sym = 'file' local path, and `screening = 'fitted'`, where the local solve
+  passes `hcr` and the periodic one does not.
+- **Measured 2026-12-11 (smaller deck of `tests/slc`, r2 = 7, ct = 2.65, no displacement):** `local_strux = 'site'` with strux_lib gives
+  max |sbar_site - sbar_prototype| 1.3e-8 and a Hermiticity residual of 8.0e-10 (local block) and 4.0e-10 Ry (local-bulk boundary), so the run
+  stops at `herm_tol = 1e-10`; at r2 = 9 the same quantities are 1.2e-12 and 1.5e-13. Legacy gives 7.6e-15 and 3.3e-13 on both decks.
+- **Proposal, not started:** symmetrize the strux_lib site blocks of local-local pairs (S_ij and S_ji^T, as `symstr` does for the periodic
+  solve) and copy the prototype block for local sites with no displaced site within the solve radius (about 40 lines).
+
+### Exchange tensor: absolute DM sign and the factor of A not checked against an independent calculation — 2026-12-10
+- **Convention chosen (owner, 2026-12-10):** `jtens.out` and the stdout tensor use T = J 1 + A + S(D), S(D)_ab = -eps_abc D_c, so that
+  H = -sum e_i.T.e_j has the DM term +D.(e_i x e_j), as in `docs/source/reference/exchange_module.rst`. Before, the stdout tensor had S(D)_ab = +eps_abc D_c.
+- **Read, not run:** expanding Tr_spin[sigma^a G_ij sigma^b G_ji] with G = G0 + G.sigma gives J delta_ab + eps_abc ReTr(a0 b_c - a_c b0) + (a_a b_b + a_b b_a),
+  a = Delta_i G_ij, b = Delta_j G_ji. If `green%Gi*` is the Pauli part of G_ij (i to j) the kernels' antisymmetric part is +eps_abc D_c, i.e. the old stdout
+  sign and a DM term -D.(e_i x e_j); if it is G_ji the sign is the chosen one. The orientation of `gij` was not checked. The same expansion gives the
+  symmetric part a_a b_b + a_b b_a, while `dGdG_Anc` has half of it.
+- **Proposal, not started:** one independent check of the D sign (a frozen spin spiral or a published noncentrosymmetric reference) and of the A factor.
+
+### `&lattice`: size keys must precede the arrays they size — 2026-12-10
+- **Verified:** `lattice%build_from_file` reads the namelist twice; the first read stops at the first out-of-range array element, so a size key
+  (`nclu`, `njij`, ...) after such an element is never seen and the second read fails with `iostatus = 5010`. Example: `njij = 2` and
+  `ijpair(...)` before `nclu = 1` and `inclu(...)`. Workaround: put all size keys first.
 
 ### `constraints_bfield` is pre-sized like the former `constraints_mom_ref` — 2026-11-01
 - **Not tested:** `source/control.f90` pre-sized `constraints_mom_ref` (1,1), which made indexed input fail; that array was fixed.

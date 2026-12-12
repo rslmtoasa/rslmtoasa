@@ -162,14 +162,17 @@ new GF solver.
 * **Outputs:**
   `jij.out` (species, bond vector, J, distance), `dij.out` (bond vector and
   D), `aij.out` (bond vector and nine A entries), stdout diagnostics, and the
-  assembled `J_tensor` printed to stdout.  `jtens.out` is opened and closed,
-  but the current routine does not write a record to it.  The combined tensor
-  assembled in memory is
+  assembled `J_tensor` printed to stdout and written to `jtens.out`
+  (`docs/slc_finite_displacement.md`).  The combined tensor is
 
   \[
   T_{ij}=J_{ij}I + D_{ij}^{\rm skew}+A_{ij},
-  \quad D^{\rm skew}=\begin{pmatrix}0&D_z&-D_y\\-D_z&0&D_x\\D_y&-D_x&0\end{pmatrix}.
+  \quad D^{\rm skew}=\begin{pmatrix}0&-D_z&D_y\\D_z&0&-D_x\\-D_y&D_x&0\end{pmatrix},
   \]
+
+  so that with \(H=-\sum_{i\ne j}\mathbf e_i\cdot T_{ij}\cdot\mathbf e_j\) the DM term is
+  \(+\sum_{i\ne j}\mathbf D_{ij}\cdot(\mathbf e_i\times\mathbf e_j)\) (until 2026-12 the stdout tensor had the
+  opposite skew signs).
 
 * **Callers/tests:** `calculation::post_processing_exchange` calls it when
   `njij>0` and `njijk==0`, after the selected GF route and before

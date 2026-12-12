@@ -797,7 +797,7 @@ contains
       delta = real(onsite(:9,:9) - onsite(10:,10:), rp)
    end function onsite_exchange_delta
 
-   !> Spin-orbit (so) and first-order (fo) J, D, A and their parts of pair (i, j) read from Green-function slot `slot`, in meV.
+   !> Spin-orbit (so) and first-order (fo) J, D, A and their parts of pair (i, j) read from Green-function slot `slot`, in mRy (1e3/(4 pi) times the Ry integral).
    subroutine exchange_twoindex_pair(this, nodes, slot, i, j, xcso, xcfo, xcparts)
       class(exchange) :: this
       type(energy_nodes), intent(in) :: nodes
@@ -1188,7 +1188,7 @@ contains
 
    end subroutine exchange_twoindex_finalize
 
-   !> Jij, Dij, Aij kernel of pair (i, j) read from Green-function slot `slot`, in meV, into xc(1:13).
+   !> Jij, Dij, Aij kernel of pair (i, j) read from Green-function slot `slot`, in mRy, into xc(1:13).
    subroutine exchange_pair(this, nodes, slot, i, j, xc)
       class(exchange) :: this
       type(energy_nodes), intent(in) :: nodes
@@ -1265,8 +1265,9 @@ contains
       class(exchange) :: this
       real(rp), intent(inout) :: T_comm_xc(:, :)
       real(rp), dimension(3, 3) :: jtens
+      real(rp) :: axis(3)
       integer :: i, j, njij, njij_glob
-      logical :: isopen
+      logical :: isopen, collinear
 
       inquire (unit=20, opened=isopen)
       if (isopen) then
@@ -1300,6 +1301,8 @@ contains
 
 ! Print exchange interactions only using MPI rank 0
       if (rank == 0) then
+         call jtens_spin_axis(this, axis, collinear)
+         call write_jtens_header(this, 60, axis, collinear)
          do njij_glob = 1, this%lattice%njij
             !do njij_glob=start_atom, end_atom
             njij = g2l_map(njij_glob)
@@ -1338,12 +1341,12 @@ contains
             jtens(1, 1) = this%jij
             jtens(2, 2) = jtens(1, 1)
             jtens(3, 3) = jtens(1, 1)
-            ! DM on skew form
-            jtens(1, 2) = this%dmi(3)
+            ! DM on skew form, T_ab = -eps_abc D_c: with H = -sum e_i.T.e_j the DM part is +D.(e_i x e_j)
+            jtens(1, 2) = -this%dmi(3)
             jtens(2, 1) = -jtens(1, 2)
-            jtens(1, 3) = -this%dmi(2)
+            jtens(1, 3) = this%dmi(2)
             jtens(3, 1) = -jtens(1, 3)
-            jtens(2, 3) = this%dmi(1)
+            jtens(2, 3) = -this%dmi(1)
             jtens(3, 2) = -jtens(2, 3)
             ! A as full tensor
             jtens(:, :) = jtens(:, :) + this%aij(:, :)
@@ -1351,6 +1354,7 @@ contains
             print '(3f12.6)', jtens(1, :)
             print '(3f12.6)', jtens(2, :)
             print '(3f12.6)', jtens(3, :)
+            call write_jtens_row(this, 60, njij_glob, i, j, jtens, axis, collinear)
 
          end do
          if (allocated(this%lattice%pair_rep)) call write_pair_stars(this%lattice, T_comm_xc)
@@ -1366,6 +1370,89 @@ contains
 #endif
 
    end subroutine exchange_finalize
+
+   !> Global spin axis of the reference state: +z for nsp < 3, else the common direction of the nonzero type moments
+   !> (parallel or antiparallel). collinear is false when the moments are not collinear.
+   subroutine jtens_spin_axis(this, axis, collinear)
+      class(exchange), intent(in) :: this
+      real(rp), intent(out) :: axis(3)
+      logical, intent(out) :: collinear
+      real(rp) :: m(3)
+      integer :: t
+
+      axis = [0.0_rp, 0.0_rp, 1.0_rp]
+      collinear = .true.
+      if (this%lattice%control%nsp < 3) return
+      axis = 0.0_rp
+      do t = 1, size(this%symbolic_atom)
+         m = this%symbolic_atom(t)%potential%mom
+         if (norm2(m) < 1.0e-8_rp) cycle
+         m = m/norm2(m)
+         if (norm2(axis) < 0.5_rp) then
+            axis = m
+         else if (norm2(cross_product(axis, m)) > 1.0e-6_rp) then
+            collinear = .false.
+         end if
+      end do
+      if (norm2(axis) < 0.5_rp) collinear = .false.
+   end subroutine jtens_spin_axis
+
+   !> Header of jtens.out: provenance, flags, spin axis, units, Hamiltonian convention and column legend.
+   subroutine write_jtens_header(this, u, axis, collinear)
+      class(exchange), intent(in) :: this
+      integer, intent(in) :: u
+      real(rp), intent(in) :: axis(3)
+      logical, intent(in) :: collinear
+
+      write (u, '(a)') '# rslmto jtens.out'
+      write (u, '(a)') '# version '//VERSION//' commit '//RSLMTO_SOURCE_COMMIT
+      write (u, '(a,a,a,i0,a,a,a,i0,4(a,l1))') '# calctype ', trim(this%lattice%control%calctype), ' nsp ', &
+         this%lattice%control%nsp, ' recur ', trim(this%lattice%control%recur), ' lld ', this%lattice%control%lld, &
+         ' hoh ', this%hamiltonian%hoh, ' ccor_2c ', this%hamiltonian%ccor_2c, ' soc ', this%lattice%control%has_soc(), &
+         ' sym_term ', this%lattice%control%sym_term
+      write (u, '(a,i0)') '# nmax ', this%lattice%nmax
+      if (collinear) then
+         write (u, '(a,3es24.16)') '# spin_axis ', axis
+      else
+         write (u, '(a)') '# spin_axis n/a (moments not collinear: every component except J is NaN)'
+      end if
+      write (u, '(a)') '# units: energies mRy, positions alat; frame: global Cartesian'
+      write (u, '(a)') '# H = - sum_{i/=j} e_i . T_ij . e_j over ordered pairs (each bond counted twice), e unit spin vectors,'
+      write (u, '(a)') '#     T_ij = J 1 + A + S(D), S(D)_ab = -eps_abc D_c, so the DM part is + sum_{i/=j} D_ij . (e_i x e_j)'
+      write (u, '(a)') '# NaN: not defined by LKAG for this spin axis (only directions transverse to the axis enter)'
+      write (u, '(a)') '# columns: 1 pair, 2 i, 3 j, 4 iz_i, 5 iz_j, 6-8 r_i, 9-11 r_j, 12-14 r_i_eq, 15-17 r_j_eq,'
+      write (u, '(a)') '#   18-26 T (xx xy xz yx yy yz zx zy zz), 27 J, 28-30 D (x y z), 31-39 A (xx xy xz yx yy yz zx zy zz)'
+   end subroutine write_jtens_header
+
+   !> One pair of jtens.out. Tensor component ab is kept only if a and b are both transverse to the spin axis;
+   !> D_c only if c is along the axis.
+   subroutine write_jtens_row(this, u, ipair, i, j, tens, axis, collinear)
+      use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
+      class(exchange), intent(in) :: this
+      integer, intent(in) :: u, ipair, i, j
+      real(rp), intent(in) :: tens(3, 3), axis(3)
+      logical, intent(in) :: collinear
+      real(rp), parameter :: tol = 1.0e-8_rp
+      real(rp) :: t(3, 3), a(3, 3), d(3), nan
+      integer :: k, l
+
+      nan = ieee_value(1.0_rp, ieee_quiet_nan)
+      t = tens
+      a = this%aij
+      d = this%dmi
+      do k = 1, 3
+         if (.not. collinear .or. abs(abs(axis(k)) - 1.0_rp) > tol) d(k) = nan
+         do l = 1, 3
+            if (.not. collinear .or. abs(axis(k)) > tol .or. abs(axis(l)) > tol) then
+               t(k, l) = nan
+               a(k, l) = nan
+            end if
+         end do
+      end do
+      write (u, '(i8,2i8,2i6,12es24.16,9es24.16,es24.16,3es24.16,9es24.16)') ipair, i, j, &
+         this%lattice%iz(i), this%lattice%iz(j), this%lattice%cr(:, i), this%lattice%cr(:, j), &
+         this%lattice%cr_eq(:, i), this%lattice%cr_eq(:, j), ((t(k, l), l=1, 3), k=1, 3), this%jij, d, ((a(k, l), l=1, 3), k=1, 3)
+   end subroutine write_jtens_row
 
    !> Full star expansion of the pair_unique list, one row per member pair of every star: J, D' = Rt D, A' = Rt A Rt^T
    !> of the representative, Rt = det(R) R with R the Cartesian rotation that maps the representative onto the member.
@@ -1586,7 +1673,7 @@ contains
       deallocate (T_comm_xc)
    end subroutine calculate_exchange_gauss_legendre
 
-   !> Gauss-Legendre contour kernel: J, D, A of pair (i, j) at local index njij, in meV, into xc(1:13).
+   !> Gauss-Legendre contour kernel: J, D, A of pair (i, j) at local index njij, in mRy, into xc(1:13).
    subroutine exchange_contour_pair(this, nodes, njij, i, j, xc)
       class(exchange) :: this
       type(energy_nodes), intent(in) :: nodes

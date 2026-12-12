@@ -127,8 +127,11 @@ intersite Green function:
 Each kernel is integrated with ``simpson_f`` up to the Fermi energy with
 the Fermi weight at ``en%temperature`` and multiplied by
 :math:`10^3/(4\pi)`. :math:`J` is not a trace of :math:`A`.
-``jtens.out`` holds :math:`J\,\mathbb{1}` plus the skew-symmetric matrix of
-:math:`\mathbf{D}` plus :math:`A`.
+``jtens.out`` holds :math:`T = J\,\mathbb{1} + A + S(\mathbf{D})` with
+:math:`S(\mathbf{D})_{ab} = -\epsilon_{abc} D_c`, so that
+:math:`\mathcal{H} = -\sum_{i\ne j} \mathbf{e}_i \cdot T_{ij} \cdot \mathbf{e}_j` contains
+:math:`+\sum_{i\ne j} \mathbf{D}_{ij}\cdot(\mathbf{e}_i\times\mathbf{e}_j)`, as in the Hamiltonian below.
+The columns, the spin-axis validity mask and the units (mRy) are in ``docs/slc_finite_displacement.md``.
 
 exchange_twoindex_pair
 ----------------------

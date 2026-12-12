@@ -111,6 +111,38 @@ contains
       end do
    end subroutine pair_stars
 
+   !> Fill lattice%ijpair and njij from the equilibrium positions pair_ri, pair_rj (alat), each matched to one cluster
+   !> site of lattice%cr_eq to 1e-6, so the list does not depend on the cluster order.
+   subroutine pairs_from_positions(lat)
+      type(lattice), intent(inout) :: lat
+      integer :: n
+
+      if (lat%pair_radius > 0.0_rp .or. lat%njij /= 0 .or. lat%njijk /= 0) &
+         call g_logger%fatal('npair_pos gives the pair list: do not set pair_radius, njij, ijpair or njijk together with it.', &
+                             __FILE__, __LINE__)
+      lat%njij = lat%npair_pos
+      if (allocated(lat%ijpair)) deallocate (lat%ijpair)
+      allocate (lat%ijpair(lat%njij, 2))
+      do n = 1, lat%npair_pos
+         lat%ijpair(n, 1) = site_at(lat%pair_ri(n, :), n, 'pair_ri')
+         lat%ijpair(n, 2) = site_at(lat%pair_rj(n, :), n, 'pair_rj')
+      end do
+      if (rank == 0) call g_logger%info('npair_pos: '//trim(int2str(lat%njij))//' pairs matched by position', __FILE__, __LINE__)
+   contains
+      integer function site_at(r, n, key)
+         real(rp), intent(in) :: r(3)
+         integer, intent(in) :: n
+         character(len=*), intent(in) :: key
+         integer :: k
+         site_at = 0
+         do k = 1, lat%kk
+            if (all(abs(lat%cr_eq(:, k) - r) < 1.0e-6_rp)) site_at = k
+         end do
+         if (site_at == 0) call g_logger%fatal('&lattice '//key//'('//trim(int2str(n))//',:) matches no cluster site', &
+                                               __FILE__, __LINE__)
+      end function site_at
+   end subroutine pairs_from_positions
+
    !> Fill lattice%ijpair and njij from pair_radius for every recursion atom of the calculation. With pair_unique the
    !> ijpair rows are the star representatives; the full list is kept in pair_full and pair_rep.
    subroutine generate_exchange_pairs(lat)
@@ -123,6 +155,10 @@ contains
       real(rp), parameter :: identity(3, 3) = reshape([1.0_rp, 0.0_rp, 0.0_rp, 0.0_rp, 1.0_rp, 0.0_rp, 0.0_rp, 0.0_rp, 1.0_rp], [3, 3])
       integer :: s, k, n, nfull, nops, nbad, nrep, nsp
 
+      if (lat%npair_pos > 0) then
+         call pairs_from_positions(lat)
+         return
+      end if
       if (lat%pair_radius <= 0.0_rp) then
          if (lat%pair_unique) call g_logger%fatal('pair_unique needs pair_radius > 0.', __FILE__, __LINE__)
          return

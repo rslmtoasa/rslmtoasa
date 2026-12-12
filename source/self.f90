@@ -2192,7 +2192,13 @@ contains
          !=========================================================================
          !             UPDATE FILES AND INFORMATION IN THE DIRECTORY
          !=========================================================================
-         if (rank == 0) call update_fermi_in_input(this%en%fermi, this%control%fname)
+         if (rank == 0) then
+            if (this%control%keep_input) then
+               call write_fermi_out(this%en%fermi)
+            else
+               call update_fermi_in_input(this%en%fermi, this%control%fname)
+            end if
+         end if
          if (rank == 0) then
             do k = 1, size(this%lattice%symbolic_atoms)
                this%lattice%symbolic_atoms(k)%potential%dm_iteration = i
@@ -3035,6 +3041,16 @@ contains
          end if
       end if
    end function is_converged
+
+   !> Write the Fermi energy to fermi.out (control%keep_input: the input file is left untouched).
+   subroutine write_fermi_out(fermi_value)
+      real(rp), intent(in) :: fermi_value
+      integer :: u
+      open (newunit=u, file='fermi.out', status='replace', action='write')
+      write (u, '(a)') '# fermi (Ry)'
+      write (u, '(es24.16)') fermi_value
+      close (u)
+   end subroutine write_fermi_out
 
    subroutine update_fermi_in_input(fermi_value, filename)
        use iso_fortran_env, only: stderr => error_unit

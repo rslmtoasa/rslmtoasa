@@ -72,6 +72,9 @@ module calculation_mod
    ! ’vacuum’; a run that is not A | vacuum never installs the hook and never
    ! touches these.
    !---------------------------------------------------------------------------
+   !> Convergence of the last SCF of this run ('T', 'F'), 'n/a' without an SCF; printed in the final status line
+   character(len=3), save :: scf_converged = 'n/a'
+
    type(vacuum_lead), save :: vacuum_state
    type(self), pointer :: vacuum_solver => null()
    type(charge), pointer :: vacuum_charge => null()
@@ -437,7 +440,19 @@ contains
       case ('frozen_magnon')
          call this%post_processing_frozen_magnon()
       end select
+      call write_status_line(this%fname)
    end subroutine
+
+   !> Final line of report.out on normal completion when slc_mode /= 'none' or keep_input is set
+   !> (fatal errors stop earlier with a nonzero exit code and never write it).
+   subroutine write_status_line(fname)
+      character(len=*), intent(in) :: fname
+      type(control) :: control_obj
+      control_obj = control(fname)
+      if (control_obj%slc_mode == 'none' .and. .not. control_obj%keep_input) return
+      call report_line('rslmto finished: status=ok slc_mode='//trim(control_obj%slc_mode)//' converged='//trim(scf_converged))
+   end subroutine write_status_line
+
 
    !---------------------------------------------------------------------------
    ! DESCRIPTION:
@@ -603,6 +618,7 @@ contains
 
       call g_timer%start('self-consistency')
       call self_obj%run()
+      scf_converged = merge('T', 'F', self_obj%converged)
       call g_timer%stop('self-consistency')
 
       call save_state(lattice_obj%symbolic_atoms)
@@ -1357,6 +1373,7 @@ contains
          call set_constrained_spiral_targets(self_obj)
       end if
       call self_obj%run()
+      scf_converged = merge('T', 'F', self_obj%converged)
       etot_ref = sum(lattice_obj%symbolic_atoms(:)%potential%etot)
       ordinary_checksum = self_obj%potential_checksum()
 
@@ -1422,6 +1439,7 @@ contains
             self_obj = self(bands_obj, mix_obj)
             if (self_obj%control%constraints_enable) call set_constrained_spiral_targets(self_obj)
             call self_obj%run()
+      scf_converged = merge('T', 'F', self_obj%converged)
             etot_q(iq) = sum(lattice_obj%symbolic_atoms(:)%potential%etot)
             call bands_obj%calculate_band_energy()
             eband_q(iq) = bands_obj%eband
@@ -1594,6 +1612,7 @@ contains
          "Parked items); use the real-space route or mode='mft' without constraints", __FILE__, __LINE__)
       hamiltonian_obj%magnetic_representation = gbt_single_q
       call self_obj%run()
+      scf_converged = merge('T', 'F', self_obj%converged)
       etot_ref = sum(lattice_obj%symbolic_atoms(:)%potential%etot)
 
       ! Reference moments (fixed) and the set of active magnetic sublattices.

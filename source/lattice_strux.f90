@@ -14,7 +14,7 @@ contains
       logical, intent(in) :: do_str
       ! Local variables
       integer :: i, ia, nr, ii, j, nm, np, nlim, nomx, ncut, kk, nnmx
-      integer :: sbar_dim, nm_store, nt_tmp
+      integer :: sbar_dim, nm_store, nt_tmp, nstrux
       integer, dimension(:, :), allocatable :: nn
       integer, dimension(:), allocatable :: idnn
       logical :: do_str_
@@ -48,8 +48,10 @@ contains
       write (17, 10000) kk
       write (17, 10001)
       write (17, 10002) (i, (this%cr(j, i)*this%alat, j=1, 3), i=1, max(this%nmax, this%ntype))
+      ! Neighbour lists come from the equilibrium cluster, so a displacement never changes their count or order
+      if (this%ndisp == 0) this%cr_eq = this%cr
       ! write (*, '(a,10f10.4)') 'NNCAL ct=', this%ct(1:min(this%ntype, size(this%ct)))
-      call this%nncal(this%ct, this%cr*this%alat, 3, kk, this%iz, nn, kk, nm, mapa, this%ntype)
+      call this%nncal(this%ct, this%cr_eq*this%alat, 3, kk, this%iz, nn, kk, nm, mapa, this%ntype)
 
 #ifdef USE_SAFE_ALLOC
       call g_safe_alloc%allocate('lattice.nn', this%nn, (/this%kk, nm + 1/))
@@ -61,21 +63,35 @@ contains
       end do
       write (17, *) 'ndi=', kk
       write (17, *) 'remd'
-      call this%remd(this%cr*this%alat, this%num, this%iu, this%nn, kk, this%ntot, nomx, kk, nnmx, set, idnn, ret)
+      call this%remd(this%cr_eq*this%alat, this%num, this%iu, this%nn, kk, this%ntot, nomx, kk, nnmx, set, idnn, ret)
       nm_store = max(1, maxval(this%nn(:, 1)))
       do ii = 1, this%ntot
          ia = this%iu(ii)
          if (ia <= 0) cycle
          nt_tmp = this%kk
-         call this%clusba(this%r2, this%cr*this%alat, ia, kk, kk, nt_tmp)
+         call this%clusba(this%r2, this%cr_eq*this%alat, ia, kk, kk, nt_tmp)
          nm_store = max(nm_store, nt_tmp)
       end do
       this%nn_max = nm_store
       sbar_dim = max(norb, this%control%npold)
+      ! Site-resolved local structure constants occupy the blocks ntot + 1 .. ntot + nmax
+      if (allocated(this%strux_id)) deallocate (this%strux_id)
+      allocate (this%strux_id(kk))
+      this%strux_id(:) = this%num(1:kk)
+      nstrux = this%ntot
+      if (this%local_strux == 'site') then
+         nstrux = this%ntot + this%nmax
+         do ia = 1, this%nmax
+            this%strux_id(ia) = this%ntot + ia
+         end do
+         if (rank == 0) call g_logger%info('local_strux = ''site'': '//int2str(this%nmax)//' local sites, sbar storage '// &
+            fmt('f10.1', real(sbar_dim, rp)**2*nm_store*this%nmax*16.0_rp/1024.0_rp**2)//' MiB (norb^2 x nn x nmax complex)', &
+            __FILE__, __LINE__)
+      end if
 #ifdef USE_SAFE_ALLOC
-      call g_safe_alloc%allocate('lattice.sbar', this%sbar, (/sbar_dim, sbar_dim, nm_store, this%ntot/))
+      call g_safe_alloc%allocate('lattice.sbar', this%sbar, (/sbar_dim, sbar_dim, nm_store, nstrux/))
 #else
-      allocate (this%sbar(sbar_dim, sbar_dim, nm_store, this%ntot))
+      allocate (this%sbar(sbar_dim, sbar_dim, nm_store, nstrux))
 #endif
       call this%init_strux_storage(sbar_dim, nm_store)
       write (17, *) 'outmap', this%nmax, maxval(this%irec)
@@ -88,6 +104,9 @@ contains
             call g_logger%fatal('lmax='//int2str(this%control%lmax)//' requires strux_lib backend for structure constants; legacy backend is only valid up to spd (lmax=2).', __FILE__, __LINE__)
          end if
          if (trim(lower(this%strux_backend)) == 'strux_lib') then
+            if (this%local_strux == 'site' .and. .not. (this%control%calctype == 'I' .and. this%nlay == 0)) &
+               call g_logger%fatal('local_strux = ''site'' with strux_backend = ''strux_lib'' needs an impurity in a '// &
+               'bulk host (calctype = ''I'', nlay = 0)', __FILE__, __LINE__)
             call this%structb_strux()
          else
             do ii = 1, this%ntot
@@ -96,8 +115,16 @@ contains
                write (17, '(1x, a, i5, a, i5)') 'Sbar atom no:', ii, ' Ntot:', this%ntot
                call this%dbar1(ia, ncut*this%r2, this%wav, this%cr*this%alat, kk, kk, norb, nr, ii)
             end do
+            if (this%local_strux == 'site') then
+               call check_local_region(this)
+               do ia = 1, this%nmax
+                  call site_sbar_legacy(this, ia, ncut*this%r2)
+               end do
+               call report_site_sbar(this, sqrt(ncut*this%r2)/this%alat)
+            end if
          end if
       end if
+      if (this%control%calctype == 'I') call this%write_cluster_map()
       call g_timer%stop('structb')
 10000 format(i5)
 10001 format(" LATTICE COORDINATES")
@@ -106,6 +133,109 @@ contains
 10004 format(3i5)
 10005 format(7x, i7)
    end subroutine structb
+
+   !> @brief Fatal unless every site within safe_local_radius() of a displaced site is local (index <= nmax).
+   subroutine check_local_region(this)
+      class(lattice), intent(in) :: this
+      integer :: n, k, need
+      real(rp) :: rs
+
+      rs = this%safe_local_radius()
+      need = 0
+      do n = 1, this%ndisp
+         do k = this%nmax + 1, this%kk
+            if (norm2(this%cr_eq(:, k) - this%cr_eq(:, this%disp_idx(n))) < rs) need = max(need, k)
+         end do
+      end do
+      if (need > 0) call g_logger%fatal('Local region too small: every site within R_strux + R_hop = '// &
+         fmt('f10.6', rs)//' alat of a displaced site must be local; nmax = '//int2str(this%nmax)//' needs >= '// &
+         int2str(need)//'. Set &lattice local_radius >= '//fmt('f10.6', rs)//' (or leave it 0)', __FILE__, __LINE__)
+   end subroutine check_local_region
+
+   !> @brief Log and append to report.out max |sbar_site - sbar_prototype| over local sites whose screening cluster
+   !>        (radius rs, alat) holds no displaced site, and over the others.
+   subroutine report_site_sbar(this, rs)
+      class(lattice), intent(in) :: this
+      real(rp), intent(in) :: rs
+      real(rp) :: dfree, dnear, d
+      integer :: ia, n, nr
+      logical :: near
+
+      dfree = 0.0_rp
+      dnear = 0.0_rp
+      do ia = 1, this%nmax
+         nr = this%nn(ia, 1)
+         d = maxval(abs(this%sbar(:, :, 1:nr, this%strux_id(ia)) - this%sbar(:, :, 1:nr, this%num(ia))))
+         near = .false.
+         do n = 1, this%ndisp
+            near = near .or. norm2(this%cr_eq(:, ia) - this%cr_eq(:, this%disp_idx(n))) < rs
+         end do
+         if (near) then
+            dnear = max(dnear, d)
+         else
+            dfree = max(dfree, d)
+         end if
+      end do
+      call report_line('slc max |sbar_site - sbar_prototype| (dimensionless), sites without a displaced site within R_strux: '// &
+         fmt('es12.4', dfree))
+      call report_line('slc max |sbar_site - sbar_prototype|, sites with a displaced site within R_strux: '//fmt('es12.4', dnear))
+   end subroutine report_site_sbar
+
+   !> @brief Screened structure constants of local site ia from its own environment (legacy MICHA), stored in block
+   !>        strux_id(ia) in the slot order of nn(ia, :).
+   !> @details The screening cluster (radius^2 rs2, Angstrom^2) is selected from the equilibrium positions cr_eq and
+   !>          evaluated at the actual positions cr, so a displacement changes the values but never the cluster.
+   subroutine site_sbar_legacy(this, ia, rs2)
+      class(lattice), intent(inout) :: this
+      integer, intent(in) :: ia
+      real(rp), intent(in) :: rs2
+      integer :: k, nt, nrl, na, m, s, j, h, nh
+      integer, allocatable :: idx(:)
+      real(rp), allocatable :: vec(:, :), sb(:, :, :), a(:), bet(:), wk(:), smat(:, :)
+
+      allocate (idx(this%kk))
+      nt = 1
+      idx(1) = ia
+      do k = 1, this%kk
+         if (k == ia) cycle
+         if (sum(((this%cr_eq(:, k) - this%cr_eq(:, ia))*this%alat)**2) < rs2) then
+            nt = nt + 1
+            idx(nt) = k
+         end if
+      end do
+      allocate (vec(3, nt))
+      do s = 1, nt
+         vec(:, s) = (this%cr(:, idx(s)) - this%cr(:, ia))*this%alat
+      end do
+      nrl = norb*nt
+      na = (nrl*(nrl + 1))/2
+      allocate (sb(norb, norb, nt), a(na), bet(nrl), wk(nrl), smat(nrl, nrl))
+      call micha(this%wav, vec, nt, norb, nrl, na, sb, a, wk, bet, smat, ia, rs2)
+      ! shldch keeps the members with |r|^2 <= rs2/9 (the hopping radius) in cluster order: block h is member hop(h)
+      nh = 0
+      do s = 1, nt
+         if (sum(vec(:, s)**2) <= rs2/9.0_rp) then
+            nh = nh + 1
+            idx(nh) = idx(s)
+            if (sum(((this%cr_eq(:, idx(s)) - this%cr_eq(:, ia))*this%alat)**2) > rs2/9.0_rp) nh = -huge(1)
+         else if (sum(((this%cr_eq(:, idx(s)) - this%cr_eq(:, ia))*this%alat)**2) <= rs2/9.0_rp) then
+            nh = -huge(1)
+         end if
+      end do
+      if (nh < 0) call g_logger%fatal('site sbar: a displacement moves a neighbour of site '//int2str(ia)// &
+         ' across the hopping radius sqrt(r2); choose r2 away from a neighbour shell', __FILE__, __LINE__)
+      do m = 1, this%nn(ia, 1)
+         j = ia
+         if (m > 1) j = this%nn(ia, m)
+         if (j == 0) cycle
+         do h = 1, nh
+            if (idx(h) == j) exit
+         end do
+         if (h > nh) call g_logger%fatal('site sbar: neighbour '//int2str(j)//' of site '//int2str(ia)// &
+            ' is outside its hopping radius', __FILE__, __LINE__)
+         this%sbar(1:norb, 1:norb, m, this%strux_id(ia)) = sb(:, :, h)
+      end do
+   end subroutine site_sbar_legacy
 
    !> @brief Allocate storage for strux structure constants.
    !> @param[inout] this Lattice object whose sbar/sdot/alpha storage is reset.
@@ -117,14 +247,14 @@ contains
 
 #ifdef USE_SAFE_ALLOC
       if (allocated(this%sdot)) call g_safe_alloc%deallocate('lattice.sdot', this%sdot)
-      call g_safe_alloc%allocate('lattice.sdot', this%sdot, (/sbar_dim, sbar_dim, nm, this%ntot/))
+      call g_safe_alloc%allocate('lattice.sdot', this%sdot, (/sbar_dim, sbar_dim, nm, size(this%sbar, 4)/))
       if (allocated(this%alpha)) call g_safe_alloc%deallocate('lattice.alpha', this%alpha)
       call g_safe_alloc%allocate('lattice.alpha', this%alpha, (/sbar_dim, this%kk, this%ntot/))
       if (allocated(this%alpha_dot)) call g_safe_alloc%deallocate('lattice.alpha_dot', this%alpha_dot)
       call g_safe_alloc%allocate('lattice.alpha_dot', this%alpha_dot, (/sbar_dim, this%kk, this%ntot/))
 #else
       if (allocated(this%sdot)) deallocate (this%sdot)
-      allocate (this%sdot(sbar_dim, sbar_dim, nm, this%ntot))
+      allocate (this%sdot(sbar_dim, sbar_dim, nm, size(this%sbar, 4)))
       if (allocated(this%alpha)) deallocate (this%alpha)
       allocate (this%alpha(sbar_dim, this%kk, this%ntot))
       if (allocated(this%alpha_dot)) deallocate (this%alpha_dot)
@@ -174,8 +304,30 @@ contains
          
          ! 3. Safely move the memory allocation into the derived type component
          call move_alloc(from=temp_atoms, to=this%symbolic_atoms)
+         call check_output_names(this)
       end if
    end subroutine load_symbolic_atoms_if_needed
+
+   !> @brief Two types with the same element symbol write the same <symbol>_out.nml (the last one wins).
+   !> @details Fatal with control%strict_out_names, otherwise a warning.
+   subroutine check_output_names(this)
+      class(lattice), intent(in) :: this
+      integer :: i, j
+      character(len=:), allocatable :: msg
+      do i = 2, size(this%symbolic_atoms)
+         do j = 1, i - 1
+            if (trim(this%symbolic_atoms(i)%element%symbol) /= trim(this%symbolic_atoms(j)%element%symbol)) cycle
+            msg = 'Types '//int2str(j)//' and '//int2str(i)//' have the same symbol '''// &
+                  trim(this%symbolic_atoms(i)%element%symbol)//''' and write the same '// &
+                  trim(this%symbolic_atoms(i)%element%symbol)//'_out.nml; set symbol = label in the type file.'
+            if (this%control%strict_out_names) then
+               call g_logger%fatal(msg, __FILE__, __LINE__)
+            else
+               call g_logger%warning(msg, __FILE__, __LINE__)
+            end if
+         end do
+      end do
+   end subroutine check_output_names
 
    !> @brief Build species muffin-tin radii for strux input.
    !> @param[inout] this Lattice object providing symbolic-atom data.
@@ -280,10 +432,10 @@ contains
       integer, allocatable :: ips(:), lmxb(:), orb_map(:), species_labels(:)
       real(rp) :: pair_cutoff, solve_cutoff, pair_cutoff_bohr, solve_cutoff_bohr, alat_bohr, wav_bohr
       real(rp) :: t_total_start, t_total_end, t_map_start, t_map_end
-      real(rp) :: alpha_debug(4)
+      real(rp) :: alpha_debug(4), ainv(3, 3)
       character(len=16) :: effective_screening
       real(rp) :: vec_target(3)
-      real(rp), allocatable :: pos(:,:), cralat(:,:), rmt(:), alpha_in(:,:), hcr(:,:), alpha_site(:,:), &
+      real(rp), allocatable :: skey(:,:), pos(:,:), cralat(:,:), rmt(:), alpha_in(:,:), hcr(:,:), alpha_site(:,:), &
          adot_site(:,:), alpha_l_out(:,:), tral(:,:,:), trad(:,:,:)
       type(strux_options) :: opts
       type(strux_result) :: result
@@ -291,6 +443,8 @@ contains
       nl = this%control%lmax + 1
       nl2 = nl*nl
       nbas = this%nbas
+      ! newclu sets nbas to the impurity shell count; the bulk host's primitive cell has ntot sites.
+      if (this%control%calctype == 'I' .and. this%nlay == 0) nbas = this%ntot
       if (nbas <= 0) nbas = max(1, maxval(this%no(1:min(this%kk, size(this%no)))))
       sbar_dim = size(this%sbar, 1)
       call cpu_time(t_total_start)
@@ -525,6 +679,20 @@ contains
          flush(17)
       end do
       end if
+      if (this%local_strux == 'site') then
+         call check_local_region(this)
+         ! Member order of the periodic solve (strux_pairs): basis site num(k), then the lattice translation of cr_eq(k)
+         allocate(skey(4, this%kk))
+         ainv = inverse_3x3(this%a)
+         do ia = 1, this%kk
+            skey(1, ia) = real(this%num(ia), rp)
+            skey(2:4, ia) = real(nint(matmul(ainv, this%cr_eq(:, ia) - this%crd(:, this%num(ia)))), rp)
+         end do
+         do ia = 1, this%nmax
+            call site_sbar_strux(this, opts, nl, nl2, nspec, species_labels(1:nspec), lmxb, rmt, alpha_in, hcr, ia, skey)
+         end do
+         call report_site_sbar(this, solve_cutoff/this%alat)
+      end if
 
       if (allocated(alpha_l_out)) deallocate(alpha_l_out)
       if (allocated(tral)) deallocate(tral)
@@ -549,14 +717,13 @@ contains
 
       integer, parameter :: max_orb = 16
       real(rp), parameter :: match_tol = 1.0e-5_rp
-      integer :: ii, ia, ja, m, is, js, k, j, key, label, species_idx
+      integer :: ii, ia, ja, m, is, js, k
       integer :: nt_store, nsolve, pair_idx, local_target
       integer :: orb_map(max_orb)
-      integer, allocatable :: local_global(:), local_ips(:)
+      integer, allocatable :: local_global(:)
       real(rp), allocatable :: local_pos(:,:), local_plat(:,:)
-      real(rp) :: solve_cutoff2, cell_ang, maxdist2, d2, vec_target(3)
+      real(rp) :: vec_target(3)
       real(rp) :: alat_bohr
-      type(strux_options) :: local_opts
       if (.not. allocated(this%cr) .or. this%kk <= 0) then
          call g_logger%fatal('strux local backend requires a non-empty finite cluster', __FILE__, __LINE__)
       end if
@@ -565,86 +732,13 @@ contains
       end if
 
       call build_orbital_map(nl2, orb_map)
-      solve_cutoff2 = (opts%solve_cutoff/ang2au)**2
       alat_bohr = this%alat*ang2au
 
       do ii = 1, this%ntot
          ia = representative_atom_index(this, ii)
-         allocate(local_global(this%kk))
-         local_global = 0
-         nsolve = 1
-         local_global(1) = ia
-         maxdist2 = 0.0_rp
-         do k = 1, this%kk
-            if (k == ia) cycle
-            d2 = sum(((this%cr(:, k) - this%cr(:, ia))*this%alat)**2)
-            if (d2 < solve_cutoff2 .and. d2 > 1.0e-8_rp) then
-               nsolve = nsolve + 1
-               local_global(nsolve) = k
-               maxdist2 = max(maxdist2, d2)
-            end if
-         end do
-
-         ! The finite cluster is translationally equivalent around each
-         ! representative, but its global storage order need not be.  Give
-         ! every local solve one deterministic relative-coordinate order so
-         ! equivalent sites do not acquire order-dependent roundoff.
-         do k = 3, nsolve
-            key = local_global(k)
-            j = k - 1
-            do while (j >= 2)
-               if (this%cr(1, key) > this%cr(1, local_global(j))) exit
-               if (this%cr(1, key) == this%cr(1, local_global(j)) .and. &
-                   this%cr(2, key) > this%cr(2, local_global(j))) exit
-               if (this%cr(1, key) == this%cr(1, local_global(j)) .and. &
-                   this%cr(2, key) == this%cr(2, local_global(j)) .and. &
-                   this%cr(3, key) >= this%cr(3, local_global(j))) exit
-               local_global(j + 1) = local_global(j)
-               j = j - 1
-            end do
-            local_global(j + 1) = key
-         end do
-
-         allocate(local_pos(3, nsolve), local_ips(nsolve), local_plat(3, 3))
-         local_pos = 0.0_rp
-         do k = 2, nsolve
-            local_pos(:, k) = this%cr(:, local_global(k)) - this%cr(:, ia)
-         end do
-         ! Make the auxiliary cell larger than the solve diameter.  It is
-         ! deliberately only a container for the finite local coordinates;
-         ! no image can enter either the solve or stored-pair cutoff.
-         cell_ang = max(4.0_rp*sqrt(solve_cutoff2), 4.0_rp*sqrt(maxdist2) + 2.0_rp*this%alat)
-         local_plat = 0.0_rp
-         do k = 1, 3
-            local_plat(k, k) = cell_ang/this%alat
-         end do
-
-         do k = 1, nsolve
-            label = this%izp(local_global(k))
-            species_idx = 0
-            do is = 1, nspec
-               if (species_labels(is) == label) then
-                  species_idx = is
-                  exit
-               end if
-            end do
-            if (species_idx == 0) then
-               call g_logger%fatal('strux local backend could not map a cluster species label', __FILE__, __LINE__)
-            end if
-            local_ips(k) = species_idx
-         end do
-
+         call strux_local_solve(this, opts, nl, nspec, species_labels, lmxb, rmt, alpha_in, hcr, ia, this%cr, this%cr, &
+            this%izp(1:this%kk), this%cr, result, nsolve, local_global, local_pos, local_plat)
          write (17, '(a, i5, a, i6)') 'STRUX local solve center=', ii, ' nbas=', nsolve
-         local_opts = opts
-         local_opts%source_atom = 1
-         select case (opts%screening_mode)
-         case (STRUX_LMTO47_IALPHA_MANUAL)
-            call strux_compute(local_opts, nsolve, nspec, nl, alat_bohr, local_plat, local_pos, local_ips, lmxb, &
-               this%wav*ang2au, rmt, result, alpha_in=alpha_in)
-         case default
-            call strux_compute(local_opts, nsolve, nspec, nl, alat_bohr, local_plat, local_pos, local_ips, lmxb, &
-               this%wav*ang2au, rmt, result, hcr=hcr)
-         end select
 
          nt_store = this%kk
          call this%clusba(this%r2, this%cr*this%alat, ia, this%kk, this%kk, nt_store)
@@ -685,9 +779,157 @@ contains
                call write_strux_block(this, nl2, m, ii, ia, ja)
             end if
          end do
-         deallocate(local_global, local_pos, local_ips, local_plat)
+         deallocate(local_global, local_pos, local_plat)
       end do
    end subroutine structb_strux_local
+
+   !> @brief One finite strux solve around cluster site ia in a non-periodic auxiliary cell (pairs from local atom 1).
+   !> @details The members (|r| < opts%solve_cutoff) are taken from crsel, the coordinates from crgeo (both alat), the
+   !>          order of members 2..nsolve is ascending lexicographic skey(:, k). lab(k) is the species label of cluster site
+   !>          k. glob(1:nsolve) is the cluster index of local atom k; pos and plat are the local coordinates and auxiliary
+   !>          cell passed to strux_compute.
+   subroutine strux_local_solve(this, opts, nl, nspec, species_labels, lmxb, rmt, alpha_in, hcr, ia, crsel, crgeo, lab, &
+         skey, result, nsolve, glob, pos, plat)
+      class(lattice), intent(in) :: this
+      type(strux_options), intent(in) :: opts
+      integer, intent(in) :: nl, nspec, ia
+      integer, intent(in) :: species_labels(nspec), lmxb(nspec), lab(:)
+      real(rp), intent(in) :: rmt(nspec), alpha_in(0:nl - 1, nspec), hcr(nl, nspec), crsel(:, :), crgeo(:, :), skey(:, :)
+      type(strux_result), intent(inout) :: result
+      integer, intent(out) :: nsolve
+      integer, allocatable, intent(out) :: glob(:)
+      real(rp), allocatable, intent(out) :: pos(:, :), plat(:, :)
+      integer :: k, j, key, is, species_idx
+      integer, allocatable :: ips(:)
+      real(rp) :: solve_cutoff2, cell_ang, maxdist2, d2
+      type(strux_options) :: local_opts
+
+      solve_cutoff2 = (opts%solve_cutoff/ang2au)**2
+      allocate(glob(this%kk))
+      glob = 0
+      nsolve = 1
+      glob(1) = ia
+      maxdist2 = 0.0_rp
+      do k = 1, this%kk
+         if (k == ia) cycle
+         d2 = sum(((crsel(:, k) - crsel(:, ia))*this%alat)**2)
+         if (d2 < solve_cutoff2 .and. d2 > 1.0e-8_rp) then
+            nsolve = nsolve + 1
+            glob(nsolve) = k
+            maxdist2 = max(maxdist2, d2)
+         end if
+      end do
+
+      ! The finite cluster is translationally equivalent around each
+      ! representative, but its global storage order need not be.  Give
+      ! every local solve one deterministic order (ascending skey) so
+      ! equivalent sites do not acquire order-dependent roundoff.
+      do k = 3, nsolve
+         key = glob(k)
+         j = k - 1
+         do while (j >= 2)
+            if (.not. key_less(skey(:, key), skey(:, glob(j)))) exit
+            glob(j + 1) = glob(j)
+            j = j - 1
+         end do
+         glob(j + 1) = key
+      end do
+
+      allocate(pos(3, nsolve), ips(nsolve), plat(3, 3))
+      pos = 0.0_rp
+      do k = 2, nsolve
+         pos(:, k) = crgeo(:, glob(k)) - crgeo(:, ia)
+      end do
+      ! Make the auxiliary cell larger than the solve diameter.  It is
+      ! deliberately only a container for the finite local coordinates;
+      ! no image can enter either the solve or stored-pair cutoff.
+      cell_ang = max(4.0_rp*sqrt(solve_cutoff2), 4.0_rp*sqrt(maxdist2) + 2.0_rp*this%alat)
+      plat = 0.0_rp
+      do k = 1, 3
+         plat(k, k) = cell_ang/this%alat
+      end do
+
+      do k = 1, nsolve
+         species_idx = 0
+         do is = 1, nspec
+            if (species_labels(is) == lab(glob(k))) then
+               species_idx = is
+               exit
+            end if
+         end do
+         if (species_idx == 0) then
+            call g_logger%fatal('strux local backend could not map a cluster species label', __FILE__, __LINE__)
+         end if
+         ips(k) = species_idx
+      end do
+
+      local_opts = opts
+      local_opts%source_atom = 1
+      select case (opts%screening_mode)
+      case (STRUX_LMTO47_IALPHA_MANUAL)
+         call strux_compute(local_opts, nsolve, nspec, nl, this%alat*ang2au, plat, pos, ips, lmxb, &
+            this%wav*ang2au, rmt, result, alpha_in=alpha_in)
+      case default
+         call strux_compute(local_opts, nsolve, nspec, nl, this%alat*ang2au, plat, pos, ips, lmxb, &
+            this%wav*ang2au, rmt, result, hcr=hcr)
+      end select
+   contains
+      logical function key_less(a, b)
+         real(rp), intent(in) :: a(:), b(:)
+         integer :: i
+         key_less = .false.
+         do i = 1, size(a)
+            if (a(i) /= b(i)) then
+               key_less = a(i) < b(i)
+               return
+            end if
+         end do
+      end function key_less
+   end subroutine strux_local_solve
+
+   !> @brief Screened structure constants of local site ia from its own environment (strux_lib), stored in block
+   !>        strux_id(ia) in the slot order of nn(ia, :).
+   !> @details Same finite solve as structb_strux_local with the members selected from cr_eq, the coordinates taken
+   !>          from cr, the species of site k from its primitive basis site, izp(num(k)), and the member order skey.
+   subroutine site_sbar_strux(this, opts, nl, nl2, nspec, species_labels, lmxb, rmt, alpha_in, hcr, ia, skey)
+      class(lattice), intent(inout) :: this
+      type(strux_options), intent(in) :: opts
+      integer, intent(in) :: nl, nl2, nspec, ia
+      integer, intent(in) :: species_labels(nspec), lmxb(nspec)
+      real(rp), intent(in) :: rmt(nspec), alpha_in(0:nl - 1, nspec), hcr(nl, nspec), skey(:, :)
+      integer, parameter :: max_orb = 16
+      real(rp), parameter :: match_tol = 1.0e-5_rp
+      integer :: m, j, k, is, js, nsolve, pair_idx, orb_map(max_orb)
+      integer, allocatable :: glob(:)
+      real(rp), allocatable :: pos(:, :), plat(:, :)
+      real(rp) :: vec(3)
+      type(strux_result) :: result
+
+      call build_orbital_map(nl2, orb_map)
+      call strux_local_solve(this, opts, nl, nspec, species_labels, lmxb, rmt, alpha_in, hcr, ia, this%cr_eq, this%cr, &
+         this%izp(this%num(1:this%kk)), skey, result, nsolve, glob, pos, plat)
+      do m = 1, this%nn(ia, 1)
+         j = ia
+         if (m > 1) j = this%nn(ia, m)
+         if (j == 0) cycle
+         do k = 1, nsolve
+            if (glob(k) == j) exit
+         end do
+         if (k > nsolve) call g_logger%fatal('site sbar: neighbour '//int2str(j)//' of site '//int2str(ia)// &
+            ' is outside its strux solve cluster', __FILE__, __LINE__)
+         vec = (this%cr(:, j) - this%cr(:, ia))*this%alat*ang2au
+         pair_idx = find_pair_by_vector(result%nttab, result%iax, plat, pos, this%alat*ang2au, 1, k, vec, match_tol*ang2au)
+         if (pair_idx == 0) call g_logger%fatal('site sbar: neighbour '//int2str(j)//' of site '//int2str(ia)// &
+            ' is outside the strux pair cutoff sqrt(r2)', __FILE__, __LINE__)
+         do is = 1, nl2
+            do js = 1, nl2
+               this%sbar(is, js, m, this%strux_id(ia)) = cmplx(result%s(orb_map(is), orb_map(js), pair_idx), 0.0_rp, kind=rp)
+               if (this%strux_want_sdot) this%sdot(is, js, m, this%strux_id(ia)) = &
+                  cmplx(result%sdot(orb_map(is), orb_map(js), pair_idx), 0.0_rp, kind=rp)
+            end do
+         end do
+      end do
+   end subroutine site_sbar_strux
 
    !> @brief Write one strux structure-constant neighbor block for diagnostics.
    !> @param[in] this Lattice object containing sbar and neighbor vectors.
@@ -780,6 +1022,11 @@ contains
       integer, intent(in) :: ia
 
       primitive_basis_label = 0
+      ! Impurity in a bulk host: iz holds the impurity types, num the primitive site.
+      if (this%control%calctype == 'I' .and. this%nlay == 0) then
+         primitive_basis_label = this%num(ia)
+         return
+      end if
       ! For strux_lib mapping, primitive labels must be species labels.
       ! Use iz (species label per cluster atom, indexed like ia) first.
       ! lattice%no may encode prototype classes (not species IDs).

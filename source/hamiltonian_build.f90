@@ -1769,7 +1769,7 @@ contains
          nr = this%charge%lattice%nn(nlim, 1) ! Number of neighbours considered
          ino = this%charge%lattice%num(nlim)
          u_type = this%charge%lattice%iz(nlim)
-         call this%chbar_nc(nlim, nr, ino, nlim)
+         call this%chbar_nc(nlim, nr, this%charge%lattice%strux_id(nlim), nlim)
          call add_constraining_field_hmag(this, this%charge%lattice%iz(nlim))
          do m = 1, nr
             do i = 1, norb
@@ -1847,6 +1847,7 @@ contains
          end if
       end if
       call this%build_ccor_local()
+      if (this%charge%lattice%local_strux == 'site') call check_local_hermiticity(this)
       if (this%local_axis) then
          this%hall_glob = this%hall
          this%hallcc_glob = this%hallcc
@@ -1854,6 +1855,50 @@ contains
       end if
       call g_timer%stop('build local hamiltonian')
    end subroutine build_locham
+
+   !> @brief max |H_ij - H_ji^+| over pairs inside the local block (i, j <= nmax: hall against hall) and over the
+   !>        local-bulk boundary (i <= nmax < j: hall against the bulk block ee of type iz(j)), and the same for the
+   !>        ccor_2c blocks (hallcc, eecc). Appended to report.out; fatal above lattice%herm_tol.
+   subroutine check_local_hermiticity(this)
+      class(hamiltonian), intent(inout) :: this
+      real(rp) :: rloc, rbnd, r
+      integer :: i, j, m, mp, k, nmax
+
+      associate (lat => this%charge%lattice)
+         nmax = lat%nmax
+         rloc = 0.0_rp
+         rbnd = 0.0_rp
+         do i = 1, nmax
+            do m = 1, lat%nn(i, 1)
+               j = i
+               if (m > 1) j = lat%nn(i, m)
+               if (j == 0) cycle
+               mp = 0
+               if (j == i) then
+                  mp = 1
+               else
+                  do k = 2, lat%nn(j, 1)
+                     if (lat%nn(j, k) == i) mp = k
+                  end do
+               end if
+               if (mp == 0) call g_logger%fatal('Hermiticity check: site '//int2str(i)//' is not in the neighbour list of '// &
+                  'its neighbour '//int2str(j), __FILE__, __LINE__)
+               if (j <= nmax) then
+                  r = maxval(abs(this%hall(:, :, m, i) - conjg(transpose(this%hall(:, :, mp, j)))))
+                  if (this%ccor_2c) r = max(r, maxval(abs(this%hallcc(:, :, m, i) - conjg(transpose(this%hallcc(:, :, mp, j))))))
+                  rloc = max(rloc, r)
+               else
+                  r = maxval(abs(this%hall(:, :, m, i) - conjg(transpose(this%ee(:, :, mp, lat%iz(j))))))
+                  if (this%ccor_2c) r = max(r, maxval(abs(this%hallcc(:, :, m, i) - conjg(transpose(this%eecc(:, :, mp, lat%iz(j)))))))
+                  rbnd = max(rbnd, r)
+               end if
+            end do
+         end do
+         call report_line('slc max |H_ij - H_ji^+| (Ry), local block: '//fmt('es12.4', rloc)//', local-bulk boundary: '// &
+            fmt('es12.4', rbnd)//', tolerance herm_tol: '//fmt('es12.4', lat%herm_tol))
+         if (max(rloc, rbnd) > lat%herm_tol) call g_logger%fatal('Hermiticity residual above &lattice herm_tol', __FILE__, __LINE__)
+      end associate
+   end subroutine check_local_hermiticity
 
    !> @brief Build a noncollinear spin-orbital hopping block from orbital data.
    !> @details Lifts an orbital hopping/structure block hhh into the spin-orbital
@@ -1935,14 +1980,14 @@ contains
    !> @param[inout] this Hamiltonian object; updates local noncollinear arrays.
    !> @param[in] ia Cluster atom index.
    !> @param[in] nr Number of neighbors considered.
-   !> @param[in] ino Bravais/type index for ia.
+   !> @param[in] ino Index of the sbar block of ia.
    !> @param[in] ntype Atom type index.
    module subroutine chbar_nc(this, ia, nr, ino, ntype)
       class(hamiltonian), intent(inout) :: this
       ! Input
       integer, intent(in) :: ia ! Atom number in clust
       integer, intent(in) :: nr ! Number of neighbours considered
-      integer, intent(in) :: ino ! Atom bravais type of ia
+      integer, intent(in) :: ino ! Index of the sbar block of ia (lattice%num, or lattice%strux_id for a local site)
       integer, intent(in) :: ntype ! Atom type
       ! Local variables
       real(rp) :: r2
@@ -1957,7 +2002,8 @@ contains
       this%hmag(:, :, :, :) = 0.0d0
 
       r2 = this%charge%lattice%r2
-      cralat(:, :) = this%charge%lattice%cr(:, :)*this%charge%lattice%alat
+      ! Neighbour matching uses the equilibrium cluster; the structure constants already carry the displaced geometry
+      cralat(:, :) = this%charge%lattice%cr_eq(:, :)*this%charge%lattice%alat
       kk = this%charge%lattice%kk
 
       allocate(ham_vec(3, nr))
@@ -1975,9 +2021,9 @@ contains
             if (this%lattice%pbc) then
                call this%lattice%f_wrap_coord_diff(this%lattice%kk,this%lattice%cr*this%lattice%alat,ia,jj,vet)
             else
-               vet(:) = (this%charge%lattice%cr(:, jj) - this%charge%lattice%cr(:, ia))*this%charge%lattice%alat
+               vet(:) = (this%charge%lattice%cr_eq(:, jj) - this%charge%lattice%cr_eq(:, ia))*this%charge%lattice%alat
             end if
-            call this%hmfind(vet, nr, hhh, m, ia, m, ni, ham_vec)
+            call this%hmfind(vet, nr, hhh, m, ia, ino, ni, ham_vec)
             if (ni == 0) then
                this%charge%lattice%nn(ia, m) = 0
             end if
@@ -2000,15 +2046,15 @@ contains
    !> @param[inout] hhh Orbital hopping block output.
    !> @param[in] m Neighbor counter being resolved.
    !> @param[in] ia Cluster atom index.
-   !> @param[in] jn Neighbor-list index.
+   !> @param[in] isb Index of the sbar block (lattice%num or lattice%strux_id of the site).
    !> @param[out] ni Matched neighbor index.
    !> @param[in] ham_vec Precomputed neighbor vectors.
-   module subroutine hmfind(this, vet, nr, hhh, m, ia, jn, ni, ham_vec)
+   module subroutine hmfind(this, vet, nr, hhh, m, ia, isb, ni, ham_vec)
       class(hamiltonian), intent(inout) :: this
       ! Input
       integer, intent(in) :: m ! Number of the given neighbour
       integer, intent(in) :: ia ! Atom number in clust
-      integer, intent(in) :: jn ! ?
+      integer, intent(in) :: isb ! Index of the sbar block
       integer, intent(in) :: nr ! Number of neighbours
       real(rp), dimension(3), intent(in) :: vet
       ! Output
@@ -2034,13 +2080,13 @@ contains
          if (aaa < eps) goto 1000
       end do
       write (*, '(1x, a, i4, a, i4, a, 3f10.6)') ' Error in hamiltonian%hmfind: Neighbour vector not found for atom', ia, &
-         ' neighbour', jn, 'vector', vet(:)
+         ' neighbour', m, 'vector', vet(:)
 
       ni = 0
 1000  continue
       do ilm = 1, norb
          do jlm = 1, norb
-            hhh(ilm, jlm) = real(this%charge%lattice%sbar(jlm, ilm, m, this%charge%lattice%num(ia)))
+            hhh(ilm, jlm) = real(this%charge%lattice%sbar(jlm, ilm, m, isb))
          end do
       end do
 

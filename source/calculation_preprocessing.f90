@@ -25,6 +25,8 @@ contains
 
       ! Constructing control object
       control_obj = control(this%fname)
+      if (control_obj%slc_mode == 'seca') call g_logger%fatal('slc_mode = ''seca'' keeps the equilibrium parameters: '// &
+         'run it as post-processing only (pre_processing = ''none'')', __FILE__, __LINE__)
 
       ! Constructing lattice object
       lattice_obj = lattice(control_obj)
@@ -78,12 +80,15 @@ contains
       self_obj = self(bands_obj, mix_obj)
       call g_timer%start('self-consistency')
       call self_obj%run()
+      scf_converged = merge('T', 'F', self_obj%converged)
       call g_timer%stop('self-consistency')
 
       call save_state(lattice_obj%symbolic_atoms)
       call dispatch_hamiltonian_export(hamiltonian_obj, energy_obj)
 
       call self_obj%report()
+      if (control_obj%slc_mode /= 'none' .or. lattice_obj%local_strux == 'site') &
+         call report_slc_setup(lattice_obj, .false.)
    end subroutine pre_processing_newclubulk
 
    !---------------------------------------------------------------------------
@@ -162,6 +167,7 @@ contains
       self_obj = self(bands_obj, mix_obj)
       call g_timer%start('self-consistency')
       call self_obj%run()
+      scf_converged = merge('T', 'F', self_obj%converged)
       call g_timer%stop('self-consistency')
 
       call save_state(lattice_obj%symbolic_atoms)
@@ -243,6 +249,7 @@ contains
       self_obj = self(bands_obj, mix_obj)
       call g_timer%start('self-consistency')
       call self_obj%run()
+      scf_converged = merge('T', 'F', self_obj%converged)
       call g_timer%stop('self-consistency')
 
       call save_state(lattice_obj%symbolic_atoms)
@@ -323,6 +330,7 @@ contains
       self_obj = self(bands_obj, mix_obj)
       call g_timer%start('self-consistency')
       call self_obj%run()
+      scf_converged = merge('T', 'F', self_obj%converged)
       call g_timer%stop('self-consistency')
 
       call self_obj%report()
