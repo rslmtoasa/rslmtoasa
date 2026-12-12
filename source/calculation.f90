@@ -1914,7 +1914,7 @@ contains
           .and. pre_processing /= 'buildinterface') then
          call g_logger%fatal("[calculation.check_pre_processing]:"// &
                              "calculation%pre_processing must be one of: ''none'', ''bravais'', "// &
-                             "''buildsurf'', ''newclusurf'', ''newcluimp'', ''buildinterface''", __FILE__, __LINE__)
+                             "''buildsurf'', ''newclubulk'', ''newclusurf'', ''buildinterface''", __FILE__, __LINE__)
       end if
    end subroutine check_pre_processing
 
