@@ -419,7 +419,7 @@ rarely set by hand. Where the code documents no further meaning, the table says 
        cluster site to 1e-6, so the list does not depend on the cluster order. Fatal together with ``njij``,
        ``ijpair``, ``njijk`` or ``pair_radius``.
    * - ``herm_tol``
-     - Real (Ry), default 1e-10. With ``local_strux = 'site'``, max |H_ij - H_ji^+| over the local block and the
+     - Real (Ry), default 1e-10. With ``local_strux = 'site'``, :math:`\max |H_{ij} - H_{ji}^\dagger|` over the local block and the
        local-bulk boundary is written to ``report.out`` and is fatal above ``herm_tol``.
    * - ``acr``, ``reduced_acr``
      - Cluster bookkeeping from the impurity build; no further meaning documented in the code.
