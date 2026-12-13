@@ -171,6 +171,26 @@ are not tracked here; see `docs/DECISIONS.md`.
   gives 2.279e-3). The transverse moment in `write_gbt_scf_diagnostics` (`source/self.f90`) is a square root of a difference of squares and carries
   cancellation error near convergence (4.03e-8 against 4.17e-8 muB).
 
+### Real-space constrained SCF (`constraints_i_cons = 3`) runs away: the field moves the moment along −B — 2026-12-13
+- **Measured (bcc Fe a = 2.86 Å, 2×2×2 primitive supercell, eight types, `nsp = 3`, `periodic_nc`, block recursion, start from a converged FM
+  potential, site 1 target (0.6, 0, 0.8), others +z):** iteration 1 site 1 output 4.8e-3 rad from target towards z, controller field
+  B = (0.038, 0, −0.029) Ry (along +θ̂); iteration 2 output 0.548 rad from target towards z, |B| = 5.0 Ry; iteration 3 |m| = 0.03 μB; from
+  iteration 4 all moments 0 and |B| 15-22 Ry. Site 2: output −4e-4 along x, field +x, next output −0.053 along x. A one-site primitive run
+  started antiparallel to its target diverged the same way (|B| 28 Ry after 15 iterations, total energy 15 Ry off).
+- **Verified, from the source:** the field enters as `B·σ` with full Pauli matrices (`add_constraining_field_hmag`, `hamiltonian_build.f90`:
+  `ee = H0 ± Hz`, off-diagonal `Hx ∓ iHy`); `constrain.f90` method 3 updates `bfield = bfield − λ_t (ê_out − ê_ref)⊥` with λ_max = 10 Ry.
+  With the measured response (moment moves along −B) this update is anti-restoring.
+- **Suspected, not tested:** a sign mismatch between the controller and the `B·σ` convention, made worse by the gain (λ = 10 Ry turns a
+  5e-3 rad deviation into a field of about a third of the Fe exchange splitting). The 2026-10-20 k-space GBT entry above may be the same issue.
+- **Impact:** constraining-field data (`constraint_diagnostics.dat`) cannot be produced on this route; RS-utils `mope fields` output is blocked.
+
+### `pbc = T` cluster breaks the cubic symmetry of real-space GBT frozen-magnon energies — 2026-12-13
+- **Measured (bcc Fe a = 2.86 Å, explicit primitive lattice from `rsutil setup bulk`, `pbc = T`, `n1 = n2 = n3 = 10`, `rc = 80`, `nsp = 3`,
+  `mode = 'mft'`, θ = 90°):** ΔE = +10.04 mRy at q = (0.25, 0.25, 0) and −80.93 mRy at the equivalent (0.25, 0, 0.25) and (0, 0.25, 0.25)
+  (Cartesian, 2π/alat). The same deck without `pbc`, `b1-b3`, `n1-n3`, `ndim` gives 5.165, 5.182, 5.182 mRy; the `tests/scf/cases/frozen_magnon`
+  deck (`crystal_sym = 'bcc'`) gives 5.027, 5.062, 5.062 mRy at a = 2.8612 Å. The `pbc` reference moment is 2.0542 μB against 2.1025 μB without it.
+- **Not traced:** whether the periodic cluster is unsupported for GBT bond phases or for spirals in general. No guard refuses the combination.
+
 ### Explicit-supercell SCF diverges at default mixing; Cr flat spirals collapse — 2026-10-20
 - **Measured:** collinear `nsp = 1` SCF of the 8-atom bcc Fe supercell (`tests/gbt/fixtures`, `beta = 0.1`, Broyden) drops to Diff 1e-5 after about 10
   iterations, then grows. For `tests/spin_response/cr_bcc` (2.95 A, AFM) the flat spiral at q = (0,0,1/4) on 8x8x16 converges to |m| = 0 on both sites
@@ -393,6 +413,10 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Verified:** `lattice%build_from_file` reads the namelist twice; the first read stops at the first out-of-range array element, so a size key
   (`nclu`, `njij`, ...) after such an element is never seen and the second read fails with `iostatus = 5010`. Example: `njij = 2` and
   `ijpair(...)` before `nclu = 1` and `inclu(...)`. Workaround: put all size keys first.
+
+### Constraining-field theory page quotes a different Ry-to-tesla factor — 2026-12-13
+- **Read, not run:** `docs/source/theory/constraining_fields.rst` gives b_2T = 235298.924; `source/math.f90` uses `ry2tesla = 2.35051754997e5`
+  (Ry/μB in eV divided by μB in eV/T); the two differ by 0.1 %. Docs only; the code value is the one used.
 
 ### `constraints_bfield` is pre-sized like the former `constraints_mom_ref` — 2026-11-01
 - **Not tested:** `source/control.f90` pre-sized `constraints_mom_ref` (1,1), which made indexed input fail; that array was fixed.
