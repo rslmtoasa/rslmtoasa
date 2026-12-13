@@ -185,6 +185,12 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Suspected, not tested:** a sign mismatch between the controller and the `B·σ` convention, made worse by the gain (λ = 10 Ry turns a
   5e-3 rad deviation into a field of about a third of the Fe exchange splitting). The 2026-10-20 k-space GBT entry above may be the same issue.
 - **Impact:** constraining-field data (`constraint_diagnostics.dat`) cannot be produced on this route; RS-utils `mope fields` output is blocked.
+- **After `fb4254e` (restoring sign, per-site secant gain, λ0 = 0.02, α = 0.5, cap λ = 10), same deck:** no collapse for 21 iterations
+  (|m| 2.11-2.13 μB, |B| ≤ 1.3 mRy), but site 1 drifts past its target (x 0.586 at iteration 4, 0.704 at iteration 21, target 0.6) while
+  the field changes little. At iteration 21 the output direction did not move while the field had changed, the secant response came out
+  near zero, the gain went to the cap, B jumped to 0.096 Ry and site 1 swung 0.9 rad; |B| = 16.7 Ry at iteration 40. The closed-form
+  oracle (`UnitConstraintControllerOracle`) responds instantly and cannot see this lag. **Suspected, not tested:** the two-call secant
+  measures SCF-mixing lag, not the field response; a field update only after the SCF at fixed field has settled would avoid it.
 
 ### `density_policy` defaults to `relaxed_reference`; frozen-magnon `mode = 'scf'` stops at the second q — 2026-12-13
 - **Verified, from the source:** `control%restore_to_default` sets `density_policy = 'relaxed_reference'` (`source/control.f90:667`); the member
