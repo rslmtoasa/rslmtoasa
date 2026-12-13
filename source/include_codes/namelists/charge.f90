@@ -2,7 +2,7 @@ real(rp) :: gx, gy, gz, gt, a, b, c, amax, bmax, alamda, rmax, gmax, ar2d, sws, 
 integer :: nq3, nr0, numr, numg, numvr, numvg
 !> B7.4: pin the Fermi level to a named region instead of the default free
 !> E_F from cluster neutrality (B7 §1.3). Empty = free.
-character(len=32) :: fix_fermi_to_region
+character(len=32) :: fix_fermi_to_region, madelung_backend
 !> B7.5: layered/interface (calctype='L') region widths, in active layers,
 !> and optional per-region source E_F for the alignment consistency check
 !> (B7 §1.3, CONTRACT_FROZEN_REGION.md §2). fermi_a/fermi_b default to a

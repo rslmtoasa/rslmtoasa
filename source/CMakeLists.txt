@@ -7,6 +7,7 @@ add_library(${PROJECT_NAME} STATIC
     calculation.f90
     calculation_preprocessing.f90
     calculation_reciprocal.f90
+    generalized_madelung.f90
     charge.f90
     charge_interface.f90
     charge_madelung_2d.f90

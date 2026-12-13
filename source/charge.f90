@@ -107,6 +107,7 @@ module charge_mod
       real(rp), dimension(:), allocatable :: bulk_charge
       !> Mix pot
       real(rp) :: vmix
+      character(len=32) :: madelung_backend = 'legacy'
 
       !> Impmat variables
       !> Impurity eletrostatic potential
@@ -416,6 +417,8 @@ contains
       integer :: iostatus, funit
 
       include 'include_codes/namelists/charge.f90'
+      ! Extend only the reader, preserving legacy full output.
+      namelist /charge/ madelung_backend
 
       if (present(fname)) then
          fname_ = fname
@@ -425,6 +428,7 @@ contains
       end if
 
       ! Save previous values
+      madelung_backend = this%madelung_backend
       gx = this%gx
       gy = this%gy
       gz = this%gz
@@ -600,6 +604,17 @@ contains
       this%gy = gy
       this%gz = gz
       this%gt = gt
+      select case (madelung_backend)
+      case ('legacy')
+      case ('generalized')
+         if (this%lattice%control%calctype /= 'B' .or. this%lattice%control%dipole_electrostatics .or. &
+             this%lattice%nbulk /= 0 .or. this%lattice%control%multipole_route == 'general' .or. &
+             len_trim(fix_fermi_to_region) /= 0) &
+            call g_logger%fatal('Generalized Madelung requires free-standing B monopoles without region pinning', __FILE__, __LINE__)
+      case default
+         call g_logger%fatal('Unknown madelung_backend: '//trim(madelung_backend), __FILE__, __LINE__)
+      end select
+      this%madelung_backend = madelung_backend
       this%vmix = vmix
       this%fix_fermi_to_region = fix_fermi_to_region
       this%nlay_a = nlay_a
@@ -627,6 +642,7 @@ contains
 #endif
 
       this%dq(:) = 0.0d0
+      this%madelung_backend = 'legacy'
       this%vmix = 1.0d0
       ! B7.4: free Fermi level is the default (B7 §1.3).
       this%fix_fermi_to_region = ''
@@ -668,7 +684,7 @@ contains
          VMAD0(IM) = this%symbolic_atom(this%lattice%nbulk + im)%potential%vmad
       end do
       nmad = this%lattice%ntot
-      if (nmad > npot) then
+      if (this%madelung_backend == 'legacy' .and. nmad > npot) then
          write (*, *) "# DE ATOMOS NA CELA FERE AS DIMENSOES ATRIBUIDAS"
          write (*, *) "             JOB ABORTADO                       "
          write (*, *) "NTOT=", nmad, "DIFF NDIM=", NPOT, "IN MAD"
@@ -678,7 +694,19 @@ contains
       DIF = 0.d0
       tdq(:) = 0.0d0
       tdq(:) = this%dq(:)
-      dif = sum(tdq(:))
+      if (this%madelung_backend == 'generalized') then
+         associate (lat => this%lattice)
+            dif = sum(tdq(lat%iz(:nmad)))
+            if (lat%pbc .and. any([lat%b1, lat%b2, lat%b3])) then
+               if (.not.(abs(dif) <= 2.e-8_rp)) &
+                  call g_logger%fatal('Non-neutral periodic Madelung cell, Q='//fmt('es16.8', dif), __FILE__, __LINE__)
+               if (rank == 0 .and. abs(dif) > 1.e-11_rp) &
+                  call g_logger%warning('Periodic Madelung residual Q='//fmt('es16.8', dif), __FILE__, __LINE__)
+            end if
+         end associate
+      else
+         dif = sum(tdq(:))
+      end if
       !write (*, *) ″DIF IN MAD PROGRAM = ″, DIF
 
       if (abs(dif) > 0.5) then
@@ -688,6 +716,7 @@ contains
       ! MADMAT in bulkmat writes an ntot x ntot matrix to mad.mat.
       ! Use the same dimension here; nbas can differ from ntot in reduced cells.
       allocate (AMAD(nmad, nmad), stat=i_stat)
+      if (i_stat /= 0) call g_logger%fatal('Cannot allocate bulk Madelung matrix', __FILE__, __LINE__)
       open (15, file="mad.mat", form="unformatted", STATUS="OLD")
       do i = 1, nmad
          read (15) (AMAD(i, j), j=1, nmad)
@@ -979,6 +1008,11 @@ contains
       integer :: nsize, nbmx, nkrmx, nkdmx, j7rlat, j7dlat, j7work, j7amad, lmxst, nkr, nkd
       logical :: isopen
       integer :: i, j
+      if (this%madelung_backend == 'generalized') then
+         if (rank == 0) call generalized_bulkmat(this)
+         call g_parallel_context%barrier()
+         return
+      end if
       inquire (unit=10, opened=isopen)
       if (isopen) then
          call g_logger%fatal('charge%bulkmat, file ves.out: Unit 10 is already open', __FILE__, __LINE__)
@@ -1027,6 +1061,73 @@ contains
       close (11)
    end subroutine bulkmat
 
+   !> The electronic cluster may be larger than the physical charge motif.
+   !> Preserve the mad.mat record layout and leave the Ry and sphere terms to bulkpot.
+   subroutine generalized_bulkmat(this)
+      use generalized_madelung_mod, only: generalized_matrix
+      class(charge), intent(in) :: this
+      real(rp), allocatable :: matrix(:, :), sites(:, :), row(:), reference(:)
+      real(rp) :: vectors(3, 3), scale
+      integer :: n, nc, i, j, k, first, unit, stat
+      logical :: mask(3)
+      character(len=100) :: description
+      character(len=24), parameter :: gauge(0:3) = [character(len=24) :: &
+         'zero at infinity', 'wire log scale L', 'slab symmetric zero mode', 'tin foil, cell mean zero']
+
+      associate (lat => this%lattice)
+         n = lat%ntot
+         nc = lat%nrec
+         mask = lat%pbc .and. [lat%b1, lat%b2, lat%b3]
+         if (n < 1 .or. nc < 1 .or. n > lat%kk .or. lat%nbulk /= 0) &
+            call g_logger%fatal('Generalized Madelung requires a complete free-standing motif', __FILE__, __LINE__)
+         if (any(lat%iz(:n) /= lat%izp(:n)) .or. any(lat%iz(:n) < 1) .or. any(lat%iz(:n) > nc)) &
+            call g_logger%fatal('Generalized Madelung requires consistent primitive-site class ordering', __FILE__, __LINE__)
+         allocate (matrix(n, n), sites(3, n), row(nc), reference(nc), stat=stat)
+         if (stat /= 0) call g_logger%fatal('Cannot allocate generalized Madelung matrix', __FILE__, __LINE__)
+         scale = lat%alat/0.52917721_rp
+         call rdistn(lat%crd, sites, n, this%gx, this%gy, this%gz, this%gt)
+         call rdistn(lat%a, vectors, 3, this%gx, this%gy, this%gz, this%gt)
+         write (description, '(a,3l1,a,i1,a,i0)') 'Generalized Madelung mask=', mask, ' d=', count(mask), ' sites=', n
+         call g_logger%info(trim(description)//' gauge='//trim(gauge(count(mask)))// &
+                            ' exp cutoff=48, periodic |Q| <= 2e-8 e', __FILE__, __LINE__)
+         call generalized_matrix(sites*scale, vectors*scale, mask, matrix, stat)
+         select case (stat)
+         case (2)
+            call g_logger%fatal('Invalid or ill-conditioned periodic lattice', __FILE__, __LINE__)
+         case (3)
+            call g_logger%fatal('Coincident sites in generalized Madelung cell', __FILE__, __LINE__)
+         case (4)
+            call g_logger%fatal('Wire Ewald quadrature did not converge', __FILE__, __LINE__)
+         case (0)
+            ! The potential of a repeated class must be unique for every class charge vector.
+         case default
+            call g_logger%fatal('Invalid generalized Madelung geometry or matrix', __FILE__, __LINE__)
+         end select
+         do k = 1, nc
+            first = findloc(lat%iz(:n), k, dim=1)
+            if (first == 0) call g_logger%fatal('Missing class in Madelung motif', __FILE__, __LINE__)
+            if (count(lat%iz(:n) == k) == 1) cycle
+            do i = first, n
+               if (lat%iz(i) /= k) cycle
+               row = 0
+               do j = 1, n
+                  row(lat%iz(j)) = row(lat%iz(j)) + matrix(j, i)
+               end do
+               if (i == first) reference = row
+               if (maxval(abs(reference - row)) > 1.e-10_rp) &
+                  call g_logger%fatal('Split electrostatically inequivalent sites into separate classes', __FILE__, __LINE__)
+            end do
+         end do
+      end associate
+
+      open (newunit=unit, file='mad.mat', form='unformatted', status='replace', action='write')
+      do i = 1, n
+         write (unit) matrix(:, i)
+      end do
+      close (unit)
+   end subroutine generalized_bulkmat
+
+
    !---------------------------------------------------------------------------
    ! DESCRIPTION:
    !> @brief
@@ -1039,6 +1140,8 @@ contains
       real(rp), dimension(3) :: temp_bsx, temp_bsy, temp_bsz
       integer :: i, j
 
+      if (this%madelung_backend == 'generalized') &
+         call g_logger%fatal('Generalized Madelung does not support embedded surfaces', __FILE__, __LINE__)
       ! locally defining translational vectors
       bs(1, 1) = this%bsx(1); bs(2, 1) = this%bsy(1); bs(3, 1) = this%bsz(1)
       bs(1, 2) = this%bsx(2); bs(2, 2) = this%bsy(2); bs(3, 2) = this%bsz(2)
@@ -1438,6 +1541,8 @@ contains
       real(rp) :: r2, dd
       integer :: i, j, jj, ii, l, kk
       real(rp), dimension(:, :), pointer :: cr
+      if (this%madelung_backend == 'generalized') &
+         call g_logger%fatal('Generalized Madelung does not support embedded impurities', __FILE__, __LINE__)
 #ifdef USE_SAFE_ALLOC
       if (allocated(this%wsimp)) call g_safe_alloc%deallocate('charge.wsimp', this%wsimp)
       if (allocated(this%amad)) call g_safe_alloc%deallocate('charge.amad', this%amad)
@@ -2320,6 +2425,32 @@ contains
       RETURN
    end subroutine wkinit
 
+   !> Serialize only the generalized inputs. Surface workspace is undefined for bulk.
+   subroutine print_generalized(this, unit, file)
+      use iso_fortran_env, only: output_unit
+      class(charge), intent(in) :: this
+      integer, intent(in), optional :: unit
+      character(len=*), intent(in), optional :: file
+      integer :: dest
+      character(len=32) :: madelung_backend
+      real(rp) :: gx, gy, gz, gt, vmix
+      namelist /charge/ madelung_backend, gx, gy, gz, gt, vmix
+
+      madelung_backend = this%madelung_backend
+      gx = this%gx
+      gy = this%gy
+      gz = this%gz
+      gt = this%gt
+      vmix = this%vmix
+      if (present(unit) .and. present(file)) &
+         call g_logger%fatal('Argument error: both unit and file are present', __FILE__, __LINE__)
+      dest = output_unit
+      if (present(unit)) dest = unit
+      if (present(file)) open (newunit=dest, file=file, delim='apostrophe')
+      write (dest, nml=charge)
+      if (present(file)) close (dest)
+   end subroutine print_generalized
+
    !---------------------------------------------------------------------------
    ! DESCRIPTION:
    !> @brief
@@ -2342,6 +2473,10 @@ contains
 
       ! scalar
 
+      if (this%madelung_backend == 'generalized') then
+         call print_generalized(this, unit, file)
+         return
+      end if
       gx = this%gx
       gy = this%gy
       gz = this%gz
@@ -2639,6 +2774,10 @@ contains
 
       ! scalar
 
+      if (this%madelung_backend == 'generalized') then
+         call print_generalized(this, unit, file)
+         return
+      end if
       nml = namelist_generator('charge')
 
       call nml%add('gx', this%gx)
