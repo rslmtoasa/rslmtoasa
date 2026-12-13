@@ -11,6 +11,9 @@ module cfd
    !
    real(dblprec) :: constrained_mom_err
    real(dblprec) :: lambda = 10
+   !> Method 3: initial per-site gain (Ry/rad) and step damping.
+   real(dblprec), parameter :: lambda0 = 0.02_dblprec
+   real(dblprec), parameter :: alpha = 0.5_dblprec
    real(dblprec) :: lambda_t
    real(dblprec) :: induced_mom_thresh = 0.5_dblprec
    real(dblprec) :: cfd_prefac = 1.0_dblprec
@@ -49,6 +52,10 @@ module cfd
    real(dblprec), dimension(:, :), allocatable :: d_delta
    real(dblprec), dimension(:, :), allocatable :: s_delta
    real(dblprec), dimension(:, :), allocatable :: dd_delta
+   ! method 3: secant-gain history (previous transverse field and error)
+   real(dblprec), dimension(:, :), allocatable :: prev_err, prev_b
+   real(dblprec), dimension(:), allocatable :: lam_site
+   logical, dimension(:), allocatable :: have_prev
    !
    private
    !
@@ -72,12 +79,20 @@ contains
             if (size(d_delta, 2) == ndim) then
                if (present(i_cons_in)) i_cons = i_cons_in
                if (present(code_prefac)) cfd_prefac = code_prefac
+               prev_err = 0.0_dblprec
+               prev_b = 0.0_dblprec
+               lam_site = lambda0
+               have_prev = .false.
                return
             end if
          end if
          if (allocated(d_delta)) deallocate(d_delta)
          if (allocated(s_delta)) deallocate(s_delta)
          if (allocated(dd_delta)) deallocate(dd_delta)
+         if (allocated(prev_err)) deallocate(prev_err)
+         if (allocated(prev_b)) deallocate(prev_b)
+         if (allocated(lam_site)) deallocate(lam_site)
+         if (allocated(have_prev)) deallocate(have_prev)
          allocate (d_delta(ncomp, ndim))
          allocate (s_delta(ncomp, ndim))
          allocate (dd_delta(ncomp, ndim))
@@ -87,6 +102,11 @@ contains
          d_delta = 0.0_dblprec
          s_delta = 0.0_dblprec
          dd_delta = 0.0_dblprec
+         allocate (prev_err(ncomp, ndim), prev_b(ncomp, ndim), lam_site(ndim), have_prev(ndim))
+         prev_err = 0.0_dblprec
+         prev_b = 0.0_dblprec
+         lam_site = lambda0
+         have_prev = .false.
          if (present(i_cons_in)) i_cons = i_cons_in
          if (present(code_prefac)) cfd_prefac = code_prefac
       else
@@ -94,6 +114,10 @@ contains
          if (allocated(d_delta)) deallocate (d_delta)
          if (allocated(s_delta)) deallocate (s_delta)
          if (allocated(dd_delta)) deallocate (dd_delta)
+         if (allocated(prev_err)) deallocate (prev_err)
+         if (allocated(prev_b)) deallocate (prev_b)
+         if (allocated(lam_site)) deallocate (lam_site)
+         if (allocated(have_prev)) deallocate (have_prev)
       end if
       !
    end subroutine initialize_cfd
@@ -118,7 +142,8 @@ contains
       integer :: na
       real(dblprec), dimension(:, :), allocatable :: mom_tmp
       real(dblprec), dimension(3) :: e_i, e_out, c_in
-      real(dblprec), dimension(3) :: m_delta, bfield_new, transverse, torque
+      real(dblprec), dimension(3) :: m_delta, bfield_new, transverse, torque, b_in, db, dd
+      real(dblprec) :: chi
       real(dblprec) :: etcon, ma, mnorm, angle, cosine, metric_sum, field_coupling
       logical :: update_lambda_
 
@@ -175,8 +200,10 @@ contains
                bfield(:, na) = bfield(:, na) - lambda_t*mom_tmp(:, na)
             end if
          else if (i_cons == 3) then
-            ! Historical multiplier-style penalty controller with
-            ! orthogonalization (b _|_ m).
+            ! Transverse Lagrange-multiplier controller (b _|_ e_i).  The field
+            ! enters H as +B.sigma and the moment moves along -B, so a restoring
+            ! update is +lam*d.  The per-site gain lam is the secant estimate
+            ! 1/chi from the last two calls, chi = -dd.db/(db.db), capped at lambda.
             !
             ma = norm2(mom_in(:, na))
             if (ma <= tiny(1.0_dblprec) .or. norm2(mom_ref(:, na)) <= tiny(1.0_dblprec)) then
@@ -193,8 +220,22 @@ contains
                mom_tmp(:, na) = e_out - e_i
                ! Gramm-Schmidt step
                mom_tmp(:, na) = mom_tmp(:, na) - sum(mom_tmp(:, na)*e_i)*e_i
-               etcon = etcon + 0.5_dblprec*lambda_t*sum(mom_tmp(:, na)**2)
-               bfield(:, na) = bfield(:, na) - lambda_t*mom_tmp(:, na)
+               b_in = bfield(:, na) - sum(bfield(:, na)*e_i)*e_i
+               if (update_lambda_ .and. have_prev(na)) then
+                  db = b_in - prev_b(:, na)
+                  dd = mom_tmp(:, na) - prev_err(:, na)
+                  if (sum(db*db) > 1.0d-24) then
+                     chi = -sum(dd*db)/sum(db*db)
+                     if (chi > 0.0_dblprec) lam_site(na) = min(1.0_dblprec/chi, lambda)
+                  end if
+               end if
+               if (update_lambda_) then
+                  prev_b(:, na) = b_in
+                  prev_err(:, na) = mom_tmp(:, na)
+                  have_prev(na) = .true.
+               end if
+               etcon = etcon + 0.5_dblprec*lam_site(na)*sum(mom_tmp(:, na)**2)
+               bfield(:, na) = bfield(:, na) + alpha*lam_site(na)*mom_tmp(:, na)
                ! Method 3 is a transverse Lagrange multiplier.  Remove a
                ! longitudinal restart component as well as round-off drift.
                bfield(:, na) = bfield(:, na) - sum(bfield(:, na)*e_i)*e_i
@@ -413,7 +454,6 @@ contains
       !
       ! Scale up the controller strength when the merit value is small.
       if (etcon < 1.0d-2) lambda_t = min(1.2_dblprec*lambda_t, 1.0e4_dblprec)
-      if (i_cons == 3) lambda_t = min(lambda_t*(2.0_dblprec - lambda_t/lambda), lambda)
       !if(i_cons==5) lambda_t=min(lambda_t*(2.0_dblprec-lambda_t/lambda),lambda)
       if (i_cons == 5) lambda_t = min(lambda_t + 2.0_dblprec, lambda)
       ! if(i_cons==4) lambda_t=min(lambda_t+1.0_dblprec,25.0_dblprec)

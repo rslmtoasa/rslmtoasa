@@ -20,15 +20,15 @@ program test_constraining_field
    call check('aligned field', maxval(abs(field)), 0.0d0, failures)
    call check('aligned energy', energy, 0.0d0, failures)
 
-   ! A controlled canting in +x produces a Hamiltonian coefficient in -x.
+   ! Field enters H as +B.sigma; the moment moves along -B, so a +x canting needs a +x field.
    theta = 0.3d0
    mom(:, 1) = [sin(theta), 0.0d0, cos(theta)]
    ref(:, 1) = [0.0d0, 0.0d0, 1.0d0]
    field = 0.0d0
    call constrain(mom, ref, field, 1, energy, .false.)
-   call check_true('canted field opposes deviation', field(1, 1) < 0.0d0, failures)
+   call check_true('canted field restores deviation', field(1, 1) > 0.0d0, failures)
    call check('canted field longitudinal component', field(3, 1), 0.0d0, failures)
-   call check('canted energy', energy, 5.0d0*sin(theta)**2, failures)
+   call check('canted energy', energy, 0.5d0*0.02d0*sin(theta)**2, failures)
 
    ! A restart seed is retained only in the transverse subspace; a
    ! longitudinal component is not a constraint torque.
@@ -36,7 +36,7 @@ program test_constraining_field
    call constrain(mom, ref, field, 1, energy, .false.)
    call check('seed longitudinal component removed', field(3, 1), 0.0d0, failures)
 
-   ! For E = lambda*|m_perp|^2/2, B = -dE/dm_perp.
+   ! For E = lambda0*|m_perp|^2/2 (fresh history), dE/dtheta = lambda0*sin*cos.
    h = 1.0d-6
    mom(:, 1) = [sin(theta + h), 0.0d0, cos(theta + h)]
    field = 0.0d0
@@ -45,7 +45,7 @@ program test_constraining_field
    field = 0.0d0
    call constrain(mom, ref, field, 1, eminus, .false.)
    derivative = (eplus - eminus)/(2.0d0*h)
-   call check('finite-difference penalty derivative', derivative, 10.0d0*sin(theta)*cos(theta), failures)
+   call check('finite-difference penalty derivative', derivative, 0.02d0*sin(theta)*cos(theta), failures)
 
    ! Rotate both input vectors in the SOC-free spin space; the field and energy
    ! must rotate covariantly and the scalar penalty must remain invariant.

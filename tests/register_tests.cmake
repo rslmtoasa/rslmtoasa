@@ -348,6 +348,7 @@ if(RUN_UNIT_TESTS)
   add_fortran_unit_test(UnitStruxLmax3PairBlocks quick SOURCES ${TestDIR}/unit/test_strux_lmax3_pair_blocks.f90 LABELS strux)
   add_fortran_unit_test(UnitAbspinlibIntegrators quick SOURCES ${TestDIR}/validation/test_abspinlib_integrators.f90 LABELS spin_integrators)
   add_fortran_unit_test(UnitConstrainingField quick SOURCES ${TestDIR}/unit/test_constraining_field.f90 LABELS constraints)
+  add_fortran_unit_test(UnitConstraintControllerOracle quick SOURCES ${TestDIR}/unit/test_constraint_controller_oracle.f90 LABELS constraints)
 
   # --- XC: three consolidated executables ---------------------------------------------------
   add_fortran_unit_test(UnitXcKernels quick LABELS xc
