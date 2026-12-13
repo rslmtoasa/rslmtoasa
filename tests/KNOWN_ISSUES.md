@@ -176,13 +176,23 @@ are not tracked here; see `docs/DECISIONS.md`.
   potential, site 1 target (0.6, 0, 0.8), others +z):** iteration 1 site 1 output 4.8e-3 rad from target towards z, controller field
   B = (0.038, 0, −0.029) Ry (along +θ̂); iteration 2 output 0.548 rad from target towards z, |B| = 5.0 Ry; iteration 3 |m| = 0.03 μB; from
   iteration 4 all moments 0 and |B| 15-22 Ry. Site 2: output −4e-4 along x, field +x, next output −0.053 along x. A one-site primitive run
-  started antiparallel to its target diverged the same way (|B| 28 Ry after 15 iterations, total energy 15 Ry off).
+  started antiparallel to its target diverged the same way (|B| 28 Ry after 15 iterations, total energy 15 Ry off). The supercell run
+  above used the code default `density_policy = 'relaxed_reference'`; with `density_policy = 'constrained_spiral'` the same deck gives
+  0.544 rad at iteration 2 and |m| = 0.03 μB at iteration 3 (site 1), the same course.
 - **Verified, from the source:** the field enters as `B·σ` with full Pauli matrices (`add_constraining_field_hmag`, `hamiltonian_build.f90`:
   `ee = H0 ± Hz`, off-diagonal `Hx ∓ iHy`); `constrain.f90` method 3 updates `bfield = bfield − λ_t (ê_out − ê_ref)⊥` with λ_max = 10 Ry.
   With the measured response (moment moves along −B) this update is anti-restoring.
 - **Suspected, not tested:** a sign mismatch between the controller and the `B·σ` convention, made worse by the gain (λ = 10 Ry turns a
   5e-3 rad deviation into a field of about a third of the Fe exchange splitting). The 2026-10-20 k-space GBT entry above may be the same issue.
 - **Impact:** constraining-field data (`constraint_diagnostics.dat`) cannot be produced on this route; RS-utils `mope fields` output is blocked.
+
+### `density_policy` defaults to `relaxed_reference`; frozen-magnon `mode = 'scf'` stops at the second q — 2026-12-13
+- **Verified, from the source:** `control%restore_to_default` sets `density_policy = 'relaxed_reference'` (`source/control.f90:667`); the member
+  docstring and `DEVELOPER_MAP.md` say the default is `'constrained_spiral'`.
+- **Measured (bcc Fe primitive, `nsp = 3`, `mode = 'scf'`, `branch_mode = 'acoustic'`, θ = 15° and 90°, no `density_policy` in the deck):**
+  the Γ reference and the first q converge, then `self%build_from_file` stops with "gbt_single_q with density_policy="relaxed_reference" is
+  unsupported" (`self.f90:1436`, from `calculation.f90:1439`), exit code 1, no `frozen_magnon.dat`. Setting
+  `density_policy = 'constrained_spiral'` in `&control` avoids the stop. `mode = 'mft'` is not affected.
 
 ### `pbc = T` cluster breaks the cubic symmetry of real-space GBT frozen-magnon energies — 2026-12-13
 - **Measured (bcc Fe a = 2.86 Å, explicit primitive lattice from `rsutil setup bulk`, `pbc = T`, `n1 = n2 = n3 = 10`, `rc = 80`, `nsp = 3`,
