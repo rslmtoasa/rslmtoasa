@@ -409,6 +409,8 @@ contains
       orb_pol = this%orb_pol
       ccor_2c = this%ccor_2c
       ccor_elin = this%ccor_elin
+      ccor_sum = this%ccor_sum
+      ccor_radius = this%ccor_radius
       ccor_vmt_mode = this%ccor_vmt_mode
       ccor_debug = this%ccor_debug
       ccor_strict = this%ccor_strict
@@ -805,6 +807,9 @@ contains
          end do
       end if
 
+      this%ccor_sum = lower(trim(ccor_sum))
+      this%ccor_radius = ccor_radius
+      call prepare_ccor_window(this)
    end subroutine build_from_file
 
    !> @brief Reset Hamiltonian flags, arrays, and cached bounds to defaults.
@@ -940,6 +945,9 @@ contains
          this%ccor_vmt_mode = 'surface_scalar'
       this%ccor_debug = .false.
       this%ccor_strict = .false.
+      this%ccor_sum = 'standard'
+      this%ccor_radius = 0.0_rp
+      if (allocated(this%ccor_weight)) deallocate(this%ccor_weight)
       this%v_alpha(:) = [1, 0, 0]
       this%v_beta(:) = [1, 0, 0]
       this%q_ss(:) = [0.0_rp, 0.0_rp, 0.0_rp]
