@@ -751,7 +751,11 @@ contains
          call this%clusba(this%r2, this%cr*this%alat, ia, this%kk, this%kk, nt_store)
          this%nn_max = max(this%nn_max, nt_store)
          do m = 1, nt_store
-            if (sum(this%sbarvec(:,m)**2) >= this%r2) cycle
+            if (sum(this%sbarvec(:,m)**2) >= this%r2) then
+               ! Keep the slot, but publish zero padding with the absent block.
+               this%sbarvec(:,m) = 0.0_rp
+               cycle
+            end if
             local_target = 0
             if (m == 1) then
                local_target = 1
