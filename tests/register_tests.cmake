@@ -205,11 +205,18 @@ if(RUN_REG_TESTS)
     COMMAND "${PY}" "${TestDIR}/sigma/test_sigma_gloc.py" "--binary" "${TestBinary}"
       "--workdir" "${CMAKE_BINARY_DIR}/Testing/sigma/bccFe")
 
+  set(_pytest_env "${CMAKE_COMMAND}" -E env "FC=${CMAKE_Fortran_COMPILER}" "OPENBLAS_NUM_THREADS=1"
+      "RS_LMTO_TEST_CMAKE_ARGS=-DENABLE_MARCH_NATIVE=OFF")
+  # The isolated radial driver uses GNU Fortran preprocessing and runtime checks.
+  if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
+    rslmto_add_test(NAME RadialMatching TIER quick LABELS radial regression
+      COMMAND ${_pytest_env} "${PY}" -m pytest -q -p no:cacheprovider
+        "${TestDIR}/regression/test_radial_matching.py")
+  endif()
+
   # --- Kubo transport operators and backends (pytest) -----------------------------------------
   # The compile-based suites build Debug dense-reference drivers themselves (about 75 s for both);
   # test_transport_backend.py runs the executable of this build (RSLMTO_EXE).
-  set(_pytest_env "${CMAKE_COMMAND}" -E env "FC=${CMAKE_Fortran_COMPILER}" "OPENBLAS_NUM_THREADS=1"
-      "RS_LMTO_TEST_CMAKE_ARGS=-DENABLE_MARCH_NATIVE=OFF")
   rslmto_add_test(NAME TransportOperatorSource TIER quick LABELS transport regression
     COMMAND ${_pytest_env} "${PY}" -m pytest -q -p no:cacheprovider
       "${TestDIR}/regression/test_octupole_operators.py" "${TestDIR}/regression/test_quadrupole_operators.py")
