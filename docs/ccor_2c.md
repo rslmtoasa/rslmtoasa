@@ -22,6 +22,24 @@ hall_ccor_work = hall + hallcc
 These merged arrays are an implementation detail of the operator application.
 They are not used as the bare `h` input to an `h-o-h` product.
 
+## Scope and convergence
+
+CCOR is off by default. For three-dimensional periodic calculations use
+`ccor_sum='standard'` with `ccor_radius=0`. Check the physical hopping and
+CCOR range at a fixed screening solve radius, then change the solve radius
+at fixed retained range. Check the spectral interval before recursion.
+A small SCF residual alone cannot establish convergence with distance.
+
+With fewer than three periodic directions, enabling two-centre CCOR emits
+an experimental-use warning at Hamiltonian initialization. This includes
+both standard and tapered slab calculations. The global `pbc` switch and
+the three physical flags determine periodicity, independently of the
+replica counts and electrostatic backend. The warning leaves the requested
+operator and all existing checks in effect. In monolayer tests the bands
+near the Fermi level remained sensitive to both cutoffs even after electronic
+convergence. For routine slabs leave `ccor_2c=.false.`. Generalized Madelung
+and HOH can be used independently of CCOR.
+
 ## Formula
 
 The implemented scalar kernel is

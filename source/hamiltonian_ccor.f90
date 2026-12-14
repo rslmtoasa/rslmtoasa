@@ -19,6 +19,16 @@ contains
       real(rp) :: hop, distance, delta(3)
       character(len=384) :: msg
 
+      ! Use the physical boundary flags, independent of replica size and Madelung backend.
+      if (this%ccor_2c .and. rank == 0) then
+         associate(lat => this%lattice)
+            periodic = lat%pbc .and. [lat%b1, lat%b2, lat%b3]
+         end associate
+         if (.not. all(periodic)) call g_logger%warning( &
+            'Reduced-dimensional CCOR is experimental. Check retained and screening radii before interpreting spectra.', &
+            __FILE__, __LINE__)
+      end if
+
       if (allocated(this%ccor_weight)) deallocate(this%ccor_weight)
       if (this%ccor_sum == 'standard') then
          if (this%ccor_radius /= 0.0_rp) call g_logger%fatal('ccor_radius requires ccor_sum=radial_cosine.', __FILE__, __LINE__)
