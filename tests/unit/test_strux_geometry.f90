@@ -184,7 +184,7 @@ contains
    end subroutine screening_masks
 
    subroutine local_order(nl, mode, lmaxw)
-      ! A finite inversion-symmetric triangle along x. Probe each source
+      ! An asymmetric finite triangle. Probe each source
       ! separately to bypass the existing pair averaging in symstr.
       integer, intent(in) :: nl, mode, lmaxw
       integer, parameter :: p(3) = [1,3,2]
