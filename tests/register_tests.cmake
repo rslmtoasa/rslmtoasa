@@ -375,6 +375,8 @@ if(RUN_UNIT_TESTS)
     rslmto_add_test(NAME ${_case} TIER quick LABELS unit strux ccor
       WORKING_DIRECTORY "${_dir}" COMMAND UnitCcorWindow ${_mode})
   endforeach()
+  rslmto_add_test(NAME UnitCcorWarning TIER quick LABELS unit strux ccor
+    COMMAND "${PY}" "${TestDIR}/unit/check_ccor_warning.py" $<TARGET_FILE:UnitCcorWindow>)
   set_tests_properties(UnitCcorWindow_import PROPERTIES PASS_REGULAR_EXPRESSION "radial_cosine requires generated STRUX Sdot")
   set_tests_properties(UnitCcorWindow_override PROPERTIES PASS_REGULAR_EXPRESSION "radial_cosine only supports periodic_nc")
   set_tests_properties(UnitCcorWindow_alias PROPERTIES PASS_REGULAR_EXPRESSION "Incomplete CCOR image support")

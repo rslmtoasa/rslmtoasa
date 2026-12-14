@@ -69,6 +69,7 @@ UnitCcorWindow_missing,quick,ccor;strux;unit,0.01,unit core,
 UnitCcorWindow_bulk,quick,ccor;strux;unit,0.01,unit core,
 UnitCcorWindow_import,quick,ccor;strux;unit,0.01,unit core,
 UnitCcorWindow_override,quick,ccor;strux;unit,0.01,unit core,
+UnitCcorWarning,quick,ccor;strux;unit,0.11,unit core,tests/unit/check_ccor_warning.py
 UnitNeighborCapacity,quick,strux;unit,0.05,unit core,
 UnitStruxGeometry,quick,strux;unit,0.04,unit core,
 UnitAbspinlibIntegrators,quick,spin_integrators;unit,4.78,unit core,

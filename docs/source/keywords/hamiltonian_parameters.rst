@@ -82,7 +82,15 @@ ccor_2c
 
 **Default:** ``.false.``
 
-**Purpose:** Enable the second-order combined-correction term.
+**Purpose:** Enable the two-centre combined-correction term.
+
+.. warning::
+
+   CCOR is experimental with fewer than three physical periodic directions.
+   The program warns at initialization and keeps the selected operator.
+   This applies to standard and tapered sums. Check the retained range and
+   screening radius separately before interpreting spectra. The Madelung
+   backend is independent of this option.
 
 **Example:**
 

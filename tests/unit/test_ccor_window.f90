@@ -15,6 +15,7 @@ program test_ccor_window
    type(hamiltonian) :: h
    character(len=16) :: mode
    integer :: u, i
+   logical :: standard
    real(rp) :: factor, expected
 
    call get_command_argument(1, mode)
@@ -41,7 +42,9 @@ program test_ccor_window
    lat%pbc = .true.
    lat%b1 = .true.
    lat%b2 = .true.
-   lat%b3 = mode == 'bulk'
+   lat%b3 = mode == 'bulk' .or. mode == 'periodic' .or. mode == 'open'
+   if (mode == 'open') lat%pbc = .false.
+   if (mode == 'wire') lat%b1 = .false.
    lat%strux_backend = 'strux_lib'
    lat%strux_want_sdot = .true.
    lat%strux_sdot_ready = mode /= 'import'
@@ -84,20 +87,25 @@ program test_ccor_window
    end do
 
    open(newunit=u,file=ctrl%fname,status='replace')
-   write(u,'(a)') '&hamiltonian ccor_2c=.true., ccor_strict=.true.'
-   if (mode /= 'standard') write(u,'(a)') "ccor_sum='radial_cosine', ccor_radius=4.0"
+   standard = any(mode == [character(len=16) :: 'standard', 'wire', 'open', 'periodic', 'off'])
+   write(u,'(a,l1,a)') '&hamiltonian ccor_2c=', mode /= 'off', ', ccor_strict=.true.'
+   if (.not. standard) write(u,'(a)') "ccor_sum='radial_cosine', ccor_radius=4.0"
    write(u,'(a)') '/'
    close(u)
    h = hamiltonian(q)
+   if (mode == 'off') then
+      if (h%ccor_2c) error stop 'Unexpected CCOR activation'
+      stop
+   end if
    if (mode == 'override') h%magnetic_representation = 'gbt_single_q'
    call h%build_ccor_bulk()
    ! Pure s, S=0, Sdot=1. The outer-half cosine gives exactly 1/2 at 3 A.
-   factor = merge(1.0_rp,0.5_rp,mode == 'standard')
+   factor = merge(1.0_rp,0.5_rp,standard)
    expected = -0.5_rp*ang2au**2*factor
    if (maxval(abs(h%eecc(1,1,2,:)-expected)) > 1.e-13_rp) error stop 'Pair weight, sign or units'
    if (maxval(abs(h%eecc(1,1,1,:)+ang2au**2)) > 1.e-13_rp) error stop 'Onsite term'
    h%ccor_elin = 0.5_rp
    call h%build_ccor_bulk()
    if (any(abs(h%eecc) > 0.0_rp)) error stop 'Zero surface prefactor'
-   if (mode /= 'standard' .and. mode /= 'taper') error stop 'Missing rejection'
+   if (.not. standard .and. mode /= 'taper') error stop 'Missing rejection'
 end program test_ccor_window
