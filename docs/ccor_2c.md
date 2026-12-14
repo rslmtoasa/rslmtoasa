@@ -157,14 +157,66 @@ Transport (conductivity) moments with `ccor_2c` run the legacy CPU loops; `fast_
 refuse `ccor_2c`. The transport velocity includes the `Hcc_2c` hopping (v = i[H, x], also on the k-space
 route), and with `hoh` it stays out of the `h*o` products (`UnitVelocityCommutator`).
 
-Accelerated `hoh+ccor_2c` remains routed to the exact legacy CPU path. It
-cannot be represented by simply merging `ee+eecc`, because that would generate
-unwanted `Hcc*o*h`, `h*o*Hcc`, and `Hcc*o*Hcc` terms. A future accelerated
-implementation should keep the existing two-sweep `h-o-h` kernel and add a
-separate `Hcc` matvec after the orthogonalization correction.
+For native CPU Chebyshev, `fast_dp` selects the double-precision legacy
+loops. With HOH, `fast` supports separate CCOR addition in its two-sweep
+kernel. The batched and MKL Chebyshev selectors fall back to legacy for
+HOH. Folding CCOR into a bare HOH leg would generate spurious cross terms.
+
+## Experimental finite slab window
+
+For a free-standing sheet with the generalized monopole kernel, retain
+the standard bravais B setup and set these entries in the existing groups.
+The example gives a 5 Å hopping radius and an 8 Å screening solve. They
+are regression settings and carry no convergence guarantee.
+
+```fortran
+&lattice
+  pbc=.true., b1=.true., b2=.true., b3=.false.
+  n1=10, n2=10, n3=1
+  ct(:)=5.0, r2=25.0, strux_solve_scale=2.56
+  strux_backend='strux_lib', screening='fitted', strux_want_sdot=.true.
+/
+&charge
+  madelung_backend='generalized'
+/
+&hamiltonian
+  ccor_2c=.true., ccor_strict=.true., ccor_vmt_mode='surface_scalar'
+  ccor_sum='radial_cosine', ccor_radius=5.0, ccor_elin=0.0
+/
+```
+
+For each directed image use the length \(r=|r_j+A n-r_i|\) in Å. Multiply
+the assembled two-centre block once by 1 for \(r\le R/2\), by
+\(\sin^2[\pi(1-r/R)]\) for \(R/2<r<R\), and by 0 for \(r\ge R\).
+Here \(R\) is `ccor_radius`. No point group is assumed. Reversal, origin
+shifts and equivalent image relabelings preserve this scalar. A freshly
+truncated window based on the cell translation alone lacks that property.
+Finite radii can still give appreciably different bands.
+
+The implementation checks the complete directed image list against
+the wrapped electronic graph. It accepts a positive radius up to the
+hopping radius `sqrt(r2)=ct(1)`, which must lie between shells. Increase
+the electronic replica if images alias. The solve radius is
+`sqrt(r2*max(1,strux_solve_scale))`. Both the native two-step action
+and the effective export retain products out to twice the hopping radius.
+The window requires a periodic, undisplaced, two-dimensional B cell with
+one class per basis site, global axes, `periodic_nc`, and strict surface
+data. Keep the open replica count at one. Generate valid radial surface
+data before using strict CCOR. A zero scalar prefactor with valid data
+gives zero correction.
+
+Omitting the selector retains `standard` with zero radius and no taper.
+Weights are rebuilt from the input geometry on startup. Repeat the inputs
+on restart. Old sidecars and cached matrices never select a prescription.
+The default electrostatic backend remains `legacy`. The physical mask
+now enters the primitive STRUX solve even with CCOR off. Standalone STRUX
+calls with no mask retain TTT. Explicit clusters get no extra replicas.
+The final physical neighbor now uses the ordinary expansion when Watson
+is absent, so affected STRUX values can change in three dimensions too.
 
 ## Omissions
 
-The implementation deliberately omits three-centre CCOR, active `ccd2`
-contributions, mixed CCOR-spin-orbit terms, and a dedicated accelerated
-`hoh+ccor_2c` kernel.
+The implementation omits three-centre CCOR, active `ccd2` contributions
+and mixed CCOR–spin-orbit terms. No unique infinite-range slab sum,
+total-energy functional, forces or transport accuracy follows from the
+finite-window operator checks.
