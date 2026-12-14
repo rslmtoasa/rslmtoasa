@@ -1570,8 +1570,7 @@ contains
             lm = no(ino)
             if (n == lm) goto 1000
          end do
-         print *, 'Atom type', n, 'not found in representative atoms'
-         stop
+         call g_logger%fatal('Missing representative for atom type '//int2str(n), __FILE__, __LINE__)
 1000     imax = nn(ino, 1)
          do iii = 1, imax
             idnn(iii) = 0
@@ -1590,16 +1589,17 @@ contains
             eps = .0001
             k = 0
             do ii = 2, imax
-               a1 = ret(1) - set(1, n, ii)
-               a2 = ret(2) - set(2, n, ii)
-               a3 = ret(3) - set(3, n, ii)
+               a1 = ret(1) - set(1, lk, ii)
+               a2 = ret(2) - set(2, lk, ii)
+               a3 = ret(3) - set(3, lk, ii)
                aaa = a1**2 + a2**2 + a3**2
                if (aaa < eps) then
                   k = ii
                   eps = aaa
                end if
             end do
-            if (k == 0) goto 1200
+            if (k == 0) call g_logger%fatal('Unmatched neighbor vector at atom '//int2str(i)// &
+               '. Check representative rows and periodic replica size.', __FILE__, __LINE__)
             if (idnn(k) /= 0) call g_logger%fatal('Duplicate neighbor vector in remd', __FILE__, __LINE__)
             idnn(k) = jj
          end do
@@ -1612,15 +1612,6 @@ contains
          write (12) (nn(inn, jnn), jnn=1, nn(inn, 1))
       end do
       return
-1200  write (17, 10002)
-      print *, 'atom:', i
-      stop
-      !  9  WRITE(6, 223)I, SET(1, I, J), SET(2, I, J), SET(3, I, J)
-10000 format(i5, 3f9.4)
-      !--REORDERS NEIGHBORS FOR I LARGER THAN NTOT ACCORDING TO TYPICAL NO--
-10001 format(3i5)
-10002 format(" VECTOR   NOT FOUND ")
-10003 format(" TYPE NO  NOT FOUND ")
    end subroutine remd
 
    !> @brief Compute the minimum-image coordinate difference between two atoms.

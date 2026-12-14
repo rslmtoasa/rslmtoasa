@@ -649,7 +649,7 @@ contains
          do m = 1, nt_store
             vec_target(:) = this%sbarvec(:, m)
             ! ct can include graph slots outside the retained hopping radius.
-            if (this%pbc .and. sum(vec_target**2) >= this%r2) cycle
+            if (sum(vec_target**2) >= this%r2) cycle
             if (m == 1) then
                ja = ia
                jb = ib
@@ -749,11 +749,13 @@ contains
          call this%clusba(this%r2, this%cr*this%alat, ia, this%kk, this%kk, nt_store)
          this%nn_max = max(this%nn_max, nt_store)
          do m = 1, nt_store
+            if (sum(this%sbarvec(:,m)**2) >= this%r2) cycle
             local_target = 0
             if (m == 1) then
                local_target = 1
             else
                ja = this%nn(ia, m)
+               if (ja == 0) cycle
                do k = 1, nsolve
                   if (local_global(k) == ja) then
                      local_target = k
@@ -1271,8 +1273,7 @@ contains
    end subroutine publish_legacy_screening_alpha
 
    !> @brief Collect local cluster vectors within a cutoff.
-   !> @details Selects neighbors around atom ia from crd, sorted by distance, for
-   !>          use in the legacy structure-constant screening routines.
+   !> @details STRUX uses graph slots. Legacy screening uses the Cartesian cutoff list.
    !> @param[inout] this Lattice object providing helper context.
    !> @param[in] r2 Cutoff radius squared.
    !> @param[in] crd Candidate cluster coordinates.
@@ -1316,9 +1317,10 @@ contains
       ii = 1
       if (present(sbarvec_out)) sbarvec_out(:, 1) = 0.0d0
 
-      ! Periodic STRUX consumers must use the same slot and image as the
-      ! native graph, including bonds that cross a supercell face.
-      if (this%pbc .and. trim(lower(this%strux_backend)) == 'strux_lib' .and. allocated(this%nn)) then
+      ! Retain graph slots even when ct and sqrt(r2) differ. Screening
+      ! can include extra sites, and retained S/Sdot blocks outside r2
+      ! stay zero. Periodic bonds may cross a supercell face.
+      if (trim(lower(this%strux_backend)) == 'strux_lib' .and. allocated(this%nn)) then
          n = this%nn(ia, 1)
          if (present(sbarvec_out)) then
             if (n > size(sbarvec_out, 2)) call g_logger%fatal('Neighbor vector array too small', __FILE__, __LINE__)
@@ -1326,7 +1328,11 @@ contains
          do k = 2, n
             nn = this%nn(ia, k)
             if (nn <= 0) cycle
-            call this%f_wrap_coord_diff(nat, crd, ia, nn, dum)
+            if (this%pbc) then
+               call this%f_wrap_coord_diff(nat, crd, ia, nn, dum)
+            else
+               dum = crd(:,nn) - crd(:,ia)
+            end if
             if (cache) this%sbarvec(:, k) = dum
             if (present(sbarvec_out)) sbarvec_out(:, k) = dum
          end do

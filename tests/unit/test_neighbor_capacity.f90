@@ -34,6 +34,7 @@ program test_neighbor_capacity
    lat%strux_backend = 'strux_lib'
    call dense_graph(107, .false.)
    call dense_graph(1027, .true.)
+   call finite_slots()
    call periodic_graph()
    call operator_storage()
 #ifdef USE_MPI
@@ -77,6 +78,30 @@ contains
       call lat%build_neighbor_map([0.0_rp], crd, labels, nn)
       if (any(nn(:, 1) /= 1)) error stop 'Zero cutoff lost onsite'
    end subroutine dense_graph
+
+   subroutine finite_slots()
+      real(rp) :: crd(3,3), vec(3,3), ref(3), disp(3,3,4)
+      integer :: k, labels(3), slots(4)
+
+      lat%pbc = .false.
+      lat%kk = 3
+      lat%ntot = 3
+      labels = [1,2,3]
+      crd = 0
+      crd(1,:) = [0.0_rp,2.0_rp,1.0_rp]
+      ! r2 can span more atoms than the electronic graph, or vice versa.
+      call lat%build_neighbor_map([0.5_rp], crd, labels, lat%nn)
+      call lat%clusba(6.25_rp, crd, 1, 3, 3, k, vec, cache_vectors=.false.)
+      if (k /= 1) error stop 'Finite support exceeds the native row'
+      call lat%build_neighbor_map([2.5_rp], crd, labels, lat%nn)
+      call lat%clusba(1.5_rp**2, crd, 1, 3, 3, k, vec, cache_vectors=.false.)
+      if (k /= 3 .or. any(vec(1,2:3) /= [2.0_rp,1.0_rp])) error stop 'Finite interleaved slots'
+      open(12, status='scratch', form='unformatted')
+      call lat%remd(crd, labels, [2,3,1], lat%nn, 3, 3, 3, 3, 4, disp, slots, ref)
+      close(12)
+      if (any(lat%nn(1,2:3) /= [2,3])) error stop 'Permutation of representatives'
+      deallocate(lat%nn)
+   end subroutine finite_slots
 
    subroutine periodic_graph()
       integer :: i, j, labels(8)
