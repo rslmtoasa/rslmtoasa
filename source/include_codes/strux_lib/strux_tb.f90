@@ -111,6 +111,7 @@ subroutine strux_tb(alat_ang, a, cr, iz, ia, wav_ang, r2_ang2, npold, sbar, sbar
     opts%auto_alpha = .false.
     opts%want_sdot = .false.
     opts%lmaxw = -1
+    opts%periodic = .false.  ! Explicit local cluster.
     opts%pair_cutoff = sqrt(cutoff_solve2) * ang2bohr
     opts%solve_cutoff = sqrt(cutoff_solve2) * ang2bohr
     opts%screening_mode = STRUX_LMTO47_IALPHA_MANUAL

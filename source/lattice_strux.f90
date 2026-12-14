@@ -545,6 +545,13 @@ contains
       ! although crystal_sym names the bulk lattice.
       finite_cluster = .not. this%pbc .and. (trim(lower(this%crystal_sym)) == 'file' .or. this%control%calctype == 'S')
 
+      ! Without PBC, built-in bulk lattices still use a periodic primitive
+      ! solve for the interior of the recursion cluster. Explicit local
+      ! solves below take their entire geometry from the cluster itself.
+      if (this%pbc) opts%periodic = [this%b1, this%b2, this%b3]
+      if (finite_cluster) opts%periodic = .false.
+      write (17, '(a,3l1)') 'STRUX screening translations=', opts%periodic
+
       if (finite_cluster) then
          ! A non-periodic lattice has already been expanded into the finite
          ! cluster in lattice%bravais or build_surf_full.  Preserve that boundary condition for
@@ -865,6 +872,7 @@ contains
 
       local_opts = opts
       local_opts%source_atom = 1
+      local_opts%periodic = .false.
       select case (opts%screening_mode)
       case (STRUX_LMTO47_IALPHA_MANUAL)
          call strux_compute(local_opts, nsolve, nspec, nl, this%alat*ang2au, plat, pos, ips, lmxb, &

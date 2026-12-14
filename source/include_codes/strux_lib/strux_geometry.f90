@@ -71,15 +71,62 @@ end module strux_orbital_indexing
 
 module strux_pair_table
 !- Neighbor table construction with the package iax/ntab layout.
+    use strux_errors, only: rx
     implicit none
     private
 
-    public :: strux_pairs
+    public :: strux_pairs, active_dual
 
 contains
 
+subroutine active_dual(avec, periodic, dual)
+!> Return the reciprocal vectors without 2*pi in the active subspace.
+!> Inactive columns vanish and their lattice vectors need not be independent.
+    implicit none
+    double precision, intent(in) :: avec(3,3)
+    logical, intent(in) :: periodic(3)
+    double precision, intent(out) :: dual(3,3)
+    integer :: axes(3), i, j, k
+    double precision :: normal(3), area, volume
+    double precision, parameter :: tol = 64d0*epsilon(1d0)
+
+    dual = 0d0
+    if (.not. any(periodic)) return
+    axes = pack([1, 2, 3], periodic, [0, 0, 0])
+    do i = 1, count(periodic)
+        if (norm2(avec(:,axes(i))) <= tiny(1d0)) call rx('active_dual: zero periodic vector')
+    end do
+
+    i = axes(1)
+    if (count(periodic) == 1) then
+        dual(:,i) = avec(:,i)/dot_product(avec(:,i), avec(:,i))
+        return
+    end if
+    j = axes(2)
+    normal = cross(avec(:,i), avec(:,j))
+    area = norm2(normal)
+    if (area <= tol*norm2(avec(:,i))*norm2(avec(:,j))) call rx('active_dual: dependent periodic vectors')
+    if (count(periodic) == 2) then
+        dual(:,i) = cross(avec(:,j), normal)/area**2
+        dual(:,j) = cross(normal, avec(:,i))/area**2
+        return
+    end if
+    k = axes(3)
+    volume = dot_product(normal, avec(:,k))
+    if (abs(volume) <= tol*area*norm2(avec(:,k))) call rx('active_dual: singular periodic cell')
+    dual(:,i) = cross(avec(:,j), avec(:,k))/volume
+    dual(:,j) = cross(avec(:,k), avec(:,i))/volume
+    dual(:,k) = normal/volume
+contains
+    pure function cross(a, b) result(c)
+        double precision, intent(in) :: a(3), b(3)
+        double precision :: c(3)
+        c = [a(2)*b(3) - a(3)*b(2), a(3)*b(1) - a(1)*b(3), a(1)*b(2) - a(2)*b(1)]
+    end function cross
+end subroutine active_dual
+
 subroutine strux_pairs(nbas, nspec, alat, plat, pos, rmax, ips, lmxb, &
-    nttab, ntab, iax)
+    nttab, ntab, iax, periodic)
 !> Purpose:
 !>   Enumerate all pair blocks within the real-space cutoff.
 !> Notes:
@@ -93,12 +140,15 @@ subroutine strux_pairs(nbas, nspec, alat, plat, pos, rmax, ips, lmxb, &
     integer,  intent(out) :: nttab
     integer,  intent(out) :: ntab(nbas+1)
     integer,  intent(inout), allocatable :: iax(:,:)
+    logical, intent(in), optional :: periodic(3)
 
     integer,  parameter :: niax = 10
     integer,  parameter :: nmax_init = 50000
     double precision :: rmax2, avec(3,3), dr(3), dsq
     integer  :: ib, jb, n1, n2, n3, ipair
-    integer  :: n1lo, n1hi, n2lo, n2hi, n3lo, n3hi
+    integer  :: lo(3), hi(3)
+    double precision :: dual(3,3), center(3), extent(3)
+    logical :: mask(3)
     integer  :: i, j, k
     integer, allocatable :: iax_tmp(:,:)
     integer, allocatable :: npair_site(:)
@@ -111,10 +161,12 @@ subroutine strux_pairs(nbas, nspec, alat, plat, pos, rmax, ips, lmxb, &
     end do
     rmax2 = rmax * rmax
 
-    n1hi = ceiling(rmax / sqrt(avec(1,1)**2 + avec(2,1)**2 + avec(3,1)**2) + 1)
-    n2hi = ceiling(rmax / sqrt(avec(1,2)**2 + avec(2,2)**2 + avec(3,2)**2) + 1)
-    n3hi = ceiling(rmax / sqrt(avec(1,3)**2 + avec(2,3)**2 + avec(3,3)**2) + 1)
-    n1lo = -n1hi;  n2lo = -n2hi;  n3lo = -n3hi
+    ! For d = A*n + offset, |n_i + dual_i.offset| <= |dual_i|*rmax.
+    ! A length-only bound would miss skew cancellations and rewrapped sites.
+    mask = .true.
+    if (present(periodic)) mask = periodic
+    call active_dual(avec, mask, dual)
+    extent = rmax*norm2(dual, dim=1)
 
     nalloc = nmax_init
     allocate(iax_tmp(niax, nalloc))
@@ -131,6 +183,7 @@ subroutine strux_pairs(nbas, nspec, alat, plat, pos, rmax, ips, lmxb, &
 
         ipair = ipair + 1
         if (ipair > nalloc) then
+            if (nalloc > huge(nalloc)/2) call rx('strux_pairs: pair count overflow')
             nalloc = nalloc * 2
             call resize_iax(iax_tmp, niax, ipair-1, nalloc)
         end if
@@ -146,9 +199,14 @@ subroutine strux_pairs(nbas, nspec, alat, plat, pos, rmax, ips, lmxb, &
         iax_tmp(10,ipair) = 0
 
         do jb = 1, nbas
-            do n1 = n1lo, n1hi
-            do n2 = n2lo, n2hi
-            do n3 = n3lo, n3hi
+            center = -matmul(transpose(dual), (pos(:,jb) - pos(:,ib))*alat)
+            ! Allow integer differences of two translations in maksp0.
+            if (any(abs(center) + extent >= dble(huge(1)/2))) call rx('strux_pairs: translation overflow')
+            lo = floor(center - extent)
+            hi = ceiling(center + extent)
+            do n1 = lo(1), hi(1)
+            do n2 = lo(2), hi(2)
+            do n3 = lo(3), hi(3)
                 if (ib == jb .and. n1 == 0 .and. n2 == 0 .and. n3 == 0) cycle
                 do k = 1, 3
                     dr(k) = (pos(k,jb) - pos(k,ib))*alat &
@@ -159,6 +217,7 @@ subroutine strux_pairs(nbas, nspec, alat, plat, pos, rmax, ips, lmxb, &
 
                 ipair = ipair + 1
                 if (ipair > nalloc) then
+                    if (nalloc > huge(nalloc)/2) call rx('strux_pairs: pair count overflow')
                     nalloc = nalloc * 2
                     call resize_iax(iax_tmp, niax, ipair-1, nalloc)
                 end if
@@ -194,6 +253,7 @@ subroutine strux_pairs(nbas, nspec, alat, plat, pos, rmax, ips, lmxb, &
                 exit
             end if
         end do
+        if (iax_tmp(6,i) == 0) call rx('strux_pairs: missing reverse pair')
     end do
 
     if (allocated(iax)) deallocate(iax)
