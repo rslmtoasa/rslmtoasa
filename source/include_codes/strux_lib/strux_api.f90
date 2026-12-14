@@ -259,7 +259,7 @@ subroutine strux_lmto47(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
 
     allocate(rwats(nbas), bas_loc(3, nbas), plat_loc(3,3))
     rwats = 0d0
-    if (lmaxw >= 0) rwats = rmt(ips)
+    if (lmaxw >= 0) rwats = rmt(ips)/avw
     bas_loc = pos
     plat_loc = plat
     kap1(1) = 0d0
@@ -322,7 +322,7 @@ subroutine strux_lmto47_autoalpha(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
 
     allocate(rwats(nbas), bas_loc(3, nbas), plat_loc(3,3))
     rwats = 0d0
-    if (lmaxw >= 0) rwats = rmt(ips)
+    if (lmaxw >= 0) rwats = rmt(ips)/avw
     bas_loc = pos
     plat_loc = plat
     kap1(1) = 0d0

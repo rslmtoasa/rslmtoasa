@@ -13,7 +13,7 @@ module strux_lmto47_mode_solver
     use strux_geometry_math, only: drr2x
     use strux_pair_expansion, only: mstrx2, mstrx3
     use strux_solver_assembly, only: alwats, addtos, symstr
-    use strux_support, only: strux_fail
+    use strux_support, only: strux_fail, lmxcg_max
     implicit none
     private
 
@@ -183,7 +183,7 @@ subroutine expand_screening_lmto47(nbas, nspec, nl, ips, lmxb, alpha_l, adot_l, 
     end do
 end subroutine expand_screening_lmto47
 
-subroutine maksp0_lmto47(plat, bas, cg, cy, diagv, iax, indxcg, iop, jcg, kap2, nlsqr, npr, sp0)
+subroutine maksp0_lmto47(plat, bas, cg, cy, diagv, iax, indxcg, iop, jcg, kap2, nlsqr, npr, sp0, has_watson)
 !> Purpose:
 !>   Build dense LMTO47 `maksp0` matrices for one local cluster.
 !> Notes:
@@ -192,6 +192,7 @@ subroutine maksp0_lmto47(plat, bas, cg, cy, diagv, iax, indxcg, iop, jcg, kap2, 
 !>   for the current local cluster layout.
     implicit none
     integer, intent(in) :: iop, nlsqr, npr
+    logical, intent(in) :: has_watson
     integer, parameter :: niax = 10
     integer, intent(in) :: iax(niax, npr), indxcg(*), jcg(*)
     double precision, intent(in) :: cg(*), cy(*), kap2, diagv(*), bas(3,*), plat(3,3)
@@ -208,6 +209,7 @@ subroutine maksp0_lmto47(plat, bas, cg, cy, diagv, iax, indxcg, iop, jcg, kap2, 
     do ipr = 1, npr
         offs(ipr) = offs(ipr-1) + iax(9, ipr)
     end do
+    if (offs(npr) /= nlsqr) call strux_fail('maksp0_lmto47: inconsistent local basis dimension')
     do ipr = 1, npr
         nlsqri = iax(9, ipr)
         offi = offs(ipr-1)
@@ -225,7 +227,7 @@ subroutine maksp0_lmto47(plat, bas, cg, cy, diagv, iax, indxcg, iop, jcg, kap2, 
             block = 0d0
             blockd = 0d0
             if (iop == 1) then
-                if (jpr /= npr) then
+                if (.not. has_watson .or. jpr /= npr) then
                     call mstrx2(kap2, dr, nlsqri, nlsqrj, blkdim, cg, indxcg, jcg, cy, 11, block, blockd)
                 else
                     call mstrx3(kap2, dr, nlsqri, nlsqrj, blkdim, cg, indxcg, jcg, cy, 1, block, blockd)
@@ -233,7 +235,7 @@ subroutine maksp0_lmto47(plat, bas, cg, cy, diagv, iax, indxcg, iop, jcg, kap2, 
                 sp0(offi+1:offi+nlsqri, offj+1:offj+nlsqrj) = block(1:nlsqri, 1:nlsqrj)
                 sp0(offj+1:offj+nlsqrj, offi+1:offi+nlsqri) = transpose(block(1:nlsqri, 1:nlsqrj))
             else
-                if (jpr /= npr) then
+                if (.not. has_watson .or. jpr /= npr) then
                     call mstrx2(kap2, dr, nlsqri, nlsqrj, blkdim, cg, indxcg, jcg, cy, 12, block, blockd)
                 else
                     call mstrx3(kap2, dr, nlsqri, nlsqrj, blkdim, cg, indxcg, jcg, cy, 2, block, blockd)
@@ -448,8 +450,9 @@ subroutine salph1_lmto47_direct(nbas, nenv, nl2, ldot, ndimW, lmaxw, npr, plat, 
     double precision, intent(out) :: balph(ndimW, nenv), bdot(ndimW, nenv)
 
     double precision, allocatable :: a(:), d(:), s0a(:,:), s0d(:,:), work(:)
-    integer, allocatable :: ipiv(:)
-    integer :: i, j, info
+    integer, allocatable :: ipiv(:), members(:,:)
+    integer :: j, info, nmember
+    logical :: has_watson
 
     allocate(a(ndimW), d(ndimW), s0a(ndimW,ndimW), s0d(ndimW,ndimW))
     s0a = 0d0
@@ -461,8 +464,19 @@ subroutine salph1_lmto47_direct(nbas, nenv, nl2, ldot, ndimW, lmaxw, npr, plat, 
     d = 0d0
     if (ldot) d = -adotv / (alphv*alphv)
 
-    call maksp0_lmto47(plat, bas, cg, cy, a, iax, indxcg, 1, jcg, el, ndimW, npr, s0a)
-    if (ldot) call maksp0_lmto47(plat, bas, cg, cy, d, iax, indxcg, 2, jcg, el, ndimW, npr, s0d)
+    ! iax contains physical pairs only. Match the extra diagonal appended
+    ! by alwats with a concentric auxiliary in the local matrix only.
+    has_watson = lmaxw >= 0
+    nmember = npr + merge(1, 0, has_watson)
+    allocate(members(niax, nmember))
+    members(:,1:npr) = iax
+    if (has_watson) then
+        members(:,nmember) = iax(:,1)
+        members(9,nmember) = (lmaxw + 1)**2
+    end if
+    call maksp0_lmto47(plat, bas, cg, cy, a, members, indxcg, 1, jcg, el, ndimW, nmember, s0a, has_watson)
+    if (ldot) call maksp0_lmto47(plat, bas, cg, cy, d, members, indxcg, 2, jcg, el, ndimW, nmember, s0d, has_watson)
+    deallocate(members)
 
     call dpzero(balph, ndimW*nenv)
     do j = 1, nenv
@@ -521,11 +535,14 @@ subroutine strscr_lmto47(nbas, npadl, npadr, alat, plat, bas, rwats, nl, kap, nk
 
     if (nkap /= 1) call strux_fail('strscr_lmto47: only one-kappa LMTO47 is implemented')
 
+    if (lmaxw >= lmxcg_max) call strux_fail('strscr_lmto47: Watson lmax exceeds Gaunt table size')
+    if (lmaxw >= 0 .and. any(rwats <= 0d0)) call strux_fail('strscr_lmto47: nonpositive Watson radius')
     nbasp  = nbas + npadl + npadr
     nbaspp = 2*nbasp - nbas
     nttab  = ntab(nbasp+1)
     nl2    = nl**2
-    source_only = present(source_atom) .and. source_atom > 0
+    source_only = .false.
+    if (present(source_atom)) source_only = source_atom > 0
     iat_first = 1
     iat_last = nbasp
     if (source_only) then
@@ -570,7 +587,9 @@ subroutine strscr_lmto47(nbas, npadl, npadr, alat, plat, bas, rwats, nl, kap, nk
             end if
 
             call pack_screening_lmto47(alpha(1,offik), adot(1,offik), iax(1,iclus), nl2, nbaspp, 1, nclus, ndimW, alphv, adotv)
-            if (lmaxw >= 0) call alwats(ndimL, kap(ik), 2, lmaxw, rwats(iat), alphv, adotv)
+            ! Pack d(alpha_W)/dx. The inverse-alpha derivative is formed
+            ! once for all entries in salph1_lmto47_direct.
+            if (lmaxw >= 0) call alwats(ndimL, kap(ik), 1, lmaxw, rwats(iat), alphv, adotv)
 
             nenv = iax(9, iclus)
             call salph1_lmto47_direct(nbaspp, nenv, nl2, ldot, ndimW, lmaxw, nclus, &

@@ -39,7 +39,8 @@ subroutine build_common_tables(nbas, nspec, alat, plat, pos, rmax, ips, lmxb, &
     call mkiaxd(nttab, lmxb, ips, iax)
     if (maxval(lmxb) > lmxcg_max - 1) call strux_fail('strux_lib: lmax > 3 exceeds the Gaunt table size')
     call scg(lmxcg_max, cg, indxcg, jcg)
-    call sylmnc(cy, 2*maxval(lmxb))
+    ! A Watson sphere may have a higher lmax than the physical basis.
+    call sylmnc(cy, 2*(lmxcg_max - 1))
 end subroutine build_common_tables
 
 subroutine allocate_sdot_array(ldot, nl2, nttab, sdot_out)
