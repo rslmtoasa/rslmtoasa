@@ -3660,6 +3660,8 @@ contains
       !
       !.. Local Scalars ..
       logical :: FREE
+      logical :: radial_ok
+      integer :: match
       integer :: IFCORE, IIR, IR, ISI, ISP, IVAL, JR, KONFIG, L, LP1, NN, NRE
       real(rp) :: C, DL, DPHI, DPHIP, E, EB1, EB2, EVAL, FLLP1, GFAC, P, &
                   PHI, PHIP, PI, Q0, Q1, Q2, R, RMAX, RO, ROCRIT, SLO, &
@@ -3789,7 +3791,8 @@ contains
                !       ″ NN=″, NN, ″ EVAL=″, EVAL, ″ Q0=″, Q0
                ! end if
                call RSEQSR(EB1, EB2, EVAL, TOLVAL, Z, L, NN, VAL, SLO, V(1, ISP), G, SUM, A, B, &
-                           rofi, NR, NRE, 0)
+                           rofi, NR, NRE, 0, radial_ok, match)
+               if (.not. radial_ok) call g_logger%fatal('RSEQSR failed in NEWRHO', __FILE__, __LINE__)
                EV(IVAL) = EVAL
                SUMEV(ISP) = SUMEV(ISP) + EVAL*Q0 + Q1
                if (trace_radial) then
@@ -3812,7 +3815,7 @@ contains
                   VAL = VAL/SQRT(SUM)
                   SLO = SLO/SQRT(SUM)
                   call PHDFSR(Z, L, V(1, ISP), EVAL, A, B, rofi, NR, G, VAL, SLO, GP, GPP, PHI, DPHI, &
-                              PHIP, DPHIP, P, TOLVAL, NN)
+                              PHIP, DPHIP, P, TOLVAL, NN, match)
                end if
                if (trace_radial) then
                   call this%write_fixed_u_csv_row(trace_unit, 'radial_replay_eigenvalue', &
@@ -3937,6 +3940,7 @@ contains
       !
       !.. Local Scalars ..
       integer :: ICORE, IFCORE, IR, ISP, KONF, L, LL, LP1, NODES, NRE
+      logical :: radial_ok
       real(rp) :: C, DEG, DFCORE, DLML, E1, E2, ECOR0, ECORE, FLLP1, &
                   GFAC, QCORE, R, RHORIM, RMAX, RORIM, SLO, SUM, TMC, &
                   VAL, YYY
@@ -3981,7 +3985,8 @@ contains
                ECOR0 = EC(ICORE)
                VAL = 1.d-30
                SLO = -VAL
-               call RSEQSR(E1, E2, ECOR0, TOL, Z, L, NODES, VAL, SLO, V(1, ISP), G, SUM, A, B, rofi, NR, NRE, 0)
+               call RSEQSR(E1, E2, ECOR0, TOL, Z, L, NODES, VAL, SLO, V(1, ISP), G, SUM, A, B, rofi, NR, NRE, 0, radial_ok)
+               if (.not. radial_ok) call g_logger%fatal('RSEQSR failed in RHOCOR', __FILE__, __LINE__)
                ECORE = ECOR0
                YYY = ECOR0 - V(NR, ISP) + 2*Z/RMAX
                if (NRE == NR .and. YYY < 0.d0) then
@@ -3991,7 +3996,8 @@ contains
                   end do
                   SLO = VAL*(DLML + L + 1)/RMAX
                   call RSEQSR(E1, E2, ECORE, TOL, Z, L, NODES, VAL, SLO, V(1, ISP), G, SUM, A, B, &
-                              rofi, NR, NRE, 0)
+                              rofi, NR, NRE, 0, radial_ok)
+                  if (.not. radial_ok) call g_logger%fatal('RSEQSR failed in RHOCOR', __FILE__, __LINE__)
                end if
                EC(ICORE) = ECORE
                FLLP1 = L*(L + 1)
@@ -4090,7 +4096,8 @@ contains
                ECOR0 = EC(ICORE)
                VAL = 1.d-30
                SLO = -VAL
-               call RSEQSR(E1, E2, ECOR0, TOL, Z, L, NODES, VAL, SLO, V(1, ISP), G, SUM, A, B, rofi, NR, NRE, 0)
+               call RSEQSR(E1, E2, ECOR0, TOL, Z, L, NODES, VAL, SLO, V(1, ISP), G, SUM, A, B, rofi, NR, NRE, 0, radial_ok)
+               if (.not. radial_ok) call g_logger%fatal('RSEQSR failed in RHOCOR', __FILE__, __LINE__)
                ECORE = ECOR0
                YYY = ECOR0 - V(NR, ISP) + 2*Z/RMAX
                if (NRE == NR .and. YYY < 0.d0) then
@@ -4100,7 +4107,8 @@ contains
                   end do
                   SLO = VAL*(DLML + L + 1)/RMAX
                   call RSEQSR(E1, E2, ECORE, TOL, Z, L, NODES, VAL, SLO, V(1, ISP), G, SUM, A, B, &
-                              rofi, NR, NRE, 0)
+                              rofi, NR, NRE, 0, radial_ok)
+                  if (.not. radial_ok) call g_logger%fatal('RSEQSR failed in RHOCOR', __FILE__, __LINE__)
                end if
                EC(ICORE) = ECORE
                FLLP1 = L*(L + 1)
@@ -4140,16 +4148,23 @@ contains
          , 0pf12.5)
    end subroutine RHOCOR
 
-   subroutine RSEQSR(EB1, EB2, E, TOL, Z, L, NOD, VAL, SLO, V, G, Q, A, B, rofi, NR, NRE, IPR)
+   subroutine RSEQSR(EB1, EB2, E, TOL, Z, L, NOD, VAL, SLO, V, G, Q, A, B, rofi, NR, NRE, IPR, radial_ok, match, anchor)
       !  SOLVES RADIAL SCALAR RELATIVISTIC EQ. TO GIVEN BCS AND NODES.
       !  VAL, SLO ARE BC´S FOR LARGE COMPONENT U(R) WITH PSI=(U/R)*YLM.
       !  OUTPUT WAVEFCT IS NORMALIZED TO 1.    (M.METHFESSEL 2/87)
+      !  E, G, Q, NRE and optional matching index MATCH are usable
+      !  only on success. ANCHOR is the central PHDFSR matching index.
       !
       !.. Implicit Declarations ..
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+      use, intrinsic :: iso_fortran_env, only: error_unit
       implicit none
       !
       !.. Formal Arguments ..
       integer, intent(in) :: IPR, L, NOD, NR
+      logical, intent(out) :: radial_ok
+      integer, intent(out), optional :: match
+      integer, intent(in), optional :: anchor
       integer, intent(inout) :: NRE
       real(rp), intent(in) :: A, B, EB1, EB2, SLO, TOL, VAL, Z
       real(rp), intent(inout) :: E, Q
@@ -4158,6 +4173,7 @@ contains
       !
       !.. Local Scalars ..
       integer :: K, K2, KC, NCTP, NCTP0, NIT, NITMAX, NOD1, NOD2, NODE, NSAVE
+      integer :: kc_low, kc_high, nre_low, nre_high, kfixed, nre_fixed
       real(rp) :: C, DE, E1, E2, FAC, FLLP1, R, RATIO, RE, RHOK, SLO1, &
                   SLO2, SLOP, TMCR, VAL1, VAL2, VALU, WGT, XMIN, XRIM
       !
@@ -4170,6 +4186,13 @@ contains
       ! ... Executable Statements ...
       !
       NITMAX = 400
+      radial_ok = .false.
+      kfixed = 0
+      nre_fixed = 0
+      kc_low = 0
+      kc_high = 0
+      nre_low = 0
+      nre_high = 0
       C = 274.074d0
       if (IPR >= 1) then
          write (6, 10000) Z, L, NOD, VAL, SLO, EB1, EB2
@@ -4180,11 +4203,15 @@ contains
       call FCTP0(L, rofi, V, Z, NR, A, B, NCTP0, XRIM, XMIN, NSAVE)
       do
          ! ----- START ITERATIONS TO FIND ENERGY ------
-         NIT = NIT + 1
-         if (NIT > NITMAX) then
-            write (6, 10001) NITMAX, L, NOD, NODE, E
+         if (NIT >= NITMAX) then
+            call failed('iteration limit')
+            return
          end if
-         if (NIT > NITMAX) return
+         NIT = NIT + 1
+         if (.not. ieee_is_finite(E)) then
+            call failed('nonfinite trial energy')
+            return
+         end if
          if (E <= E1 .or. E >= E2) then
             E = .5d0*(E1 + E2)
          end if
@@ -4208,7 +4235,18 @@ contains
          if (VALU*SLOP > 0.d0 .and. NOD == 0) then
             K2 = NRE - 10
          end if
-         call RSQSR2(E, L, Z, V, NRE, K2, VALU, SLOP, G, VAL2, SLO2, NOD2, KC, A, B, rofi, NR)
+         if (kfixed > 0) then
+            ! Keep the physical boundary and the original inner cutoff.
+            if (NRE /= nre_fixed .or. kfixed < K2 - MOD(K2 + 1, 2)) then
+               call failed('fixed match outside current radial domain')
+               return
+            end if
+         end if
+         call RSQSR2(E, L, Z, V, NRE, K2, VALU, SLOP, G, VAL2, SLO2, NOD2, KC, A, B, rofi, NR, kfixed)
+         if (kfixed > 0 .and. KC /= kfixed) then
+            call failed('fixed match no longer adjacent on the same lobe')
+            return
+         end if
          call RSQSR1(E, L, Z, V, KC, G, VAL1, SLO1, NOD1, A, B, rofi, NR)
          NODE = NOD1 + NOD2
          if (NODE /= NOD) then
@@ -4217,13 +4255,19 @@ contains
             end if
             if (NODE > NOD) then
                E2 = E
+               kc_high = 0
             end if
             if (NODE < NOD) then
                E1 = E
+               kc_low = 0
             end if
             E = .5d0*(E1 + E2)
          else
             ! ---- CORRECTION TO EIGENVALUE ----
+            if (VAL1 == 0.d0 .or. VAL2 == 0.d0) then
+               call failed('zero amplitude at matching point')
+               return
+            end if
             RATIO = VAL2/VAL1
             Q = 0.d0
             do K = 2, KC
@@ -4234,18 +4278,64 @@ contains
                Q = Q + (rofi(K) + B)*G(K, 1)**2
             end do
             Q = A*(Q - .5d0*(rofi(NRE) + B)*G(NRE, 1)**2)
+            if (.not. ieee_is_finite(Q) .or. Q <= 0.d0) then
+               call failed('invalid radial integral')
+               return
+            end if
             DE = -VAL2*(SLO2 - RATIO*SLO1)/Q
+            if (.not. ieee_is_finite(DE)) then
+               call failed('nonfinite energy correction')
+               return
+            end if
             if (IPR >= 2 .or. NIT >= NITMAX - 5) then
                write (6, 10002) NIT, L, NODE, NRE, KC, E1, E, E2, DE
             end if
             if (DE > 0d0) then
                E1 = E
+               kc_low = KC
+               nre_low = NRE
             end if
             if (DE < 0d0) then
                E2 = E
+               kc_high = KC
+               nre_high = NRE
+            end if
+            ! A one-sample switch in either displaced solve adds the
+            ! difference of two mesh errors to the PHDFSR numerator.
+            ! For this case solve again at the central match, from the
+            ! same trial, without carrying over the previous sign bounds.
+            if (ABS(DE) <= TOL .and. present(anchor)) then
+               if (NRE /= NR) then
+                  call failed('displaced solution does not reach the physical boundary')
+                  return
+               end if
+               if (kfixed == 0 .and. ABS(KC - anchor) == 2) then
+                  kfixed = anchor
+                  nre_fixed = NRE
+                  E1 = EB1
+                  E2 = EB2
+                  cycle
+               end if
             end if
             E = E + DE
-            if (ABS(DE) <= TOL .or. NIT >= NITMAX) exit
+            if (ABS(DE) <= TOL) exit
+            ! At a discrete switch, the two sign bounds can belong to
+            ! different discretizations of the Wronskian. If no interior
+            ! energy remains, the outer odd point is the sample whose
+            ! inward G*dG changed sign. Match there on both sides. Discard
+            ! the mixed bounds, keep the original energy limits and count
+            ! every new trial against NITMAX. Only ABS(DE) can accept it.
+            if (kfixed == 0 .and. E1 < E2 .and. nearest(E1, 1.0_rp) >= E2 .and. &
+                kc_low > 0 .and. kc_high == kc_low + 2 .and. nre_low == nre_high) then
+               kfixed = kc_high
+               nre_fixed = nre_high
+               if (present(anchor)) then
+                  if (anchor == kc_low) kfixed = anchor
+               end if
+               E = E2
+               E1 = EB1
+               E2 = EB2
+            end if
          end if
       end do
       ! -----  NORMALIZE G -------
@@ -4264,6 +4354,10 @@ contains
          Q = Q + WGT*RHOK
       end do
       Q = (Q - 0.5d0*WGT*RHOK)*A*2.d0/3.d0
+      if (.not. ieee_is_finite(Q) .or. Q <= 0.d0) then
+         call failed('invalid radial integral')
+         return
+      end if
       FAC = 1.d0/SQRT(Q)
       do K = 1, NRE
          G(K, 1) = G(K, 1)*FAC
@@ -4276,6 +4370,8 @@ contains
       if (IPR >= 1 .or. NIT >= NITMAX) then
          write (123, 10003) E, Q, NR, NRE, KC, DE, NIT
       end if
+      if (present(match)) match = KC
+      radial_ok = .true.
       return
       !
       ! ... Format Declarations ...
@@ -4283,16 +4379,21 @@ contains
 10000 format( &
          " RSEQSR:  Z=", f5.1, "  L=", i1, "  NOD=", i1, "  BC=", 2f7.3, "  E1, E2=" &
          , 2f8.2)
-10001 format( &
-         " *** RSEQ  NIT GT", i4, " AND BAD NODES, L=", i2, "  NOD=", i3, "  NODE=" &
-         , i3, "   E=", f14.5)
 10002 format(3i3, 2i4, 3f16.8, 1p, d13.4)
 10003 format( &
          " E=", f13.5, "  Q=", f10.5, "   NR/NRE/KC=", 3i4, "   DE=", 1p, d10.2, &
-         "  NIT=", i2)
+         "  NIT=", i3)
+
+   contains
+
+      subroutine failed(reason)
+         character(len=*), intent(in) :: reason
+         write (error_unit, *) 'RSEQSR unresolved: ', reason, ' Z=', Z, ' L=', L, ' NOD=', NOD, &
+            ' trial=', NIT, ' E=', E, ' TOL=', TOL, ' fixed KC=', kfixed
+      end subroutine failed
    end subroutine RSEQSR
 
-   subroutine PHDFSR(Z, L, V, E, A, B, rofi, NR, G, VAL, SLO, GP, GPP, PHI, DPHI, PHIP, DPHIP, P, TOL, NN)
+   subroutine PHDFSR(Z, L, V, E, A, B, rofi, NR, G, VAL, SLO, GP, GPP, PHI, DPHI, PHIP, DPHIP, P, TOL, NN, match)
       !  MAKE PHIDOT, PHIDOTDOT TO GIVEN E (SCALAR RELATIVISTIC)
       !  BY NUMERICAL DIFFERENTIATION
       !
@@ -4300,7 +4401,7 @@ contains
       implicit none
       !
       !.. Formal Arguments ..
-      integer, intent(in) :: L, NN, NR
+      integer, intent(in) :: L, NN, NR, match
       real(rp), intent(in) :: A, B, E, SLO, TOL, VAL, Z
       real(rp), intent(out) :: DPHI, DPHIP, P, PHI, PHIP
       real(rp), dimension(*), intent(in) :: G, rofi, V
@@ -4308,6 +4409,7 @@ contains
       !
       !.. Local Scalars ..
       integer :: IR, NRE
+      logical :: radial_ok
       real(rp) :: DDDE, DDL, DELE, DEN, E1, E2, EB1, EB2, GPIR, RMAX, &
                   SLO1, SLO2, SLP, SRDRDI, SUM1, SUM2, VAL1, VAL2, &
                   VLP, WP0, WP1, WP2, WPP0, WPP1, WPP2, X1, X2
@@ -4330,10 +4432,12 @@ contains
       SLO2 = SLO + DDL*VAL/RMAX
       E1 = E
       E2 = E
-      call RSEQSR(EB1, EB2, E1, TOL, Z, L, NN, VAL, SLO1, V, GP, SUM1, A, B, rofi, NR, NRE, 0)
+      call RSEQSR(EB1, EB2, E1, TOL, Z, L, NN, VAL, SLO1, V, GP, SUM1, A, B, rofi, NR, NRE, 0, radial_ok, anchor=match)
+      if (.not. radial_ok) call g_logger%fatal('RSEQSR failed in PHDFSR (first displacement)', __FILE__, __LINE__)
       VAL1 = VAL/SQRT(SUM1)
       SLO1 = SLO1/SQRT(SUM1)
-      call RSEQSR(EB1, EB2, E2, TOL, Z, L, NN, VAL, SLO2, V, GPP, SUM2, A, B, rofi, NR, NRE, 0)
+      call RSEQSR(EB1, EB2, E2, TOL, Z, L, NN, VAL, SLO2, V, GPP, SUM2, A, B, rofi, NR, NRE, 0, radial_ok, anchor=match)
+      if (.not. radial_ok) call g_logger%fatal('RSEQSR failed in PHDFSR (second displacement)', __FILE__, __LINE__)
       VAL2 = VAL/SQRT(SUM2)
       SLO2 = SLO2/SQRT(SUM2)
       X1 = E1 - E
@@ -4621,15 +4725,16 @@ contains
       SLO = DG3/(A*(rofi(KR) + B))
    end subroutine RSQSR1
 
-   subroutine RSQSR2(E, L, Z, V, K1, K2, VAL1, SLO1, G, VAL, SLO, NN, KC, A, B, rofi, NR)
+   subroutine RSQSR2(E, L, Z, V, K1, K2, VAL1, SLO1, G, VAL, SLO, NN, KC, A, B, rofi, NR, kfixed)
       !  INTEGRATE THE SCALAR RELATIVISTIC EQUATION INWARD FROM K1.
-      !  CUTOFF KC IS CHOSEN AT FIRST MAXIMUM (BUT KC GE K2)
+      !  Use the first maximum or the odd cutoff unless a neighboring
+      !  fixed point has been requested. KC=0 rejects an inadmissible match.
       !
       !.. Implicit Declarations ..
       implicit none
       !
       !.. Formal Arguments ..
-      integer, intent(in) :: K1, K2, L, NR
+      integer, intent(in) :: K1, K2, L, NR, kfixed
       integer, intent(out) :: KC, NN
       real(rp), intent(in) :: A, B, E, SLO1, VAL1, Z
       real(rp), intent(out) :: SLO, VAL
@@ -4637,7 +4742,7 @@ contains
       real(rp), dimension(NR, 2), intent(inout) :: G
       !
       !.. Local Scalars ..
-      integer :: I, K, KP1
+      integer :: I, K, KP1, natural_k, inner
       real(rp) :: AF1, AF2, AF3, AG1, AG2, AG3, B1, B2, C, DET, DF1, DF2, &
                   DF3, DG1, DG2, DG3, DR, EA, FF, FLLP1, GG, H83, PHI, Q, &
                   R, R1, R2, R3, R83SQ, RPB, U, VB, X, Y, ZZ
@@ -4651,6 +4756,7 @@ contains
       ! ... Executable Statements ...
       !
       NN = 0
+      natural_k = 0
       ZZ = Z + Z
       C = 274.074d0
       FLLP1 = L*(L + 1.)
@@ -4749,12 +4855,28 @@ contains
             DG3 = U*G(K, 2) - X*G(K, 1)
             DF3 = X*G(K, 2) - Y*G(K, 1)
             if (MOD(K, 2) /= 0) then
-               if (K <= K2 .or. G(K, 1)*DG3 >= 0.d0) exit
+               if (natural_k == 0 .and. (K <= K2 .or. G(K, 1)*DG3 >= 0.d0)) natural_k = K
+               if (natural_k > 0) then
+                  ! Continue exactly one odd interval if the prescribed
+                  ! point lies immediately inside the natural maximum.
+                  if (natural_k == kfixed + 2 .and. K > kfixed .and. K > K2) cycle
+                  exit
+               end if
             end if
          end do
       end if
       ! -----------------------
-1000  KC = K
+1000  if (kfixed > 0 .and. natural_k /= kfixed) then
+         ! Match only at the adjacent odd sample on the same lobe.
+         ! The three-step history retains dG/di at K+2 in DG1.
+         KC = 0
+         if (ABS(natural_k - kfixed) /= 2 .or. K > kfixed) return
+         inner = MIN(natural_k, kfixed)
+         if (any(G(inner:inner + 1, 1)*G(inner + 1:inner + 2, 1) <= 0.d0)) return
+         if (K < kfixed) DG3 = DG1
+         K = kfixed
+      end if
+      KC = K
       VAL = G(KC, 1)
       SLO = DG3/(A*(rofi(KC) + B))
    end subroutine RSQSR2
@@ -5308,6 +5430,8 @@ contains
       !
       !.. Local Scalars ..
       integer :: I, L, LP1, NN, NRE, LMAX, IR
+      logical :: radial_ok
+      integer :: match
       real(rp) :: B, DLPHI, DLPHIP, DPHI, DPHIP, E, EB1, EB2, OMEGAM, OMEGAP, P, PHI, PHIP, PHMINS, PHPLUS, PI, Q, SLO, SUMM, TOL, TMC, VAL, RMAX
       !
       !.. Local Arrays ..
@@ -5364,10 +5488,11 @@ contains
             E = -0.5d0
             VAL = RMAX
             SLO = DNU(L) + 1.d0
-            call RSEQSR(EB1, EB2, E, TOL, atom%element%atomic_number, L, NN, VAL, SLO, V(:, I), G, SUMM, atom%A, B, ROFI, NR, NRE, 0)
+            call RSEQSR(EB1, EB2, E, TOL, atom%element%atomic_number, L, NN, VAL, SLO, V(:, I), G, SUMM, atom%A, B, ROFI, NR, NRE, 0, radial_ok, match)
+            if (.not. radial_ok) call g_logger%fatal('RSEQSR failed in POTPAR', __FILE__, __LINE__)
             VAL = VAL/SQRT(SUMM)
             SLO = SLO/SQRT(SUMM)
-            call PHDFSR(atom%element%atomic_number, L, V(:, I), E, atom%A, B, ROFI, NR, G, VAL, SLO, GP, GPP, PHI, DPHI, PHIP, DPHIP, P, TOL, NN)
+            call PHDFSR(atom%element%atomic_number, L, V(:, I), E, atom%A, B, ROFI, NR, G, VAL, SLO, GP, GPP, PHI, DPHI, PHIP, DPHIP, P, TOL, NN, match)
             sr_gfac = 1.0_rp
             do IR = 2, NR
                if (abs(ROFI(IR)) > tiny(1.0_rp)) then
