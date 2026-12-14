@@ -22,6 +22,7 @@ contains
       real(rp), dimension(3) :: ret
 
       call g_timer%start('structb')
+      this%strux_sdot_ready = .false.
 
       ! Open files
       open (12, file='map', form='unformatted')
@@ -104,6 +105,7 @@ contains
                call g_logger%fatal('local_strux = ''site'' with strux_backend = ''strux_lib'' needs an impurity in a '// &
                'bulk host (calctype = ''I'', nlay = 0)', __FILE__, __LINE__)
             call this%structb_strux()
+            this%strux_sdot_ready = this%strux_want_sdot
          else
             do ii = 1, this%ntot
                ia = this%iu(ii)

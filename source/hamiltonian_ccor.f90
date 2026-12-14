@@ -185,7 +185,17 @@ contains
    !>          according to ccor_strict.
    !> @param[in] this Hamiltonian object with CCOR flags and lattice state.
    module subroutine validate_ccor_inputs(this)
+      use magnetic_representation_mod, only: periodic_nc
       class(hamiltonian), intent(in) :: this
+
+      ! Import-only builds can allocate zero Sdot. A magnetic driver can
+      ! also change the representation after the namelist was validated.
+      if (this%ccor_sum == 'radial_cosine') then
+         if (.not. this%charge%lattice%strux_sdot_ready) &
+            call g_logger%fatal('radial_cosine requires generated STRUX Sdot.', __FILE__, __LINE__)
+         if (this%magnetic_representation /= periodic_nc .or. this%local_axis) &
+            call g_logger%fatal('radial_cosine only supports periodic_nc in global axes.', __FILE__, __LINE__)
+      end if
 
       if (trim(this%magnetic_representation) == gbt_single_q .and. &
           (.not. allocated(this%charge%lattice%sdot) .or. &

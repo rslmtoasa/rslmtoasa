@@ -251,6 +251,8 @@ module lattice_mod
       character(len=16) :: screening
       !> Request derivative structure constants from strux
       logical :: strux_want_sdot
+      !> False for geometry-only builds, where the Sdot storage is empty.
+      logical :: strux_sdot_ready = .false.
       !> Multiplier for the solve-cluster radius squared used by strux
       real(rp) :: strux_solve_scale
       !> Global l-resolved screening constants for manual mode

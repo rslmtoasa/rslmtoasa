@@ -44,6 +44,7 @@ program test_ccor_window
    lat%b3 = mode == 'bulk'
    lat%strux_backend = 'strux_lib'
    lat%strux_want_sdot = .true.
+   lat%strux_sdot_ready = mode /= 'import'
    lat%strux_solve_scale = 2.25_rp
    lat%screening = 'fitted'
    lat%wav = 1.0_rp
@@ -88,6 +89,7 @@ program test_ccor_window
    write(u,'(a)') '/'
    close(u)
    h = hamiltonian(q)
+   if (mode == 'override') h%magnetic_representation = 'gbt_single_q'
    call h%build_ccor_bulk()
    ! Pure s, S=0, Sdot=1. The outer-half cosine gives exactly 1/2 at 3 A.
    factor = merge(1.0_rp,0.5_rp,mode == 'standard')
