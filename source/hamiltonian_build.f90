@@ -814,6 +814,9 @@ contains
    !> @param[inout] this Hamiltonian object to reset.
    module subroutine restore_to_default(this)
       class(hamiltonian) :: this
+#ifdef USE_SAFE_ALLOC
+      integer :: nn_slots
+#endif
 
       if (allocated(this%rd1_vin_d)) deallocate(this%rd1_vin_d)
       if (allocated(this%rd1_vin_valid)) deallocate(this%rd1_vin_valid)
@@ -825,32 +828,31 @@ contains
       this%rd1_capture_required = .false.
 
 #ifdef USE_SAFE_ALLOC
+      nn_slots = maxval(this%charge%lattice%nn(:, 1)) + 1
       call g_safe_alloc%allocate('hamiltonian.lsham', this%lsham, (/nb, nb, this%charge%lattice%ntype/))
       call g_safe_alloc%allocate('hamiltonian.tmat', this%tmat, (/nb, nb, 3, this%charge%lattice%ntype/))
       call g_safe_alloc%allocate('hamiltonian.hhmag', this%hhmag, (/norb, norb, 4/))
       call g_safe_alloc%allocate('hamiltonian.hmag', this%hmag, (/norb, norb, this%charge%lattice%kk, 4/))
-      call g_safe_alloc%allocate('hamiltonian.ee', this%ee, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.eecc', this%eecc, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.hall', this%hall, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%nmax/))
-      call g_safe_alloc%allocate('hamiltonian.hallcc', this%hallcc, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%nmax/))
-      call g_safe_alloc%allocate('hamiltonian.hall_glob', this%hall_glob, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%nmax/))
-      call g_safe_alloc%allocate('hamiltonian.hallcc_glob', this%hallcc_glob, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%nmax/))
-      call g_safe_alloc%allocate('hamiltonian.ee_glob', this%ee_glob, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.eecc_glob', this%eecc_glob, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.eeo', this%eeo, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.eeoee', this%eeoee, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.hallo', this%hallo, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%nmax/))
+      call g_safe_alloc%allocate('hamiltonian.ee', this%ee, (/nb, nb, nn_slots, this%charge%lattice%ntype/))
+      call g_safe_alloc%allocate('hamiltonian.eecc', this%eecc, (/nb, nb, nn_slots, this%charge%lattice%ntype/))
+      call g_safe_alloc%allocate('hamiltonian.hall', this%hall, (/nb, nb, nn_slots, this%charge%lattice%nmax/))
+      call g_safe_alloc%allocate('hamiltonian.hallcc', this%hallcc, (/nb, nb, nn_slots, this%charge%lattice%nmax/))
+      call g_safe_alloc%allocate('hamiltonian.hall_glob', this%hall_glob, (/nb, nb, nn_slots, this%charge%lattice%nmax/))
+      call g_safe_alloc%allocate('hamiltonian.hallcc_glob', this%hallcc_glob, (/nb, nb, nn_slots, this%charge%lattice%nmax/))
+      call g_safe_alloc%allocate('hamiltonian.ee_glob', this%ee_glob, (/nb, nb, nn_slots, this%charge%lattice%ntype/))
+      call g_safe_alloc%allocate('hamiltonian.eecc_glob', this%eecc_glob, (/nb, nb, nn_slots, this%charge%lattice%ntype/))
+      call g_safe_alloc%allocate('hamiltonian.eeo', this%eeo, (/nb, nb, nn_slots, this%charge%lattice%ntype/))
+      call g_safe_alloc%allocate('hamiltonian.eeoee', this%eeoee, (/nb, nb, nn_slots, this%charge%lattice%ntype/))
+      call g_safe_alloc%allocate('hamiltonian.hallo', this%hallo, (/nb, nb, nn_slots, this%charge%lattice%nmax/))
       call g_safe_alloc%allocate('hamiltonian.obarm', this%obarm, (/nb, nb, this%charge%lattice%ntype/))
       call g_safe_alloc%allocate('hamiltonian.enim', this%enim, (/nb, nb, this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.hall_glob', this%hall_glob, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%nmax/))
-      call g_safe_alloc%allocate('hamiltonian.ee_glob', this%ee_glob, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.ee0_glob', this%eeo_glob, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.hallo_glob', this%hallo_glob, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%nmax/))
+      call g_safe_alloc%allocate('hamiltonian.ee0_glob', this%eeo_glob, (/nb, nb, nn_slots, this%charge%lattice%ntype/))
+      call g_safe_alloc%allocate('hamiltonian.hallo_glob', this%hallo_glob, (/nb, nb, nn_slots, this%charge%lattice%nmax/))
       call g_safe_alloc%allocate('hamiltonian.enim_glob', this%enim_glob, (/nb, nb, this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.v_a', this%v_a, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.v_b', this%v_b, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.vo_a', this%vo_a, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%ntype/))
-      call g_safe_alloc%allocate('hamiltonian.vo_b', this%vo_b, (/nb, nb, (this%charge%lattice%nn(1, 1) + 1), this%charge%lattice%ntype/))
+      call g_safe_alloc%allocate('hamiltonian.v_a', this%v_a, (/nb, nb, nn_slots, this%charge%lattice%ntype/))
+      call g_safe_alloc%allocate('hamiltonian.v_b', this%v_b, (/nb, nb, nn_slots, this%charge%lattice%ntype/))
+      call g_safe_alloc%allocate('hamiltonian.vo_a', this%vo_a, (/nb, nb, nn_slots, this%charge%lattice%ntype/))
+      call g_safe_alloc%allocate('hamiltonian.vo_b', this%vo_b, (/nb, nb, nn_slots, this%charge%lattice%ntype/))
       call g_safe_alloc%allocate('hamiltonian.velocity_scale', this%velocity_scale, (/this%charge%lattice%ntype/))
       call g_safe_alloc%allocate('hamiltonian.hubbard_u_pot', this%hubbard_u_pot, (/nb, nb, this%charge%lattice%ntype/))
       call g_safe_alloc%allocate('hamiltonian.hubbard_u_impurity', this%hubbard_u_impurity, (/max(1, this%charge%lattice%nrec), 4/))
@@ -2060,7 +2062,7 @@ contains
       ! Output
       integer, intent(out) :: ni
       real(rp), dimension(norb, norb), intent(inout) :: hhh
-      real(rp), dimension(3, this%lattice%nn_max), intent(in) :: ham_vec
+      real(rp), dimension(3, nr), intent(in) :: ham_vec
       ! Local variables
       real(rp) :: a1, a2, a3, aaa, eps
       integer :: i, ilm, jlm

@@ -852,7 +852,7 @@ module hamiltonian_mod
       ! Output
       integer, intent(out) :: ni
       real(rp), dimension(norb, norb), intent(inout) :: hhh
-      real(rp), dimension(3, this%lattice%nn_max), intent(in) :: ham_vec
+      real(rp), dimension(3, nr), intent(in) :: ham_vec
       ! Local variables
       real(rp) :: a1, a2, a3, aaa, eps
       integer :: i, ilm, jlm
