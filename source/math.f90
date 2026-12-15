@@ -1066,74 +1066,28 @@ contains
       !        
    end function dipole_angular
 
-   !> Computes the bare Slater integral Rk, as defined in 
-   !> equation (A6) of PRB 109, 115126 (2024) - this is a 
-   !> unified function for such calculation.
-   !> Here, rho_ab = u_a*u_b, with u=r*R.
-   !> weight_dr includes dr/di
-   !> With radii in bohr and normalized orbitals the result is in Hartree.
-   !> Implemented by Ivan Miranda on 05.12.2026
-   function slater_rk(k, r, weight_dr, rho_ab, rho_cd) result(rk)
-      !
-      implicit none
-      !
-      use, intrinsic: ieee_arithmetic, only: ieee_is_finite
-      integer, intent(in) :: k
-      real(rp), intent(in) :: r(:), weight_dr(:), rho_ab(:), rho_cd(:)
-      real(rp) :: rk
-      !
-      ! Local Variables
-      real(rp) :: ab, cd, inner_ab, inner_cd, scale
-      integer :: i, n, first
-      !
-      n = size(r)
-      ! possible errors:
-      if (k<0) then
-         error stop 'slater_rk function: negative multipole (k) rank!'
-      end if 
-      if ((n==0).or.(size(weight_dr).ne.n).or.(size(rho_ab).ne.n).or.(size(rho_cd).ne.n)) then
-         error stop 'slater_rk function: expected size(r) != 0 or sizes of weight_dr, rho_ab, rho_cd == size(r)'
-      end if  
-      if ((.not.all(ieee_if_finite(r))).or.(.not.all(ieee_is_finite(weight_dr))).or.(.not.all(ieee_is_finite(rho_ab))).or.(.not.all(ieee_is_finite(rho_cd)))) then
-         error stop 'slater_rk function: input is not finite'
-      end if
-      if ((r(1)<0.0_rp).or.(any(r(2:n)<=r(1:n-1)))) then
-         error stop 'slater_rk function: radii is negative, r(1) < 0, or r(:) is not strictly increasing'
-      end if
-
-      ! Assign to 'first' the first nonzero element of r
-      first = 1
-      if (r(1) == 0.0_rp) then
-         if ((rho_ab(1).ne.0.0_rp).or.(rho_cd(1).ne.0.0_rp)) then
-            error stop 'slater_rk function: orbital products rho_ab and rho_cd must vanish at the origin'
-         first = 2
-      end if
-
-      rk = 0.0_rp
-      inner_ab = 0.0_rp
-      inner_cd = 0.0_rp
-      do i = first, n
-         ab = weight_dr(i)*rho_ab(i)
-         cd = weight_dr(i)*rho_cd(i)
-         rk = rk + (ab*inner_cd + cd*inner_ab + ab*cd)/r(i)
-         if (i < n) then
-            scale = (r(i)/r(i+1))**k
-            inner_ab = (inner_ab + ab)*scale
-            inner_cd = (inned_cd + cd)*scale
-         end if
-      end do
-
-   end function slater_rk
-
-   !> The next two functions deal with the question for the bare Slater integrals:
+   !> The next two functions deal with the question for the bare Slater integrals (R^k):
    !> how can we ensure that the integrals are converged without input of r-mesh, distance, etc, from 
    !> the user in all cases? The functions, thus, compose a kind of "automatic"
    !> code for computing the Slater integrals with machine precision in all cases.
-   !> The maximum radius is fixed as the radius of the atomic sphere (R_ASA),
-   !> due to the atomic sphere approximation and the lack of intersticial space.
-   !> Implemented by Ivan Miranda on 06.12.2026 (both)
+   !> The maximum radius is first fixed as the radius of the atomic sphere (R_ASA),
+   !> due to the atomic sphere approximation and the lack of intersticial space
+   !> (this is an initial choice of methodology, which can be verified)
+   !> Implemented by Ivan Miranda on the first weeks of Dec. 2026 (both)
+   !> Based on the equation (A6) of PRB 109, 115126 (2024) - these constitute a
+   !> unified set of functions for such calculation.
+   !> Here, rho_ab = u_a*u_b, with u=r*R.
+   !> With radii in bohr and normalized orbitals the result is in Hartree.
 
-   !> This next function 
+   !> This first function (slater_rk_mesh) divides the domain in two triangles.
+   !> Meaning that the original Slater integral,
+   !> R^k[A,B] = int_0^R dr int_0^R dr' A(r)B(r')*(min(r,r')^k/max(r,r')^(k+1))
+   !> is conveniently written as
+   !> R^k[A,B] = int_0^R dr/r [A(r)I_B(r)+B(r)I_A(r)], where 
+   !> I_X(r) = int_0^r X(r')(r'/r)^k dr', for X = (A,B)
+   !> This is interesting because in this way, I_X are accumulated moments, 
+   !> and the integration becomes O(N) instead of O(N^2) (double integral)
+   !> By Ivan Miranda
    function slater_rk_mesh(k, r, drdi, ab, cd) result(rk)
       !
       implicit none
@@ -1144,6 +1098,7 @@ contains
       real(rp), intent(in) :: r(:) ! the radial mesh
       real(rp), intent(in) :: drdi(:) ! the gradient dr/di
       real(rp), intent(in) :: ab(:), cd(:) ! the functions rho_ab and rho_cd
+      !real(rp), intent(out) :: radius_sensitivity ! computes the sensitivity of rk due to the truncation
       real(rp) :: rk ! The result
       !
       ! Local Variables
@@ -1154,7 +1109,8 @@ contains
       !
       rk = ieee_value(0.0_rp, ieee_quite_nan)
       n = size(r)
-      ! Now some possible errors
+
+      ! Check for some possible problems
       if (k<0 .or. n<5 .or. mod(n,2)==0) then
          error stop 'slater_rk_mesh function: wrong definition of k or n.'
       end if
@@ -1176,7 +1132,7 @@ contains
       outer_n = (n-1)/2 + 1
       simpson_n = outer_n
       if (mod(outer_n,2)==0) then
-         simpson_n = outer_n - 3
+         simpson_n = outer_n - 3 ! just in case simpson_n is even
       end if
 
       rk = 0.0_rp
@@ -1221,8 +1177,13 @@ contains
 
    end function slater_rk_mesh
 
-   !> This next function 
-   function slater_rk_converged(k, r_asa, b, n0, get_products, rk, delta, &
+   !> This second function (slater_rk_converged) deals with the convergence problem of the 
+   !> Slater integrals. Here, instead of using the "original" radial mesh from the 
+   !> self-consistent calculation and assuming this is sufficient to converge R^k,
+   !> this function tests the convergence automatically.
+   !> This function uses the 
+   !> By Ivan Miranda
+   function slater_rk_converged(k, r_max, b, n0, get_products, rk, delta, &
                                n_used, info, rtol, atol, max_points)
       !
       implicit none
@@ -1230,7 +1191,71 @@ contains
       use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, ieee_quite_nan
       intrinsic :: epsilon
       integer, intent(in) :: k, n0
+      real(rp), intent(in) :: r_max, b
+      real(rp), intent(out) :: rk, delta
+      integer, intent(out) :: n_used, info
+      real(rp), intent(in), optional :: rtol, atol
+      integer, intent(in), optional :: max_points
+      !
+      ! Local Variables
+      real(rp), allocatable :: r(:), drdi(:), ab(:), cd(:)
+      real(rp) :: tol_r, tol_a, a, t, value
+      integer :: n, i, limit, consecutive, ierr
+      !
+      interface
+         subroutine get_products(r, a, b, ab, cd, ierr)
+            import :: rp
+            real(rp), intent(in) :: r(:), a, b
+            real(rp), intent(out) :: ab(:), cd(:)
+            integer, intent(out) :: ierr
+         end subroutine get_products
+      end interface
+      !
+      rk = ieee_value(0.0_rp, ieee_quiet_nan)
+      delta = rk
+      n_used = 0
+      info = 3
+      tol_r = 64.0_rp*epsilon(1.0_rp)
+      tol_a = 1.0e-14_rp
+      limit = 1048577
+      if (present(rtol)) tol_r = rtol
+      if (present(atol)) tol_a = atol
+      if (present(max_points)) limit = max_points
 
+      ! Check for some possible problems
+      if (.not. all(ieee_is_finite([r_max, b, tol_r, tol_a]))) then
+         error stop 'slater_rk_converged function: input is not finite.'
+      end if
+      if (k < 0 .or. r_max <= 0 .or. b <= 0) then
+         error stop 'slater_rk_converged function: wrong definition of k, r_max and/or b.'
+      end if
+      if (tol_r < 0 .or. tol_a < 0) then
+         error stop 'slater_rk_converged function: tolerances are negative.'
+      end if
+      if (n0 < 5 .or. mod(n0,2) == 0 .or. n0 > limit) then
+         error stop 'slater_rk_converged function: too small number of points (n0), or even, or too large (n0 > limit)'
+      end if
+
+      n = n0
+      consecutive = 0
+      do
+         allocate(r(n), drdi(n), ab(n), cd(n), stat=ierr)
+         if (ierr /= 0) then
+            info = 1
+            return
+         end if
+         a = log(1.0_rp + r_max/b)/real(n-1,rp)
+         do i = 1, n
+            t = 0.5_rp*a*real(i-1,rp)
+            r(i) = b*(2.0_rp*sinh(t))*exp(t)
+         end do
+         r(n) = r_max
+         drdi = a*(r+b)
+
+
+      end do
+
+ 
 
    end function slater_rk_converged
 
