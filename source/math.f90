@@ -1066,6 +1066,7 @@ contains
       !        
    end function dipole_angular
 
+   !> -------------- Beginning of the Slater-integral block of functions --------------------
    !> The next two functions deal with the question for the bare Slater integrals (R^k):
    !> how can we ensure that the integrals are converged without input of r-mesh, distance, etc, from 
    !> the user in all cases? The functions, thus, compose a kind of "automatic"
@@ -1173,7 +1174,7 @@ contains
          s = total + y
          corr = (s-total) - y
          total = s
-      end subroutine add term
+      end subroutine add_term
 
    end function slater_rk_mesh
 
@@ -1181,7 +1182,8 @@ contains
    !> Slater integrals. Here, instead of using the "original" radial mesh from the 
    !> self-consistent calculation and assuming this is sufficient to converge R^k,
    !> this function tests the convergence automatically.
-   !> This function uses the 
+   !> This function uses the typical mesh for LMTO methods: ri = b*(exp(a*(i-1))-1), 
+   !> for i = 1,...,N (where N is the maximum number of points).
    !> By Ivan Miranda
    function slater_rk_converged(k, r_max, b, n0, get_products, rk, delta, &
                                n_used, info, rtol, atol, max_points)
@@ -1251,13 +1253,42 @@ contains
          end do
          r(n) = r_max
          drdi = a*(r+b)
-
-
+         if (.not. all(ieee_is_finite(r)) .or. .not. all(ieee_is_finite(drdi))) then
+            error stop 'slater_rk_converged function: r or drdi have non-finite terms'
+         end if
+         if (any(r(2:)<=r(:n-1)).or.any(drdi<=0)) then
+            error stop 'slater_rk_converged function: r(:) not strictly increasing.'
+         end if   
+         value = slater_rk_mesh(k, r, drdi, ab, cd)
+         deallocate(r, drdi, ab, cd)
+         if (.not. ieee_is_finite(value)) then
+            error stop 'slater_rk_converged function: slater_rk_mesh returned a non-finite value.'
+         end if
+         if (n_used > 0) then
+            delta = abs(value-rk)
+            if (delta <= max(tol_a, tol_r*abs(value))) then
+               consecutive = consecutive + 1
+            else
+               consecutive = 0
+            end if
+         end if
+         rk = value
+         n_used = n
+         if (consecutive >= 2) then
+            info = 0
+            return
+         end if
+         if (n-1>(limit-1)/2) then
+            info = 1
+            return
+         end if
+         n = n + (n-1)
       end do
 
- 
-
    end function slater_rk_converged
+
+   !> These two next functions are the splines, cubic. They 
+   !> -------------- End of the Slater-integral block of functions --------------------
 
    !> Vector cross product
    function cross_product(v1, v2) result(v3)
