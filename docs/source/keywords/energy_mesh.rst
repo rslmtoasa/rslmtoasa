@@ -341,6 +341,23 @@ Energy mesh parameters defined in:
 - **Mesh generation:** ``source/energy.f90::e_mesh()``
 - **Usage:** ``source/green.f90``, ``source/density_of_states.f90``
 
+madelung_backend (&charge)
+--------------------------
+
+**Type:** Character
+
+**Default:** ``'legacy'`` retains the original geometry and electrostatics.
+
+Set ``madelung_backend`` to ``'generalized'`` for free-standing ``calctype='B'`` monopoles.
+With ``pbc=.true.``, each true ``b1``, ``b2``, ``b3`` enables the corresponding
+primitive translation. Otherwise all directions are open. The defaults
+are false. The physical motif is the ``ntot`` sites, independent of cluster
+extents. For an isolated motif set ``pbc=.true.``, all three flags false,
+and extents one to avoid electronic replicas. For infinite bulk with
+open electronic recursion retain legacy or use a periodic electronic deck.
+Periodic cells must be neutral to 2e-8 electrons at every update.
+See ``docs/conventions/GENERALIZED_MADELUNG.md`` for gauges and limits.
+
 vmix (&charge)
 --------------
 

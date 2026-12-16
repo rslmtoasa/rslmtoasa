@@ -22,6 +22,7 @@ contains
       real(rp), dimension(3) :: ret
 
       call g_timer%start('structb')
+      this%strux_sdot_ready = .false.
 
       ! Open files
       open (12, file='map', form='unformatted')
@@ -35,13 +36,8 @@ contains
 
       ! Clust parameters
       ncut = 9
-      nnmx = 100 ! 5250
       nomx = this%ntot
       kk = this%kk
-      allocate (set(3, nomx, nnmx)); set = 0.0d0
-      allocate (nn(kk, nnmx))
-      allocate (idnn(nnmx))
-      nm = nnmx
       write (17, *) 'irec', this%nrec, this%irec
       write (17, *) 'irec type', this%iz(this%irec(:))
       write (17, *) 'ndi=', kk
@@ -50,17 +46,18 @@ contains
       write (17, 10002) (i, (this%cr(j, i)*this%alat, j=1, 3), i=1, max(this%nmax, this%ntype))
       ! Neighbour lists come from the equilibrium cluster, so a displacement never changes their count or order
       if (this%ndisp == 0) this%cr_eq = this%cr
-      ! write (*, '(a,10f10.4)') 'NNCAL ct=', this%ct(1:min(this%ntype, size(this%ct)))
-      call this%nncal(this%ct, this%cr_eq*this%alat, 3, kk, this%iz, nn, kk, nm, mapa, this%ntype)
-
+      call this%build_neighbor_map(this%ct, this%cr_eq*this%alat, this%iz, nn)
+      nnmx = size(nn, 2)
+      nm = nnmx - 1
+      allocate (set(3, nomx, nnmx), idnn(nnmx))
+      set = 0.0_rp
 #ifdef USE_SAFE_ALLOC
-      call g_safe_alloc%allocate('lattice.nn', this%nn, (/this%kk, nm + 1/))
+      call g_safe_alloc%allocate('lattice.nn', this%nn, (/this%kk, nnmx/))
+      this%nn = nn
+      deallocate(nn)
 #else
-      allocate (this%nn(this%kk, nm + 1))
+      call move_alloc(nn, this%nn)
 #endif
-      do ii = 1, nm + 1
-         this%nn(:, ii) = nn(:, ii)
-      end do
       write (17, *) 'ndi=', kk
       write (17, *) 'remd'
       call this%remd(this%cr_eq*this%alat, this%num, this%iu, this%nn, kk, this%ntot, nomx, kk, nnmx, set, idnn, ret)
@@ -108,6 +105,7 @@ contains
                call g_logger%fatal('local_strux = ''site'' with strux_backend = ''strux_lib'' needs an impurity in a '// &
                'bulk host (calctype = ''I'', nlay = 0)', __FILE__, __LINE__)
             call this%structb_strux()
+            this%strux_sdot_ready = this%strux_want_sdot
          else
             do ii = 1, this%ntot
                ia = this%iu(ii)
@@ -545,6 +543,13 @@ contains
       ! although crystal_sym names the bulk lattice.
       finite_cluster = .not. this%pbc .and. (trim(lower(this%crystal_sym)) == 'file' .or. this%control%calctype == 'S')
 
+      ! Without PBC, built-in bulk lattices still use a periodic primitive
+      ! solve for the interior of the recursion cluster. Explicit local
+      ! solves below take their entire geometry from the cluster itself.
+      if (this%pbc) opts%periodic = [this%b1, this%b2, this%b3]
+      if (finite_cluster) opts%periodic = .false.
+      write (17, '(a,3l1)') 'STRUX screening translations=', opts%periodic
+
       if (finite_cluster) then
          ! A non-periodic lattice has already been expanded into the finite
          ! cluster in lattice%bravais or build_surf_full.  Preserve that boundary condition for
@@ -645,6 +650,8 @@ contains
 
          do m = 1, nt_store
             vec_target(:) = this%sbarvec(:, m)
+            ! ct can include graph slots outside the retained hopping radius.
+            if (sum(vec_target**2) >= this%r2) cycle
             if (m == 1) then
                ja = ia
                jb = ib
@@ -742,13 +749,19 @@ contains
 
          nt_store = this%kk
          call this%clusba(this%r2, this%cr*this%alat, ia, this%kk, this%kk, nt_store)
-         this%nn_max = nt_store
+         this%nn_max = max(this%nn_max, nt_store)
          do m = 1, nt_store
+            if (sum(this%sbarvec(:,m)**2) >= this%r2) then
+               ! Keep the slot, but publish zero padding with the absent block.
+               this%sbarvec(:,m) = 0.0_rp
+               cycle
+            end if
             local_target = 0
             if (m == 1) then
                local_target = 1
             else
                ja = this%nn(ia, m)
+               if (ja == 0) cycle
                do k = 1, nsolve
                   if (local_global(k) == ja) then
                      local_target = k
@@ -865,6 +878,7 @@ contains
 
       local_opts = opts
       local_opts%source_atom = 1
+      local_opts%periodic = .false.
       select case (opts%screening_mode)
       case (STRUX_LMTO47_IALPHA_MANUAL)
          call strux_compute(local_opts, nsolve, nspec, nl, this%alat*ang2au, plat, pos, ips, lmxb, &
@@ -1196,7 +1210,7 @@ contains
       ! Call clusba again for proper number of TB neighbours
       call this%clusba((r2/9.0d0), crd, ia, nat, ndi, nt, sbarvec)
       ! Store the number of neighbours
-      this%nn_max = nt
+      this%nn_max = max(this%nn_max, nt)
 
       do m = 1, nt
          do i = 1, np
@@ -1265,8 +1279,7 @@ contains
    end subroutine publish_legacy_screening_alpha
 
    !> @brief Collect local cluster vectors within a cutoff.
-   !> @details Selects neighbors around atom ia from crd, sorted by distance, for
-   !>          use in the legacy structure-constant screening routines.
+   !> @details STRUX uses graph slots. Legacy screening uses the Cartesian cutoff list.
    !> @param[inout] this Lattice object providing helper context.
    !> @param[in] r2 Cutoff radius squared.
    !> @param[in] crd Candidate cluster coordinates.
@@ -1309,6 +1322,28 @@ contains
 
       ii = 1
       if (present(sbarvec_out)) sbarvec_out(:, 1) = 0.0d0
+
+      ! Retain graph slots even when ct and sqrt(r2) differ. Screening
+      ! can include extra sites, and retained S/Sdot blocks outside r2
+      ! stay zero. Periodic bonds may cross a supercell face.
+      if (trim(lower(this%strux_backend)) == 'strux_lib' .and. allocated(this%nn)) then
+         n = this%nn(ia, 1)
+         if (present(sbarvec_out)) then
+            if (n > size(sbarvec_out, 2)) call g_logger%fatal('Neighbor vector array too small', __FILE__, __LINE__)
+         end if
+         do k = 2, n
+            nn = this%nn(ia, k)
+            if (nn <= 0) cycle
+            if (this%pbc) then
+               call this%f_wrap_coord_diff(nat, crd, ia, nn, dum)
+            else
+               dum = crd(:,nn) - crd(:,ia)
+            end if
+            if (cache) this%sbarvec(:, k) = dum
+            if (present(sbarvec_out)) sbarvec_out(:, k) = dum
+         end do
+         return
+      end if
 
       do nn = 1, nat
          s1 = 0.0
@@ -1945,7 +1980,7 @@ contains
       integer, intent(in) :: I, J
       real(rp), intent(in) :: R2
       real(rp) :: DD
-      real(rp), dimension(50), intent(in) :: CT
+      real(rp), dimension(*), intent(in) :: CT
       ! Local variables
       real(rp) :: CTM, CTSM
 

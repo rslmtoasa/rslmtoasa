@@ -106,6 +106,10 @@ module hamiltonian_mod
       logical :: ccor_debug
       !> Promote CCOR warnings to fatal errors where supported
       logical :: ccor_strict
+      !> Optional physical-distance taper. The radius is in Angstrom.
+      character(len=24) :: ccor_sum = 'standard'
+      real(rp) :: ccor_radius = 0.0_rp
+      real(rp), allocatable :: ccor_weight(:,:)
       !> Bulk Hamiltonian (backup for rotation)
       complex(rp), dimension(:, :, :, :), allocatable :: ee_glob, eeo_glob, eecc_glob
       !> Local Hamiltonian (backup for rotation)
@@ -463,6 +467,10 @@ module hamiltonian_mod
    !>          for the active calculation and emits warnings or fatal diagnostics
    !>          according to ccor_strict.
    !> @param[in] this Hamiltonian object with CCOR flags and lattice state.
+   module subroutine prepare_ccor_window(this)
+      class(hamiltonian), intent(inout) :: this
+   end subroutine prepare_ccor_window
+
    module subroutine validate_ccor_inputs(this)
       class(hamiltonian), intent(in) :: this
 
@@ -852,7 +860,7 @@ module hamiltonian_mod
       ! Output
       integer, intent(out) :: ni
       real(rp), dimension(norb, norb), intent(inout) :: hhh
-      real(rp), dimension(3, this%lattice%nn_max), intent(in) :: ham_vec
+      real(rp), dimension(3, nr), intent(in) :: ham_vec
       ! Local variables
       real(rp) :: a1, a2, a3, aaa, eps
       integer :: i, ilm, jlm

@@ -205,11 +205,18 @@ if(RUN_REG_TESTS)
     COMMAND "${PY}" "${TestDIR}/sigma/test_sigma_gloc.py" "--binary" "${TestBinary}"
       "--workdir" "${CMAKE_BINARY_DIR}/Testing/sigma/bccFe")
 
+  set(_pytest_env "${CMAKE_COMMAND}" -E env "FC=${CMAKE_Fortran_COMPILER}" "OPENBLAS_NUM_THREADS=1"
+      "RS_LMTO_TEST_CMAKE_ARGS=-DENABLE_MARCH_NATIVE=OFF")
+  # The isolated radial driver uses GNU Fortran preprocessing and runtime checks.
+  if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
+    rslmto_add_test(NAME RadialMatching TIER quick LABELS radial regression
+      COMMAND ${_pytest_env} "${PY}" -m pytest -q -p no:cacheprovider
+        "${TestDIR}/regression/test_radial_matching.py")
+  endif()
+
   # --- Kubo transport operators and backends (pytest) -----------------------------------------
   # The compile-based suites build Debug dense-reference drivers themselves (about 75 s for both);
   # test_transport_backend.py runs the executable of this build (RSLMTO_EXE).
-  set(_pytest_env "${CMAKE_COMMAND}" -E env "FC=${CMAKE_Fortran_COMPILER}" "OPENBLAS_NUM_THREADS=1"
-      "RS_LMTO_TEST_CMAKE_ARGS=-DENABLE_MARCH_NATIVE=OFF")
   rslmto_add_test(NAME TransportOperatorSource TIER quick LABELS transport regression
     COMMAND ${_pytest_env} "${PY}" -m pytest -q -p no:cacheprovider
       "${TestDIR}/regression/test_octupole_operators.py" "${TestDIR}/regression/test_quadrupole_operators.py")
@@ -327,6 +334,20 @@ if(RUN_UNIT_TESTS)
   target_compile_definitions(UnitMadl2dExhGuard PRIVATE
     MADL2D_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/source/charge_madelung_2d.f90")
   add_fortran_unit_test(UnitMadelungConventions quick SOURCES ${TestDIR}/unit/test_madelung_conventions.f90 LABELS electrostatics)
+  add_fortran_unit_test(UnitGeneralizedMadelung quick SOURCES ${TestDIR}/unit/test_generalized_madelung.f90 LABELS electrostatics)
+  add_executable(UnitGeneralizedBulkpot ${TestDIR}/unit/test_generalized_bulkpot.f90)
+  _rslmto_link_unit_target(UnitGeneralizedBulkpot)
+  foreach(_mode IN ITEMS neutral charged inequivalent dipole unknown)
+    set(_case "UnitGeneralizedBulkpot_${_mode}")
+    set(_dir "${CMAKE_CURRENT_BINARY_DIR}/${_case}")
+    file(MAKE_DIRECTORY "${_dir}")
+    rslmto_add_test(NAME ${_case} TIER quick LABELS unit electrostatics
+      WORKING_DIRECTORY "${_dir}" COMMAND UnitGeneralizedBulkpot ${_mode})
+  endforeach()
+  set_tests_properties(UnitGeneralizedBulkpot_charged PROPERTIES PASS_REGULAR_EXPRESSION "Non-neutral periodic Madelung")
+  set_tests_properties(UnitGeneralizedBulkpot_inequivalent PROPERTIES PASS_REGULAR_EXPRESSION "Split electrostatically inequivalent")
+  set_tests_properties(UnitGeneralizedBulkpot_dipole PROPERTIES PASS_REGULAR_EXPRESSION "Generalized Madelung requires free-standing")
+  set_tests_properties(UnitGeneralizedBulkpot_unknown PROPERTIES PASS_REGULAR_EXPRESSION "Unknown madelung_backend")
   add_fortran_unit_test(UnitRegionRegistry quick SOURCES ${TestDIR}/unit/test_region_registry.f90 LABELS electrostatics)
   add_fortran_unit_test(UnitInterfaceAlignmentOracle quick SOURCES ${TestDIR}/unit/test_interface_alignment_oracle.f90 LABELS electrostatics)
   add_fortran_unit_test(UnitVacuumLead quick SOURCES ${TestDIR}/unit/test_vacuum_lead.f90 LABELS electrostatics)
@@ -345,6 +366,24 @@ if(RUN_UNIT_TESTS)
   target_compile_definitions(UnitStructureConstantsBackends PRIVATE
     TEST_STRUCTURE_CONSTANT_DATABASE="${CMAKE_SOURCE_DIR}/tests/scf/cases/bulk/bccFe")
   file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/Testing/structure_constants")
+  add_executable(UnitCcorWindow ${TestDIR}/unit/test_ccor_window.f90)
+  _rslmto_link_unit_target(UnitCcorWindow)
+  foreach(_mode IN ITEMS standard taper alias missing bulk import override)
+    set(_case "UnitCcorWindow_${_mode}")
+    set(_dir "${CMAKE_CURRENT_BINARY_DIR}/${_case}")
+    file(MAKE_DIRECTORY "${_dir}")
+    rslmto_add_test(NAME ${_case} TIER quick LABELS unit strux ccor
+      WORKING_DIRECTORY "${_dir}" COMMAND UnitCcorWindow ${_mode})
+  endforeach()
+  rslmto_add_test(NAME UnitCcorWarning TIER quick LABELS unit strux ccor
+    COMMAND "${PY}" "${TestDIR}/unit/check_ccor_warning.py" $<TARGET_FILE:UnitCcorWindow>)
+  set_tests_properties(UnitCcorWindow_import PROPERTIES PASS_REGULAR_EXPRESSION "radial_cosine requires generated STRUX Sdot")
+  set_tests_properties(UnitCcorWindow_override PROPERTIES PASS_REGULAR_EXPRESSION "radial_cosine only supports periodic_nc")
+  set_tests_properties(UnitCcorWindow_alias PROPERTIES PASS_REGULAR_EXPRESSION "Incomplete CCOR image support")
+  set_tests_properties(UnitCcorWindow_missing PROPERTIES PASS_REGULAR_EXPRESSION "potential%vrmax is zero/unset")
+  set_tests_properties(UnitCcorWindow_bulk PROPERTIES PASS_REGULAR_EXPRESSION "radial_cosine requires an undisplaced")
+  add_fortran_unit_test(UnitNeighborCapacity quick SOURCES ${TestDIR}/unit/test_neighbor_capacity.f90 LABELS strux)
+  add_fortran_unit_test(UnitStruxGeometry quick SOURCES ${TestDIR}/unit/test_strux_geometry.f90 LABELS strux)
   add_fortran_unit_test(UnitStruxLmax3PairBlocks quick SOURCES ${TestDIR}/unit/test_strux_lmax3_pair_blocks.f90 LABELS strux)
   add_fortran_unit_test(UnitAbspinlibIntegrators quick SOURCES ${TestDIR}/validation/test_abspinlib_integrators.f90 LABELS spin_integrators)
   add_fortran_unit_test(UnitConstrainingField quick SOURCES ${TestDIR}/unit/test_constraining_field.f90 LABELS constraints)

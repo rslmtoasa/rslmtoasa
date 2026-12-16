@@ -1,4 +1,5 @@
 submodule (lattice_mod) lattice_cluster
+   use strux_pair_table, only: active_dual
    implicit none
 
 contains
@@ -906,8 +907,7 @@ contains
       write (*, *) this%nbulk, this%ntype, this%nrec
       ! Set the clust dimension
       kk = this%kk
-      ndi = 150000
-      nnmx = 200
+      ndi = kk
 
       ! Allocating clust dimension
       if (allocated(this%ib)) deallocate (this%ib)
@@ -924,10 +924,9 @@ contains
       allocate (this%ib(this%nbulk), this%iu(this%ntot), this%irec(this%nrec))!, this%ct(this%ntype)) Now ct is defined at &lattice
 #endif
       ! The cutoff vector can be larger than the number of currently defined
-      ! types (it is also passed to nncal's fixed-size cutoff argument).
+      ! types.
       ! Preserve its full extent when making the scaled copy.
       allocate (ctnew(size(this%ct)), ibulk(this%nbulk))
-      allocate (nn(ndi, nnmx), nn2(ndi, nnmx))
       allocate (izpo(kk), izp(kk), no(kk), nnmax(kk), izimp(kk), noimp(kk))
       allocate (acr(kk, 7), crd(3, kk), crimp(3, kk))
       ! Setting ct values for impurity
@@ -998,10 +997,8 @@ contains
 
       ctnew(:) = this%ct(:)*nnscale
 
-      call this%nncal(ctnew, crd, 3, kk, izp, nn, ndi, nnmx, mapa, this%ntot)
-      nnmx = 200
-      call this%nncal(this%ct, crd, 3, kk, izp, nn2, ndi, nnmx, mapa, this%ntot)
-      nnmx = 200
+      call this%build_neighbor_map(ctnew, crd, izp, nn)
+      call this%build_neighbor_map(this%ct, crd, izp, nn2)
 
       do i = 1, kk
          if (acr(i, 4) > this%nbulk .and. acr(i, 4) <= this%ntype) then
@@ -1048,7 +1045,8 @@ contains
       call MPI_BARRIER(MPI_COMM_WORLD, ierr)
 #endif
       call leia(this%alat, kk, crd, izp, no, 10)
-      call this%nncal(this%ct, crd, 3, kk, izp, nn, ndi, nnmx, mapa, this%ntot)
+      call this%build_neighbor_map(this%ct, crd, izp, nn)
+      nnmx = size(nn, 2)
       call outmap(11, izp, nn, no, ndi, nnmx, this%nrec)
       close (10)
       nmax = 0
@@ -1572,8 +1570,7 @@ contains
             lm = no(ino)
             if (n == lm) goto 1000
          end do
-         print *, 'Atom type', n, 'not found in representative atoms'
-         stop
+         call g_logger%fatal('Missing representative for atom type '//int2str(n), __FILE__, __LINE__)
 1000     imax = nn(ino, 1)
          do iii = 1, imax
             idnn(iii) = 0
@@ -1590,15 +1587,20 @@ contains
             end if
             !----------FINDS EQUIVALENT VECTOR------------------------
             eps = .0001
+            k = 0
             do ii = 2, imax
-               a1 = ret(1) - set(1, n, ii)
-               a2 = ret(2) - set(2, n, ii)
-               a3 = ret(3) - set(3, n, ii)
+               a1 = ret(1) - set(1, lk, ii)
+               a2 = ret(2) - set(2, lk, ii)
+               a3 = ret(3) - set(3, lk, ii)
                aaa = a1**2 + a2**2 + a3**2
-               if (aaa < eps) goto 1100
+               if (aaa < eps) then
+                  k = ii
+                  eps = aaa
+               end if
             end do
-            goto 1200
-1100        k = ii
+            if (k == 0) call g_logger%fatal('Unmatched neighbor vector at atom '//int2str(i)// &
+               '. Check representative rows and periodic replica size.', __FILE__, __LINE__)
+            if (idnn(k) /= 0) call g_logger%fatal('Duplicate neighbor vector in remd', __FILE__, __LINE__)
             idnn(k) = jj
          end do
          nn(i, 1) = imax
@@ -1610,15 +1612,6 @@ contains
          write (12) (nn(inn, jnn), jnn=1, nn(inn, 1))
       end do
       return
-1200  write (17, 10002)
-      print *, 'atom:', i
-      stop
-      !  9  WRITE(6, 223)I, SET(1, I, J), SET(2, I, J), SET(3, I, J)
-10000 format(i5, 3f9.4)
-      !--REORDERS NEIGHBORS FOR I LARGER THAN NTOT ACCORDING TO TYPICAL NO--
-10001 format(3i5)
-10002 format(" VECTOR   NOT FOUND ")
-10003 format(" TYPE NO  NOT FOUND ")
    end subroutine remd
 
    !> @brief Compute the minimum-image coordinate difference between two atoms.
@@ -1637,64 +1630,83 @@ contains
       integer, intent(in) :: j_atom
       real(rp), dimension(3), intent(out) :: cdiff
       logical, intent(out), optional :: ambiguous
-      real(rp) :: tolerance
-      !
-      real(rp), dimension(3) :: odiff, oshift, mdiff
-      integer :: x,y,z
-      integer :: xmin,xmax,ymin,ymax,zmin,zmax
-      !
-      odiff=coord(:,j_atom) - coord(:,i_atom)
-      !
-      xmax=0;xmin=0;ymax=0;ymin=0;zmax=0;zmin=0
-      if(this%b1)then
-         xmax=1
-         xmin=-1
-      end if
-      if(this%b2)then
-         ymax=1
-         ymin=-1
-      end if
-      if(this%b3)then
-         zmax=1
-         zmin=-1
-      end if
-      
-      mdiff=odiff
-      do z=zmin,zmax
-         do y=ymin,ymax
-            do x=xmin,xmax
-               oshift = odiff + x*(this%n1)*this%a(:, 1)*this%alat& 
-                              + y*(this%n2)*this%a(:, 2)*this%alat&
-                              + z*(this%n3)*this%a(:, 3)*this%alat
-               if(norm2(oshift)<norm2(mdiff))  mdiff = oshift
+      real(rp) :: tolerance, radius, cell(3, 3), dual(3, 3)
+      real(rp) :: odiff(3), oshift(3), mdiff(3), offset(3), extent(3)
+      integer :: x, y, z, lo(3), hi(3)
+      logical :: periodic(3)
+
+      odiff = coord(:, j_atom) - coord(:, i_atom)
+      periodic = [this%b1, this%b2, this%b3]
+      if (present(ambiguous)) ambiguous = .false.
+      cdiff = odiff
+      if (.not. any(periodic) .or. i_atom == j_atom) return
+
+      cell(:, 1) = this%n1*this%a(:, 1)*this%alat
+      cell(:, 2) = this%n2*this%a(:, 2)*this%alat
+      cell(:, 3) = this%n3*this%a(:, 3)*this%alat
+      call active_dual(cell, periodic, dual)
+      ! A rounded translation supplies an upper bound, not necessarily
+      ! the nearest image. Every shorter displacement obeys
+      ! |n_i + dual_i . odiff| <= |dual_i| * radius, even for a skew cell.
+      offset = matmul(transpose(dual), odiff)
+      radius = norm2(odiff - matmul(cell, anint(offset)))
+      tolerance = 128*spacing(1.0_rp)*max(1.0_rp, radius**2)
+      extent = norm2(dual, dim=1)*sqrt(radius**2 + tolerance)
+      if (any(abs(offset) + extent >= real(huge(x) - 1, rp))) &
+         call g_logger%fatal('Periodic translation index overflow', __FILE__, __LINE__)
+      lo = ceiling(-offset - extent)
+      hi = floor(-offset + extent)
+      mdiff = odiff
+      do z = lo(3), hi(3)
+         do y = lo(2), hi(2)
+            do x = lo(1), hi(1)
+               oshift = odiff + x*cell(:, 1) + y*cell(:, 2) + z*cell(:, 3)
+               if (norm2(oshift) < norm2(mdiff)) mdiff = oshift
             end do
          end do
       end do
-      cdiff=mdiff
+      cdiff = mdiff
       if (present(ambiguous)) then
-         ambiguous = .false.
          tolerance = 128*spacing(1.0_rp)*max(1.0_rp, sum(mdiff**2))
-         do z=zmin,zmax
-            do y=ymin,ymax
-               do x=xmin,xmax
-                  oshift = odiff + x*(this%n1)*this%a(:, 1)*this%alat &
-                                 + y*(this%n2)*this%a(:, 2)*this%alat &
-                                 + z*(this%n3)*this%a(:, 3)*this%alat
-                  if (abs(sum(oshift**2)-sum(mdiff**2)) <= tolerance .and. &
-                      sum((oshift-mdiff)**2) > tolerance) ambiguous = .true.
+         do z = lo(3), hi(3)
+            do y = lo(2), hi(2)
+               do x = lo(1), hi(1)
+                  oshift = odiff + x*cell(:, 1) + y*cell(:, 2) + z*cell(:, 3)
+                  if (abs(sum(oshift**2) - sum(mdiff**2)) <= tolerance .and. &
+                      sum((oshift - mdiff)**2) > tolerance) ambiguous = .true.
                end do
             end do
          end do
       end if
-      return
-      !
    end subroutine f_wrap_coord_diff
+
+   !> @brief Count both endpoints before allocating and filling the neighbor table.
+   module subroutine build_neighbor_map(this, ct, crd, izp, nn)
+      class(lattice), intent(inout) :: this
+      real(rp), intent(in) :: ct(:), crd(3, this%kk)
+      integer, intent(in) :: izp(this%kk)
+      integer, allocatable, intent(out) :: nn(:, :)
+      integer :: slots
+      integer, allocatable :: counts(:, :)
+
+      if (this%kk < 1 .or. size(ct) < 1) call g_logger%fatal('Empty neighbor input', __FILE__, __LINE__)
+      allocate(counts(this%kk, 1))
+      slots = 1
+      call this%nncal(ct, crd, 3, this%kk, izp, counts, this%kk, slots, mapa, this%ntot, count_only=.true.)
+      ! Preserve the spare column expected by existing consumers.
+      if (slots == huge(slots)) call g_logger%fatal('Neighbor slot count overflow', __FILE__, __LINE__)
+      slots = slots + 1
+      allocate(nn(this%kk, slots))
+      call this%nncal(ct, crd, 3, this%kk, izp, nn, this%kk, slots, mapa, this%ntot)
+      if (any(nn(:, 1) /= counts(:, 1))) call g_logger%fatal('Neighbor counts changed during fill', __FILE__, __LINE__)
+   end subroutine build_neighbor_map
 
    !> @brief Build the atom neighbor table using shell cutoffs.
    !> @details Uses spatial binning and optional periodic wrapping to find
    !>          neighbors within the configured cutoff shells and populate NN.
    !> @param[inout] this Lattice object containing cell/PBC state.
-   !> @param[inout] ct Shell cutoff radii.
+   !> @param[in] ct Shell cutoff radii.
+   !> @param[in] count_only If true, only the first column is written.
    !> @param[in] crd Atomic coordinates.
    !> @param[in] ndim Coordinate leading dimension.
    !> @param[in] nat Number of atoms.
@@ -1704,7 +1716,7 @@ contains
    !> @param[inout] nm Maximum/actual neighbor slots.
    !> @param[in] ngbr Legacy neighbor-shell classification function.
    !> @param[in] ntot Number of representative atoms.
-   module subroutine nncal(this,ct, crd, ndim, nat, izp, nn, nd, nm, ngbr, ntot)
+   module subroutine nncal(this,ct, crd, ndim, nat, izp, nn, nd, nm, ngbr, ntot, count_only)
       implicit none
       class(lattice), intent(inout) :: this
       ! Input
@@ -1714,7 +1726,8 @@ contains
       ! Output
       integer, intent(inout) :: NM
       integer, dimension(ND, NM), intent(inout) :: NN
-      real(rp), dimension(50), intent(inout) :: CT
+      real(rp), dimension(*), intent(in) :: CT
+      logical, optional, intent(in) :: count_only
       ! External function
       integer, external :: NGBR
       ! Intrinsic function
@@ -1728,27 +1741,23 @@ contains
       real(rp), dimension(3) :: MINC, MAXC, SPAN, BINW, DS
       real(rp), dimension(3, 3) :: CELL, CELL_INV
       real(rp), dimension(3, 2) :: CROSS_TMP
-      real(rp), dimension(NM) :: DUM
+      real(rp) :: DUM
       real(rp), allocatable :: FRAC(:, :)
       integer, allocatable :: HEAD(:), NEXT_ATOM(:), BIN_X(:), BIN_Y(:), BIN_Z(:), CANDIDATES(:)
 
+      logical :: counting
+
+      counting = .false.
+      if (present(count_only)) counting = count_only
       CAP = NM
+      if (CAP < 1 .or. ND < NAT .or. NAT < 1) call g_logger%fatal('Invalid neighbor array dimensions', __FILE__, __LINE__)
       NN(:, :) = 0
       NN(:, 1) = 1
 
-      NNMAX = 0
+      NNMAX = 1
       IADD = 1
-      if (IZP(1) < 0) then
-         NN(1, 1) = 1
-      end if
       do II = 1, NAT
          if (IZP(II) < 0) goto 1000
-      end do
-      NN(1, 1) = 1
-      do I = 1, NAT
-         do J = 2, NM
-            NN(I, J) = 0
-         end do
       end do
       IADD = 0
       II = 2
@@ -1759,7 +1768,7 @@ contains
       RCUT = CT(1)
       RCUT2 = RCUT*RCUT
       if (RCUT2 <= 0.0_rp) then
-         NM = 0
+         NM = NNMAX
          return
       end if
 
@@ -1786,9 +1795,7 @@ contains
          SPAN(1) = DETC/max(sqrt(sum(CROSS_TMP(:, 1)**2)), tiny(1.0_rp))
          SPAN(2) = DETC/max(sqrt(sum(CROSS_TMP(:, 2)**2)), tiny(1.0_rp))
          SPAN(3) = DETC/max(sqrt(sum(DDUM(:)**2)), tiny(1.0_rp))
-         NX = max(1, int(SPAN(1)/RCUT))
-         NY = max(1, int(SPAN(2)/RCUT))
-         NZ = max(1, int(SPAN(3)/RCUT))
+         call bin_counts(SPAN, RCUT, NX, NY, NZ)
          NBIN = NX*NY*NZ
 
          allocate(FRAC(3, NAT), HEAD(NBIN), NEXT_ATOM(NAT), BIN_X(NAT), BIN_Y(NAT), BIN_Z(NAT), CANDIDATES(NAT))
@@ -1811,14 +1818,15 @@ contains
             if (IZP(I)*IADD > 0) cycle
             CAND_COUNT = 0
             BX = BIN_X(I); BY = BIN_Y(I); BZ = BIN_Z(I)
+            ! With two bins, the +1 and -1 periodic offsets visit the same bin.
             RX = merge(1, 0, NX > 1)
             RY = merge(1, 0, NY > 1)
             RZ = merge(1, 0, NZ > 1)
-            do DBZ = -RZ, RZ
+            do DBZ = -RZ, merge(1, 0, NZ > 2)
                IZ = modulo(BZ - 1 + DBZ, NZ) + 1
-               do DBY = -RY, RY
+               do DBY = -RY, merge(1, 0, NY > 2)
                   IY = modulo(BY - 1 + DBY, NY) + 1
-                  do DBX = -RX, RX
+                  do DBX = -RX, merge(1, 0, NX > 2)
                      IX = modulo(BX - 1 + DBX, NX) + 1
                      BIN_ID = ((IZ - 1)*NY + (IY - 1))*NX + IX
                      J = HEAD(BIN_ID)
@@ -1827,6 +1835,9 @@ contains
                            DS(:) = FRAC(:, J) - FRAC(:, I)
                            DS(:) = DS(:) - real(nint(DS(:)), rp)
                            DDUM(:) = matmul(CELL, DS)
+                           ! Outside the inscribed box, rounding fractional coordinates
+                           ! alone can miss a shorter image of a skew cell.
+                           if (2*RCUT >= minval(SPAN)) call this%f_wrap_coord_diff(NAT, CRD, I, J, DDUM)
                            R2 = dot_product(DDUM, DDUM)
                            if (R2 < RCUT2) then
                               CAND_COUNT = CAND_COUNT + 1
@@ -1842,20 +1853,7 @@ contains
             call sort_integer_list(CANDIDATES, CAND_COUNT)
             do K = 1, CAND_COUNT
                J = CANDIDATES(K)
-               ID = NN(I, 1) + 1
-               NN(I, 1) = ID
-               NN(I, ID) = J
-               NNMAX = MAX(NNMAX, ID)
-               ID = NN(J, 1) + 1
-               NN(J, 1) = ID
-               NN(J, ID) = I
-               NNMAX = MAX(NNMAX, ID)
-               if (NNMAX > CAP) then
-                  write (6, '(" TOO MANY NEIGHBOURS")')
-                  write (6, '(" NEIGHBOUR MAP AS FAR AS", i6, "TH SITE")') I
-                  write (6, *) NNMAX, ID, CAP
-                  stop
-               end if
+               call add_pair(I, J)
             end do
          end do
 
@@ -1866,9 +1864,7 @@ contains
             MAXC(L) = maxval(CRD(L, 1:NAT))
             SPAN(L) = max(MAXC(L) - MINC(L), RCUT)
          end do
-         NX = max(1, int(SPAN(1)/RCUT))
-         NY = max(1, int(SPAN(2)/RCUT))
-         NZ = max(1, int(SPAN(3)/RCUT))
+         call bin_counts(SPAN, RCUT, NX, NY, NZ)
          BINW(1) = SPAN(1)/real(NX, rp)
          BINW(2) = SPAN(2)/real(NY, rp)
          BINW(3) = SPAN(3)/real(NZ, rp)
@@ -1916,20 +1912,7 @@ contains
             call sort_integer_list(CANDIDATES, CAND_COUNT)
             do K = 1, CAND_COUNT
                J = CANDIDATES(K)
-               ID = NN(I, 1) + 1
-               NN(I, 1) = ID
-               NN(I, ID) = J
-               NNMAX = MAX(NNMAX, ID)
-               ID = NN(J, 1) + 1
-               NN(J, 1) = ID
-               NN(J, ID) = I
-               NNMAX = MAX(NNMAX, ID)
-               if (NNMAX > CAP) then
-                  write (6, '(" TOO MANY NEIGHBOURS")')
-                  write (6, '(" NEIGHBOUR MAP AS FAR AS", i6, "TH SITE")') I
-                  write (6, *) NNMAX, ID, CAP
-                  stop
-               end if
+               call add_pair(I, J)
             end do
          end do
 
@@ -1956,20 +1939,7 @@ contains
                   end if
                   ID = NGBR(IIP, JJP, R2, DUM, CT)
                   if (ID /= 0) then
-                     ID = NN(I, 1) + 1
-                     NN(I, 1) = ID
-                     NN(I, ID) = J
-                     NNMAX = MAX(NNMAX, ID)
-                     ID = NN(J, 1) + 1
-                     NN(J, 1) = ID
-                     NN(J, ID) = I
-                     NNMAX = MAX(NNMAX, ID)
-                     if (NNMAX > NM) then
-                        write (6, '(" TOO MANY NEIGHBOURS")')
-                        write (6, '(" NEIGHBOUR MAP AS FAR AS", i6, "TH SITE")') I
-                        write (6, *) NNMAX, ID, NM
-                        stop
-                     end if
+                     call add_pair(I, J)
                   end if
                end do
             end if
@@ -1979,6 +1949,41 @@ contains
       return
 
 contains
+
+      ! Empty space must not create an unbounded or overflowing bin table.
+      ! Reducing the bin count only enlarges the set of tested candidates.
+      subroutine bin_counts(width, cutoff, nx_out, ny_out, nz_out)
+         real(rp), intent(in) :: width(3), cutoff
+         integer, intent(out) :: nx_out, ny_out, nz_out
+         integer :: bins(3), axis
+
+         bins = max(1, int(min(real(NAT, rp), width/cutoff)))
+         do while (product(real(bins, rp)) > real(NAT, rp))
+            axis = maxloc(bins, dim=1)
+            bins(axis) = bins(axis)/2
+         end do
+         nx_out = bins(1)
+         ny_out = bins(2)
+         nz_out = bins(3)
+      end subroutine bin_counts
+
+      subroutine add_pair(left, right)
+         integer, intent(in) :: left, right
+         integer :: il, ir
+
+         if (max(NN(left, 1), NN(right, 1)) >= NAT) &
+            call g_logger%fatal('Duplicate neighbor or invalid graph', __FILE__, __LINE__)
+         il = NN(left, 1) + 1
+         ir = NN(right, 1) + 1
+         NNMAX = max(NNMAX, il, ir)
+         if (.not. counting) then
+            if (NNMAX > CAP) call g_logger%fatal('Neighbor array capacity exceeded', __FILE__, __LINE__)
+            NN(left, il) = right
+            NN(right, ir) = left
+         end if
+         NN(left, 1) = il
+         NN(right, 1) = ir
+      end subroutine add_pair
 
       subroutine sort_integer_list(list, n)
          integer, intent(inout) :: list(:)

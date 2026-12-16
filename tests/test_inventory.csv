@@ -45,6 +45,12 @@ UnitMomentKernel,quick,unit,0.00,unit core,
 UnitKpmTransport,quick,kpm;transport;unit,0.01,unit core,
 UnitMadl2dExhGuard,quick,electrostatics;unit,0.01,unit core,source/charge_madelung_2d.f90
 UnitMadelungConventions,quick,electrostatics;unit,0.00,unit core,
+UnitGeneralizedBulkpot_neutral,quick,electrostatics;unit,0.01,unit core,
+UnitGeneralizedBulkpot_charged,quick,electrostatics;unit,0.01,unit core,
+UnitGeneralizedBulkpot_inequivalent,quick,electrostatics;unit,0.01,unit core,
+UnitGeneralizedBulkpot_dipole,quick,electrostatics;unit,0.01,unit core,
+UnitGeneralizedBulkpot_unknown,quick,electrostatics;unit,0.01,unit core,
+UnitGeneralizedMadelung,quick,electrostatics;unit,0.01,unit core,
 UnitRegionRegistry,quick,electrostatics;unit,0.00,unit core,
 UnitInterfaceAlignmentOracle,quick,electrostatics;unit,0.00,unit core,
 UnitVacuumLead,quick,electrostatics;unit,0.02,unit core,
@@ -56,6 +62,16 @@ UnitKpointWorkset,quick,reciprocal;unit,0.01,unit core,
 UnitKpointWorksetReducedReject,quick,reciprocal;unit,0.21,unit core,
 UnitArbitraryKEigenpairs,quick,reciprocal;unit,0.06,unit core,
 UnitStructureConstantsBackends,quick,strux;unit,14.47,unit core,tests/scf/cases/bulk/bccFe/Fe.nml
+UnitCcorWindow_standard,quick,ccor;strux;unit,0.02,unit core,
+UnitCcorWindow_taper,quick,ccor;strux;unit,0.01,unit core,
+UnitCcorWindow_alias,quick,ccor;strux;unit,0.02,unit core,
+UnitCcorWindow_missing,quick,ccor;strux;unit,0.01,unit core,
+UnitCcorWindow_bulk,quick,ccor;strux;unit,0.01,unit core,
+UnitCcorWindow_import,quick,ccor;strux;unit,0.01,unit core,
+UnitCcorWindow_override,quick,ccor;strux;unit,0.01,unit core,
+UnitCcorWarning,quick,ccor;strux;unit,0.11,unit core,tests/unit/check_ccor_warning.py
+UnitNeighborCapacity,quick,strux;unit,0.05,unit core,
+UnitStruxGeometry,quick,strux;unit,0.04,unit core,
 UnitAbspinlibIntegrators,quick,spin_integrators;unit,4.78,unit core,
 UnitConstrainingField,quick,constraints;unit,0.01,unit core,
 UnitXcKernels,quick,unit;xc,0.13,XC,
@@ -154,6 +170,7 @@ Example_si_chebyshev_kspace_dos_equivalence,quick,chebyshev;equivalence;example;
 Val03LibxcScfEquivalence,validation,equivalence;functional;libxc;scf,21.12,validation,tests;tests/run_binary.sh;tests/scf/cases/bulk/diamondSi;tests/scf/cases/bulk/diamondSi/README.md;tests/scf/cases/bulk/diamondSi/Si1.nml;tests/scf/cases/bulk/diamondSi/Si2.nml;tests/scf/cases/bulk/diamondSi/input.nml;tests/scf/cases/bulk/diamondSi/lattice.nml;tests/scf/cases/k_space_scf/bccFe;tests/scf/cases/k_space_scf/bccFe/Fe.nml;tests/scf/cases/k_space_scf/bccFe/input.nml;tests/validation;tests/validation/val03_libxc_scf.py
 Nonmagnetic_SCF_nsp1,standard,force_nonmagnetic;functional,12.07,unit core,tests;tests/nonmagnetic;tests/nonmagnetic/run_scf.py;tests/scf/cases/impurity/B2FeCo;tests/scf/cases/impurity/B2FeCo/Co.nml;tests/scf/cases/impurity/B2FeCo/Fe.nml;tests/scf/cases/impurity/B2FeCo/input.nml
 Nonmagnetic_SCF_nsp4,standard,force_nonmagnetic;functional,12.41,unit core,tests;tests/nonmagnetic;tests/nonmagnetic/run_scf.py;tests/scf/cases/impurity/B2FeCo;tests/scf/cases/impurity/B2FeCo/Co.nml;tests/scf/cases/impurity/B2FeCo/Fe.nml;tests/scf/cases/impurity/B2FeCo/input.nml
+RadialMatching,quick,radial;regression,0.61,unit core,source/self.f90;tests/regression/radial_matching_driver.f90;tests/regression/test_radial_matching.py
 TransportOperatorSource,quick,regression;transport,0.41,unit core,tests;tests/regression;tests/regression/test_octupole_operators.py;tests/regression/test_quadrupole_operators.py;source/control.f90;source/hamiltonian_build.f90;source/include_codes/namelists/control.f90;source/include_codes/namelists/hamiltonian.f90;source/math.f90;source/recursion_transport.f90;example/transport/octupole_accumulation.nml;example/transport/octupole_hall.nml
 TransportRegression,standard,regression;transport,81.41,unit core,tests;tests/regression;tests/regression/test_hoh_transport.py;tests/regression/test_response_units.py;tests/regression/transport_driver.f90;tests/regression/response_units_driver.f90;CMakeLists.txt;cmake;source;example/transport
 TransportBackend,standard,regression;transport,134.75,unit core,tests;tests/regression;tests/regression/test_transport_backend.py;tests/postproc/cases/conductivity/fccPt;tests/postproc/cases/conductivity/fccPt/Pt.nml;tests/postproc/cases/conductivity/fccPt/input.nml

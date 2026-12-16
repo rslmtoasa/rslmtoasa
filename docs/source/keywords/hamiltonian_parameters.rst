@@ -82,7 +82,15 @@ ccor_2c
 
 **Default:** ``.false.``
 
-**Purpose:** Enable the second-order combined-correction term.
+**Purpose:** Enable the two-centre combined-correction term.
+
+.. warning::
+
+   CCOR is experimental with fewer than three physical periodic directions.
+   The program warns at initialization and keeps the selected operator.
+   This applies to standard and tapered sums. Check the retained range and
+   screening radius separately before interpreting spectra. The Madelung
+   backend is independent of this option.
 
 **Example:**
 
@@ -91,6 +99,28 @@ ccor_2c
    &hamiltonian
       ccor_2c = .true.
    /
+
+ccor_sum
+--------
+
+**Type** Character string. The default is ``'standard'``.
+
+``'standard'`` keeps the unweighted two-centre blocks. The experimental
+``'radial_cosine'`` prescription tapers the complete CCOR pair block over
+the outer half of a physical sphere. It requires strict ``surface_scalar``
+CCOR, two periodic directions, a B calculation with one class per site,
+``periodic_nc`` in global axes and fitted or sigma ``strux_lib`` screening
+with Sdot. This is a finite model. Check cutoff and solve-radius sensitivity
+before interpreting observables.
+
+ccor_radius
+-----------
+
+**Type** Real, in Å. The default is 0. Supply a positive value only with
+``ccor_sum='radial_cosine'``. The value cannot exceed the bare hopping
+radius ``sqrt(r2)``, which must match ``ct(1)``. Choose a hopping radius
+between shells. A missing image requires a larger electronic replica.
+Repeat both settings on restart. Neither one changes Madelung selection.
 
 ccor_elin
 ---------

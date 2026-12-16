@@ -4,6 +4,99 @@ submodule(hamiltonian_mod) hamiltonian_ccor
 
 contains
 
+   !> Match the complete physical support to the actual native slots once,
+   !> before any electronic iteration. The finite graph may otherwise alias
+   !> two distinct images of one atom when the hopping radius is too large.
+   module subroutine prepare_ccor_window(this)
+      use strux_pair_table, only: strux_pairs
+      use magnetic_representation_mod, only: periodic_nc
+      use ieee_arithmetic, only: ieee_is_finite
+      class(hamiltonian), intent(inout) :: this
+      integer, allocatable :: sites(:), keys(:,:,:), pairs(:,:), offset(:), species(:)
+      logical, allocatable :: seen(:)
+      logical :: periodic(3)
+      integer :: i, j, k, m, n, npair
+      real(rp) :: hop, distance, delta(3)
+      character(len=384) :: msg
+
+      ! Use the physical boundary flags, independent of replica size and Madelung backend.
+      if (this%ccor_2c .and. rank == 0) then
+         associate(lat => this%lattice)
+            periodic = lat%pbc .and. [lat%b1, lat%b2, lat%b3]
+         end associate
+         if (.not. all(periodic)) call g_logger%warning( &
+            'Reduced-dimensional CCOR is experimental. Check retained and screening radii before interpreting spectra.', &
+            __FILE__, __LINE__)
+      end if
+
+      if (allocated(this%ccor_weight)) deallocate(this%ccor_weight)
+      if (this%ccor_sum == 'standard') then
+         if (this%ccor_radius /= 0.0_rp) call g_logger%fatal('ccor_radius requires ccor_sum=radial_cosine.', __FILE__, __LINE__)
+         return
+      end if
+      if (this%ccor_sum /= 'radial_cosine') &
+         call g_logger%fatal('Unknown ccor_sum. Use standard or radial_cosine.', __FILE__, __LINE__)
+      if (.not. this%ccor_2c .or. .not. this%ccor_strict .or. this%ccor_vmt_mode /= 'surface_scalar') &
+         call g_logger%fatal('radial_cosine needs strict two-centre surface_scalar CCOR.', __FILE__, __LINE__)
+      associate(lat => this%lattice)
+         periodic = [lat%b1, lat%b2, lat%b3]
+         if (this%control%calctype /= 'B' .or. .not. lat%pbc .or. count(periodic) /= 2 .or. &
+             this%magnetic_representation /= periodic_nc .or. this%local_axis .or. lat%ndisp /= 0 .or. &
+             lat%strux_backend /= 'strux_lib' .or. lat%nrec /= lat%nbas .or. lat%nmax /= 0) &
+            call g_logger%fatal('radial_cosine requires an undisplaced periodic_nc B slab, strux_lib and one type per site.', __FILE__, __LINE__)
+         call validate_ccor_inputs(this)
+         hop = sqrt(lat%r2)
+         if (.not. ieee_is_finite(this%ccor_radius) .or. this%ccor_radius <= 0.0_rp .or. &
+             this%ccor_radius > hop .or. abs(lat%ct(1) - hop) > 1.e-10_rp) &
+            call g_logger%fatal('radial_cosine requires 0 < ccor_radius <= sqrt(r2) = ct(1) in Angstrom.', __FILE__, __LINE__)
+
+         ! Use the export graph's exact (site, lattice translation) labels.
+         ! Matching is done in the same representative convention on both sides.
+         call this%effective_graph(.true., sites, keys)
+         n = size(sites)
+         allocate(offset(n+1), species(n), source=1)
+         call strux_pairs(n, 1, lat%alat, lat%a, lat%cr(:,sites), hop, species, [0], npair, offset, pairs, periodic)
+         allocate(seen(npair), source=.false.)
+         allocate(this%ccor_weight(size(keys,2),n), source=0.0_rp)
+         do i = 1, n
+            do m = 1, lat%nn(sites(i),1)
+               j = keys(1,m,i)
+               do k = offset(i)+1, offset(i+1)
+                  if (all(pairs(2:5,k) == keys(:,m,i))) exit
+               end do
+               if (k > offset(i+1)) call g_logger%fatal('Unexpected CCOR image. Check ct, r2 and cell.', __FILE__, __LINE__)
+               if (seen(k)) call g_logger%fatal('Repeated native CCOR image.', __FILE__, __LINE__)
+               seen(k) = .true.
+               delta = lat%cr(:,sites(j)) - lat%cr(:,sites(i)) + matmul(lat%a,real(keys(2:4,m,i),rp))
+               distance = lat%alat*norm2(delta)
+               if (abs(distance-hop) <= 1.e-10_rp) &
+                  call g_logger%fatal('Choose a hopping cutoff between shells for radial_cosine.', __FILE__, __LINE__)
+               this%ccor_weight(m,i) = ccor_radial_weight(distance, this%ccor_radius)
+            end do
+         end do
+         if (.not. all(seen)) call g_logger%fatal('Incomplete CCOR image support. Enlarge the electronic replica.', __FILE__, __LINE__)
+         if (rank == 0) then
+            write(msg,'(a,3l1,3a,i0,a,3f12.6)') 'Experimental CCOR2C radial_cosine PBC=',periodic, &
+               ' screening=',trim(lat%screening),' directed slots=',npair,' R_hop=R_store, R_CC, R_solve (Angstrom)=', &
+               hop,this%ccor_radius,hop*sqrt(max(1.0_rp,lat%strux_solve_scale))
+            call g_logger%info(trim(msg), __FILE__, __LINE__)
+            call g_logger%info('CCOR2C: (VMT-E_lin) K in Ry, additive outside HOH. Finite window, no infinite-sum claim.', __FILE__, __LINE__)
+         end if
+      end associate
+   end subroutine prepare_ccor_window
+
+   pure real(rp) function ccor_radial_weight(distance, radius) result(weight)
+      real(rp), intent(in) :: distance, radius
+      if (distance <= 0.5_rp*radius) then
+         weight = 1.0_rp
+      else if (distance >= radius) then
+         weight = 0.0_rp
+      else
+         weight = sin(pi*(1.0_rp - distance/radius))**2
+      end if
+   end function ccor_radial_weight
+
+
    !> @brief Add two-centre combined-correction blocks to the bulk Hamiltonian.
    !> @details Builds CCOR contributions for each bulk atom type and neighbor
    !>          shell, using scalar or noncollinear pair-block helpers as required
@@ -33,11 +126,20 @@ contains
             if (jj <= 0) cycle
             jt = this%charge%lattice%iz(jj)
             call build_ccor_pair_block_noncollinear(this, ia, jj, it, jt, ino, m, hcc)
+            if (allocated(this%ccor_weight)) hcc = hcc*this%ccor_weight(m,ntype)
             this%eecc(:, :, m, ntype) = hcc(:, :)
          end do
          end do
 
+         ! A valid surface reference can cancel the scalar prefactor exactly.
+         ! Validate the derivative and the surface data before accepting it.
          if (maxval(abs(this%eecc)) <= tiny(1.0_rp)) then
+            if (this%ccor_vmt_mode == 'surface_scalar' .and. allocated(this%lattice%sdot)) then
+               if (ccor_vmt_scalar(this) == this%ccor_elin .and. any(abs(this%lattice%sdot) > tiny(1.0_rp))) then
+                  if (rank == 0) call g_logger%info('Zero CCOR2C from VMT = E_lin.', __FILE__, __LINE__)
+                  return
+               end if
+            end if
             if (this%ccor_strict) then
                call g_logger%fatal('ccor_2c built zero bulk Hcc; check lattice%sdot, VMTZ/vrmax, and ccor_elin.', __FILE__, __LINE__)
             else if (rank == 0) then
@@ -93,7 +195,17 @@ contains
    !>          according to ccor_strict.
    !> @param[in] this Hamiltonian object with CCOR flags and lattice state.
    module subroutine validate_ccor_inputs(this)
+      use magnetic_representation_mod, only: periodic_nc
       class(hamiltonian), intent(in) :: this
+
+      ! Import-only builds can allocate zero Sdot. A magnetic driver can
+      ! also change the representation after the namelist was validated.
+      if (this%ccor_sum == 'radial_cosine') then
+         if (.not. this%charge%lattice%strux_sdot_ready) &
+            call g_logger%fatal('radial_cosine requires generated STRUX Sdot.', __FILE__, __LINE__)
+         if (this%magnetic_representation /= periodic_nc .or. this%local_axis) &
+            call g_logger%fatal('radial_cosine only supports periodic_nc in global axes.', __FILE__, __LINE__)
+      end if
 
       if (trim(this%magnetic_representation) == gbt_single_q .and. &
           (.not. allocated(this%charge%lattice%sdot) .or. &

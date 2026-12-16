@@ -30,6 +30,9 @@ module strux_lib
         real(8) :: pair_cutoff = -1d0
         real(8) :: solve_cutoff = -1d0
         integer :: screening_mode = STRUX_LMTO47_IALPHA_MANUAL
+        ! Primitive translations allowed in the screening solve. The standalone
+        ! API remains fully periodic unless a mask is supplied.
+        logical :: periodic(3) = .true.
     end type strux_options
 
     type, public :: strux_result
@@ -96,19 +99,19 @@ subroutine strux_compute(opts, nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
         call strux_lmto47_autoalpha(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
             rmt, hcr, avw, solve_cutoff, opts%lmaxw, opts%want_sdot, &
             result%nttab, iax_full, alpha_l_used, alpha_full, s_full, sdot_full, screening_mode=opts%screening_mode, &
-            source_atom=opts%source_atom)
+            source_atom=opts%source_atom, periodic=opts%periodic)
     else if (opts%screening_mode == STRUX_LMTO47_IALPHA_SIGMA) then
         if (.not. present(hcr)) call strux_fail('strux_compute: hcr is required for LMTO47 screening_mode=sigma')
         call strux_lmto47_autoalpha(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
             rmt, hcr, avw, solve_cutoff, opts%lmaxw, opts%want_sdot, &
             result%nttab, iax_full, alpha_l_used, alpha_full, s_full, sdot_full, screening_mode=opts%screening_mode, &
-            source_atom=opts%source_atom)
+            source_atom=opts%source_atom, periodic=opts%periodic)
     else if (opts%auto_alpha) then
         if (.not. present(hcr)) call strux_fail('strux_compute: hcr is required when auto_alpha=.true.')
         call strux_lmto47_autoalpha(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
             rmt, hcr, avw, solve_cutoff, opts%lmaxw, opts%want_sdot, &
             result%nttab, iax_full, alpha_l_used, alpha_full, s_full, sdot_full, screening_mode=opts%screening_mode, &
-            source_atom=opts%source_atom)
+            source_atom=opts%source_atom, periodic=opts%periodic)
     else
         if (.not. present(alpha_in)) call strux_fail('strux_compute: alpha_in is required unless automatic LMTO47 screening is selected')
         allocate(alpha_l_used(0:nl-1, nspec))
@@ -116,7 +119,7 @@ subroutine strux_compute(opts, nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
         call strux_lmto47(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
             rmt, alpha_in, avw, solve_cutoff, opts%lmaxw, opts%want_sdot, &
             result%nttab, iax_full, alpha_full, s_full, sdot_full, screening_mode=opts%screening_mode, &
-            source_atom=opts%source_atom)
+            source_atom=opts%source_atom, periodic=opts%periodic)
     end if
 
     call move_alloc(alpha_l_used, result%alpha_l)
@@ -144,7 +147,7 @@ subroutine filter_pair_outputs(alat, plat, pos, pair_cutoff, want_sdot, iax_in, 
     double precision, allocatable, intent(out) :: sdot_out(:,:,:)
 
     integer :: nttab_in, niax, nl2, i, keep_count
-    logical, allocatable :: keep(:)
+    integer, allocatable :: packed(:)
     double precision :: vec(3), d2, cutoff2
 
     niax = size(iax_in, 1)
@@ -152,15 +155,15 @@ subroutine filter_pair_outputs(alat, plat, pos, pair_cutoff, want_sdot, iax_in, 
     nl2 = size(s_in, 1)
     cutoff2 = pair_cutoff * pair_cutoff
 
-    allocate(keep(nttab_in))
-    keep = .false.
+    allocate(packed(nttab_in))
+    packed = 0
     keep_count = 0
     do i = 1, nttab_in
         call pair_vector(alat, plat, pos, iax_in(:,i), vec)
         d2 = sum(vec*vec)
         if (d2 <= cutoff2 + 1d-10) then
-            keep(i) = .true.
             keep_count = keep_count + 1
+            packed(i) = keep_count
         end if
     end do
 
@@ -175,14 +178,19 @@ subroutine filter_pair_outputs(alat, plat, pos, pair_cutoff, want_sdot, iax_in, 
 
     keep_count = 0
     do i = 1, nttab_in
-        if (.not. keep(i)) cycle
-        keep_count = keep_count + 1
+        if (packed(i) == 0) cycle
+        keep_count = packed(i)
         iax_out(:, keep_count) = iax_in(:, i)
+        ! Indices refer to the returned pair table, not the larger solve.
+        iax_out(6, keep_count) = packed(iax_in(6,i))
+        if (iax_out(6, keep_count) == 0) call strux_fail('filter_pair_outputs: missing reverse pair')
+        iax_out(7, keep_count) = keep_count
+        if (iax_in(8,i) /= 0) iax_out(8, keep_count) = keep_count
         s_out(:,:,keep_count) = s_in(:,:,i)
         if (want_sdot) sdot_out(:,:,keep_count) = sdot_in(:,:,i)
     end do
 
-    deallocate(keep)
+    deallocate(packed)
 end subroutine filter_pair_outputs
 
 subroutine pair_vector(alat, plat, pos, iax_col, vec)
@@ -200,7 +208,7 @@ end subroutine pair_vector
 
 subroutine strux_lmto47(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
     rmt, alpha_in, avw, rmax, lmaxw, ldot, &
-    nttab, iax, alpha_out, s_out, sdot_out, hcr, screening_mode, source_atom)
+    nttab, iax, alpha_out, s_out, sdot_out, hcr, screening_mode, source_atom, periodic)
     implicit none
     integer,  intent(in)  :: nbas, nspec, nl, lmaxw
     logical,  intent(in)  :: ldot
@@ -215,6 +223,7 @@ subroutine strux_lmto47(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
     double precision, intent(inout), allocatable :: sdot_out(:,:,:)
     double precision, intent(in), optional :: hcr(nl, nspec)
     integer, intent(in), optional :: screening_mode, source_atom
+    logical, intent(in), optional :: periodic(3)
 
     integer :: nl2, ntab_arr(nbas+1)
     double precision :: cy(100), cg(1200), kap1(1)
@@ -230,7 +239,7 @@ subroutine strux_lmto47(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
     nl2 = nl*nl
     call validate_common_inputs('strux_lmto47', nbas, nspec, nl, avw, rmax)
     call build_common_tables(nbas, nspec, alat, plat, pos, rmax, ips, lmxb, &
-        nttab, ntab_arr, iax, cy, cg, indxcg, jcg)
+        nttab, ntab_arr, iax, cy, cg, indxcg, jcg, periodic)
 
     call strux_lmto47_screening_impl(nbas, nspec, nl, avw, ips, lmxb, rmt, alpha_in, &
         alpha_out, adot, tral, trad, hcr, screening_mode)
@@ -250,7 +259,7 @@ subroutine strux_lmto47(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
 
     allocate(rwats(nbas), bas_loc(3, nbas), plat_loc(3,3))
     rwats = 0d0
-    if (lmaxw >= 0) rwats = rmt(ips)
+    if (lmaxw >= 0) rwats = rmt(ips)/avw
     bas_loc = pos
     plat_loc = plat
     kap1(1) = 0d0
@@ -267,7 +276,7 @@ end subroutine strux_lmto47
 
 subroutine strux_lmto47_autoalpha(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
     rmt, hcr, avw, rmax, lmaxw, ldot, &
-    nttab, iax, alpha_l_out, alpha_out, s_out, sdot_out, screening_mode, source_atom)
+    nttab, iax, alpha_l_out, alpha_out, s_out, sdot_out, screening_mode, source_atom, periodic)
     implicit none
     integer,  intent(in)  :: nbas, nspec, nl, lmaxw
     logical,  intent(in)  :: ldot
@@ -282,6 +291,7 @@ subroutine strux_lmto47_autoalpha(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
     double precision, intent(inout), allocatable :: s_out(:,:,:)
     double precision, intent(inout), allocatable :: sdot_out(:,:,:)
     integer, intent(in), optional :: screening_mode, source_atom
+    logical, intent(in), optional :: periodic(3)
 
     integer :: nl2, ntab_arr(nbas+1)
     double precision :: cy(100), cg(1200), kap1(1)
@@ -293,7 +303,7 @@ subroutine strux_lmto47_autoalpha(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
     nl2 = nl*nl
     call validate_common_inputs('strux_lmto47_autoalpha', nbas, nspec, nl, avw, rmax)
     call build_common_tables(nbas, nspec, alat, plat, pos, rmax, ips, lmxb, &
-        nttab, ntab_arr, iax, cy, cg, indxcg, jcg)
+        nttab, ntab_arr, iax, cy, cg, indxcg, jcg, periodic)
     call strux_lmto47_autoalpha_screening_impl(nbas, nspec, nl, avw, ips, lmxb, rmt, hcr, &
         alpha_l_out, alpha_out, adot, tral, trad, screening_mode)
 
@@ -312,7 +322,7 @@ subroutine strux_lmto47_autoalpha(nbas, nspec, nl, alat, plat, pos, ips, lmxb, &
 
     allocate(rwats(nbas), bas_loc(3, nbas), plat_loc(3,3))
     rwats = 0d0
-    if (lmaxw >= 0) rwats = rmt(ips)
+    if (lmaxw >= 0) rwats = rmt(ips)/avw
     bas_loc = pos
     plat_loc = plat
     kap1(1) = 0d0

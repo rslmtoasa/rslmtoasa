@@ -251,6 +251,8 @@ module lattice_mod
       character(len=16) :: screening
       !> Request derivative structure constants from strux
       logical :: strux_want_sdot
+      !> False for geometry-only builds, where the Sdot storage is empty.
+      logical :: strux_sdot_ready = .false.
       !> Multiplier for the solve-cluster radius squared used by strux
       real(rp) :: strux_solve_scale
       !> Global l-resolved screening constants for manual mode
@@ -460,6 +462,7 @@ module lattice_mod
       procedure :: f_wrap_coord_diff
       procedure :: remd
       procedure :: nncal
+      procedure :: build_neighbor_map
       procedure, private :: dbar1
       procedure, private :: publish_legacy_screening_alpha
       procedure, private :: structb_strux
@@ -1402,7 +1405,7 @@ module lattice_mod
       integer, intent(in) :: I, J
       real(rp), intent(in) :: R2
       real(rp) :: DD
-      real(rp), dimension(50), intent(in) :: CT
+      real(rp), dimension(*), intent(in) :: CT
       ! Local variables
       real(rp) :: CTM, CTSM
 
@@ -1433,11 +1436,20 @@ module lattice_mod
       !
    end subroutine f_wrap_coord_diff
 
+   !> @brief Count both endpoints before allocating and filling the neighbor table.
+   module subroutine build_neighbor_map(this, ct, crd, izp, nn)
+      class(lattice), intent(inout) :: this
+      real(rp), intent(in) :: ct(:), crd(3, this%kk)
+      integer, intent(in) :: izp(this%kk)
+      integer, allocatable, intent(out) :: nn(:, :)
+   end subroutine build_neighbor_map
+
    !> @brief Build the atom neighbor table using shell cutoffs.
    !> @details Uses spatial binning and optional periodic wrapping to find
    !>          neighbors within the configured cutoff shells and populate NN.
    !> @param[inout] this Lattice object containing cell/PBC state.
-   !> @param[inout] ct Shell cutoff radii.
+   !> @param[in] ct Shell cutoff radii.
+   !> @param[in] count_only If true, only the first column is written.
    !> @param[in] crd Atomic coordinates.
    !> @param[in] ndim Coordinate leading dimension.
    !> @param[in] nat Number of atoms.
@@ -1447,7 +1459,7 @@ module lattice_mod
    !> @param[inout] nm Maximum/actual neighbor slots.
    !> @param[in] ngbr Legacy neighbor-shell classification function.
    !> @param[in] ntot Number of representative atoms.
-   module subroutine nncal(this,ct, crd, ndim, nat, izp, nn, nd, nm, ngbr, ntot)
+   module subroutine nncal(this,ct, crd, ndim, nat, izp, nn, nd, nm, ngbr, ntot, count_only)
       implicit none
       class(lattice), intent(inout) :: this
       ! Input
@@ -1457,7 +1469,8 @@ module lattice_mod
       ! Output
       integer, intent(inout) :: NM
       integer, dimension(ND, NM), intent(inout) :: NN
-      real(rp), dimension(50), intent(inout) :: CT
+      real(rp), dimension(*), intent(in) :: CT
+      logical, optional, intent(in) :: count_only
       ! External function
       integer, external :: NGBR
       ! Intrinsic function
@@ -1471,7 +1484,7 @@ module lattice_mod
       real(rp), dimension(3) :: MINC, MAXC, SPAN, BINW, DS
       real(rp), dimension(3, 3) :: CELL, CELL_INV
       real(rp), dimension(3, 2) :: CROSS_TMP
-      real(rp), dimension(NM) :: DUM
+      real(rp) :: DUM
       real(rp), allocatable :: FRAC(:, :)
       integer, allocatable :: HEAD(:), NEXT_ATOM(:), BIN_X(:), BIN_Y(:), BIN_Z(:), CANDIDATES(:)
 
