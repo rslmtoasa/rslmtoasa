@@ -1287,7 +1287,76 @@ contains
 
    end function slater_rk_converged
 
-   !> These two next functions are the splines, cubic. They 
+   !> These next subroutines are the splines (cubic Hermite) to interpolate the functions rho_ab=ua*ub, and rho_cd=uc*ud
+   !> hermite_cubic_value: evaluates a Hermite cubic polynomial
+   !> By Ivan Miranda
+
+   !> The next function deals with the derivative of the radial function u'(r), which
+   !> necessary for the interpolation via cubic Hermite spline.
+   !> The derivative uses the formulas already implemented in the atomic part of the code
+   !> The origin (when ri = 0) is treated separately.
+   !> By Ivan Miranda
+   pure elemental function derivative_point_ri(u, f, E, Z, ri, C, V, ell) result(uprime)
+      !
+      use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
+      implicit none
+      !
+      integer, intent(in) :: ell ! the orbital angular moment
+      real(rp), intent(in) :: u ! the large radial component
+      real(rp), intent(in) :: f ! the small radial component
+      real(rp), intent(in) :: E ! Energy
+      real(rp), intent(in) :: Z ! Z atomic number
+      real(rp), intent(in) :: ri ! the radial coordinate of interest
+      real(rp), intent(in) :: C ! speed of light in Rydberg units (usually C = 274.074)
+      real(rp), intent(in) :: V ! Radial potential at ri
+      real(rp) :: uprime
+      !
+      ! Local Variables
+      real(rp) :: tmc, s2
+      !
+      if (ri <= 0.0_rp .or. C <= 0.0_rp .or. ell < 0) then
+         uprime = ieee_value(0.0_rp, ieee_quiet_nan)
+         return
+      end if
+      if (ri > 0.0_rp) then
+         tmc = C + (E + 2.0_rp*Z/ri - V)/C
+         uprime = u/ri + tmc*f
+      else
+         if (Z < 0.9_rp) then 
+            s2 = (ell + 1.0_rp)**2
+         else
+            s2 = ell*(ell + 1.0_rp) + 1.0_rp - (2.0_rp*Z/C)**2
+         end if
+         if (s2 > 1.0_rp) then
+            uprime = 0.0_rp
+         else
+            uprime = ieee_value(0.0_rp, ieee_quiet_nan)
+         end if
+         return
+      end if 
+   end function derivative_point_ri
+
+   !> Here the input arguments can be vectors.
+   subroutine hermite_cubic_value(x1, f1, d1, x2, f2, d2, n, x, f, d, s, t)
+      !
+      implicit none
+      !
+      integer, intent(in) :: n ! number of points for evaluation
+      real(rp), intent(in) :: x1, f1, d1 ! the left endpoint, function value and local derivative
+      real(rp), intent(in) :: x2, f2, d2 ! the right endpoint, function value and local derivative
+      real(rp), intent(in) :: x(n) ! the points at which the Hermite cubic is to be evaluated
+      real(rp), intent(out) :: f(n), d(n), s(n), t(n) ! the value and first three derivatives of the Hermite cubic at x
+      !
+      ! Local Variables
+      real(rp) :: h
+      real(rp) :: dx(n)
+
+      dx(1:n) = x(1:n) - x1
+      f(1:n)
+
+   end subroutine hermite_cubic_integral
+
+
    !> -------------- End of the Slater-integral block of functions --------------------
 
    !> Vector cross product
