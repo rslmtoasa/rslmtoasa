@@ -304,6 +304,7 @@ contains
 
       call obj%restore_to_default()
       call obj%build_from_file()
+      if (rank == 0) call g_logger%info('madelung_backend = '//trim(obj%madelung_backend), __FILE__, __LINE__)
    end function constructor
 
    !---------------------------------------------------------------------------
