@@ -1288,7 +1288,9 @@ contains
    end function slater_rk_converged
 
    !> These next subroutines are the splines (cubic Hermite) to interpolate the functions rho_ab=ua*ub, and rho_cd=uc*ud
-   !> hermite_cubic_value: evaluates a Hermite cubic polynomial
+   !> - derivative_point_ri: calculates the derivative of the large radial component u'(r) using the information from the atomic part of the code
+   !> Example of use for the derivative_point_ri: uprime(2:NR) = derivative_point_ri(G(2:NR, 1), G(2:NR, 2), E, atom%element%atomic_number, ROFI(2:NR), C, V(2:NR, I))
+   !> - hermite_cubic_value: evaluates a Hermite cubic polynomial
    !> By Ivan Miranda
 
    !> The next function deals with the derivative of the radial function u'(r), which
@@ -1336,25 +1338,61 @@ contains
       end if 
    end function derivative_point_ri
 
-   !> Here the input arguments can be vectors.
-   subroutine hermite_cubic_value(x1, f1, d1, x2, f2, d2, n, x, f, d, s, t)
+   !> This next function evaluate the cubic polynomial in Hermite form and the first derivative in all points
+   !> By Ivan Miranda
+   subroutine hermite_cubic_value(x1, x2, f1, f2, d1, d2, nv, xv, fv, dv, nex, ierr)
       !
       implicit none
       !
-      integer, intent(in) :: n ! number of points for evaluation
+      integer, intent(in) :: nv ! number of points for evaluation (error return if nv<1)
       real(rp), intent(in) :: x1, f1, d1 ! the left endpoint, function value and local derivative
       real(rp), intent(in) :: x2, f2, d2 ! the right endpoint, function value and local derivative
-      real(rp), intent(in) :: x(n) ! the points at which the Hermite cubic is to be evaluated
-      real(rp), intent(out) :: f(n), d(n), s(n), t(n) ! the value and first three derivatives of the Hermite cubic at x
+      real(rp), dimension(*), intent(in) :: xv ! the points at which the Hermite cubic is to be evaluated. if the points are outside the interval [x1,x2], returns error.
+      real(rp), dimension(*), intent(out) :: fv ! array of values of the cubic function defined by the other variables (x1, x2, ...)
+      real(rp), dimension(*), intent(out) :: dv ! arrays of values of the first derivative of the same function at the points xv
+      real(rp), dimension(2), intent(in) :: nex ! array indicating the number of evaluation points. nex(1) -> left of the interval; nex(2) -> right of the interval
+      integer, intent(out) :: ierr ! error flag. if ierr = 0 : no errors; ierr = 1 : an error
       !
       ! Local Variables
-      real(rp) :: h
-      real(rp) :: dx(n)
+      integer :: i
+      real(rp) :: h, xmi, xma, delta, dd1, dd2, cc, ccc, x
+      !
+      ierr = 0
+      if (nv<1) then 
+         ierr = 1
+         error stop 'hermite_cubic_value function: wrong number of points for evaluation.'
+      end if
+      h = x2 - x1
+      if (h == 0.0_rp) then
+         ierr = 1
+         error stop 'hermite_cubic_value function: interval endpoints equal (x1 = x2).'
+      end if
+      nex = 0
+      xmi = min(0.0_rp, h)
+      xma = max(0.0_rp, h)
+      delta = (f2 - f1)/h
+      dd1 = (d1 - delta)/h
+      dd2 = (d2 - delta)/h
+      cc = -(dd1**2 + dd2)
+      ccc = (dd1 + dd2)/h
+      do i = 1, ne
+         x = xv(i) - x1
+         fv(i) = f1 + x*(f1 + x*(cc + x*ccc))
+         dv(i) = d1 + x*(2.0_rp*cc + 3.0_rp*ccc)
+         if (x<xmi) nex(1) = nex(1) + 1
+         if (x>xma) nex(2) = nex(2) + 1
+      end do
+   end subroutine hermite_cubic_value
 
-      dx(1:n) = x(1:n) - x1
-      f(1:n)
+   !> This next function evaluates a piecewise cubic Hermite function and its first derivative
+   !> at an array of points.
+   subroutine hermite_evaluator(n, x, f, d, inccfd, skip, nv, xv, fv, dv, ierr)
+      !
+      implicit none
+      !
+      integer, intent(in) :: 
 
-   end subroutine hermite_cubic_integral
+   end subroutine hermite_evaluator
 
 
    !> -------------- End of the Slater-integral block of functions --------------------
