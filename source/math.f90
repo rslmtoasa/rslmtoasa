@@ -1190,7 +1190,7 @@ contains
    subroutine slater_rk_converged(k, r_max, b, n0, get_products, rk, delta, &
                                n_used, info, rtol, atol, max_points)
       !
-      use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, ieee_quite_nan
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, ieee_quiet_nan
       implicit none
       intrinsic :: epsilon
       !
@@ -1263,9 +1263,9 @@ contains
          end if
          call get_products(r, a, b, ab, cd, ierr)
          info = 2
-         if (ierr.neq.0) return
+         if (ierr /= 0) return
          if (.not. all(ieee_is_finite(ab)) .or. .not. all(ieee_is_finite(cd))) return
-         if (ab(1).neq.0.0_rp .or. cd(1).neq.0.0_rp) return
+         if (ab(1) /= 0.0_rp .or. cd(1) /= 0.0_rp) return
          info = 3  
          value = slater_rk_mesh(k, r, drdi, ab, cd)
          deallocate(r, drdi, ab, cd)
@@ -1346,52 +1346,6 @@ contains
       end if 
    end function derivative_point_ri
 
-   !> This next function evaluate the cubic polynomial in Hermite form and the first derivative in all points
-   !> By Ivan Miranda
-   subroutine hermite_cubic_value(x1, x2, f1, f2, d1, d2, nv, xv, fv, dv, nex, ierr)
-      !
-      implicit none
-      !
-      integer, intent(in) :: nv ! number of points for evaluation (error return if nv<1)
-      real(rp), intent(in) :: x1, f1, d1 ! the left endpoint, function value and local derivative
-      real(rp), intent(in) :: x2, f2, d2 ! the right endpoint, function value and local derivative
-      real(rp), dimension(*), intent(in) :: xv ! the points at which the Hermite cubic is to be evaluated. if the points are outside the interval [x1,x2], returns error.
-      real(rp), dimension(*), intent(out) :: fv ! array of values of the cubic function defined by the other variables (x1, x2, ...)
-      real(rp), dimension(*), intent(out) :: dv ! arrays of values of the first derivative of the same function at the points xv
-      integer, intent(out) :: nex(2) ! array indicating the number of evaluation points. nex(1) -> left of the interval; nex(2) -> right of the interval
-      integer, intent(out) :: ierr ! error flag. if ierr = 0 : no errors; ierr = 1 : an error
-      !
-      ! Local Variables
-      integer :: i
-      real(rp) :: h, xmi, xma, delta, dd1, dd2, cc, ccc, x
-      !
-      ierr = 0
-      if (nv<1) then 
-         ierr = 1
-         error stop 'hermite_cubic_value function: wrong number of points for evaluation.'
-      end if
-      h = x2 - x1
-      if (h == 0.0_rp) then
-         ierr = 1
-         error stop 'hermite_cubic_value function: interval endpoints equal (x1 = x2).'
-      end if
-      nex = 0
-      xmi = min(0.0_rp, h)
-      xma = max(0.0_rp, h)
-      delta = (f2 - f1)/h
-      dd1 = (d1 - delta)/h
-      dd2 = (d2 - delta)/h
-      cc = -(2.0_rp*dd1 + dd2)
-      ccc = (dd1 + dd2)/h
-      do i = 1, nv
-         x = xv(i) - x1
-         fv(i) = f1 + x*(d1 + x*(cc + x*ccc))
-         dv(i) = d1 + x*(2.0_rp*cc + x*(3.0_rp*ccc))
-         if (x<xmi) nex(1) = nex(1) + 1
-         if (x>xma) nex(2) = nex(2) + 1
-      end do
-   end subroutine hermite_cubic_value
-
    !> This next subroutine evaluates a piecewise cubic Hermite function and
    !> its first derivative at an array of points. 
    !> By Ivan Miranda
@@ -1403,11 +1357,11 @@ contains
       integer, intent(in) :: n ! number of data points
       integer, intent(in) :: inccfd ! increment between successive values of f and d
       integer, intent(in) :: nv ! number of evaluation points
-      integer, intent(out) :: ierr ! 0 if successful, 1 otherwise. Use fv and dv only if ierr = 0
-      real(rp), intent(in) :: x(n) ! strictly increasing array of data points
+      integer, intent(out) :: ierr ! 0 if successful, 1 otherwise. 
+      real(rp), intent(in) :: x(n) ! strictly increasing array of data points...
       real(rp), intent(in) :: f(inccfd,n) ! function values in f(1,i)
       real(rp), intent(in) :: d(inccfd,n) ! derivatives df/dx in d(1,i)
-      real(rp), intent(in) :: xv(nv) ! evaluation points in [x(1),x(n)], in any order
+      real(rp), intent(in) :: xv(nv) ! evaluation points in [x(1), x(n)], in any order
       real(rp), intent(out) :: fv(nv) ! values of the piecewise cubic Hermite function
       real(rp), intent(out) :: dv(nv) ! first derivatives with respect to x
       logical, intent(inout) :: skip ! set to .false. on the first call and whenever n or x changes
@@ -1417,7 +1371,6 @@ contains
       real(rp) :: h, delta, dd1, dd2, cc, ccc, t
       logical :: ordered
       !
-      ! Check for some possible problems. Only the check of the original mesh can be skipped
       ierr = 1
       if (n < 2 .or. inccfd < 1 .or. nv < 1) return
       if (.not. skip) then
@@ -1425,24 +1378,22 @@ contains
          if (any(x(2:n) <= x(1:n-1))) return
          skip = .true.
       end if
+
+      ! Check for some possible problems
       if (.not. all(ieee_is_finite(f(1,:)))) return
       if (.not. all(ieee_is_finite(d(1,:)))) return
       if (.not. all(ieee_is_finite(xv))) return
       if (any(xv < x(1) .or. xv > x(n))) return
-      !
-      ! The radial meshes are usually ordered. Repeated evaluation points are allowed
       ordered = all(xv(2:nv) >= xv(1:nv-1))
       jf = 1
       ir = 2
       do while (jf <= nv)
          if (ordered) then
-            ! Move to the next interval only when necessary
             do while (ir < n)
                if (xv(jf) <= x(ir)) exit
                ir = ir + 1
             end do
          else
-            ! For unordered points use a binary search, keeping the original order
             il = 1
             ir = n
             do while (ir - il > 1)
@@ -1454,15 +1405,11 @@ contains
                end if
             end do
          end if
-         !
-         ! All points from jf to j-1 belong to the same interval
          j = jf + 1
          do while (j <= nv)
             if (xv(j) > x(ir) .or. xv(j) < x(ir-1)) exit
             j = j + 1
          end do
-         !
-         ! Calculate the coefficients only once for all the points of this interval
          il = ir - 1
          h = x(ir) - x(il)
          if (h <= 0.0_rp .or. .not. ieee_is_finite(h)) return
@@ -1472,13 +1419,10 @@ contains
          cc = -(2.0_rp*dd1 + dd2)
          ccc = (dd1 + dd2)/h
          if (.not. ieee_is_finite(cc) .or. .not. ieee_is_finite(ccc)) return
-         !
-         ! Evaluate the cubic and its derivative in Horner form
          do i = jf, j-1
             t = xv(i) - x(il)
             fv(i) = f(1,il) + t*(d(1,il) + t*(cc + t*ccc))
             dv(i) = d(1,il) + t*(2.0_rp*cc + t*(3.0_rp*ccc))
-            ! Keep the original data at the right endpoint as well
             if (xv(i) == x(ir)) then
                fv(i) = f(1,ir)
                dv(i) = d(1,ir)
