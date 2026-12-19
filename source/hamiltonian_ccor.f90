@@ -557,6 +557,112 @@ contains
       end do
    end subroutine build_ccor_d_components
 
+   !> Dimensionless overlap on a finite domain or at one k. The endpoint
+   !> block is square, but the intermediate index spans *all* sites/images.
+   !> STRUX dots use scaled kap2 at zero. A0,A1,A2 already include w0**2.
+   !> Use total Sdot with the alpha_dot term in A2 on the same domain.
+   module subroutine build_ccor_overlap(this, s, sdot, width, a0, a1, left, a2, right, k2, k3)
+      class(hamiltonian), intent(in) :: this
+      complex(rp), intent(in) :: s(:,:), sdot(:,:), left(:,:), right(:,:)
+      real(rp), intent(in) :: width(:), a0(:), a1(:), a2(:)
+      complex(rp), intent(out) :: k2(:,:), k3(:,:)
+      complex(rp), allocatable :: weighted(:,:)
+      complex(rp) :: scale
+      integer :: i, n
+
+      n = size(width)
+      if (any(shape(s) /= [n,n]) .or. any(shape(sdot) /= [n,n]) .or. &
+          any(shape(left) /= [n,size(a2)]) .or. any(shape(right) /= [size(a2),n]) .or. &
+          size(a0) /= n .or. size(a1) /= n .or. any(shape(k2) /= [n,n]) .or. any(shape(k3) /= [n,n])) &
+         call g_logger%fatal('CCOR overlap: inconsistent endpoint or intermediate dimensions.', __FILE__, __LINE__)
+
+      scale = this%normalize_ccor_sdot(cmplx(1.0_rp,0.0_rp,rp))
+      allocate(weighted(n,size(a2)))
+      do i = 1, size(a2)
+         weighted(:,i) = left(:,i)*a2(i)
+      end do
+      k3 = matmul(weighted,right)
+      do i = 1, n
+         k2(:,i) = scale*sdot(:,i) + (a1 + a1(i))*s(:,i)
+         k2(i,i) = k2(i,i) + a0(i)
+         k2(:,i) = width*k2(:,i)*width(i)
+         k3(:,i) = width*k3(:,i)*width(i)
+      end do
+   end subroutine build_ccor_overlap
+
+   !> Frozen scalar channel, in primitive site order after predls. No SOC.
+   !> H0 and H are in Ry. O0 and O are metrics in the same localized basis.
+   module subroutine build_ccor_scalar(this, spin, s, sdot, hbar, a, h0, o0, k2, k3, h, o)
+      use ieee_arithmetic, only: ieee_is_finite
+      class(hamiltonian), intent(in) :: this
+      integer, intent(in) :: spin
+      complex(rp), intent(in) :: s(:,:), sdot(:,:)
+      complex(rp), intent(out) :: hbar(:,:), a(:,:), h0(:,:), o0(:,:), k2(:,:), k3(:,:), h(:,:), o(:,:)
+      real(rp), allocatable :: width(:), shift(:), enu(:), obar(:), p(:), ccd(:,:)
+      real(rp) :: vmt
+      integer :: i, j, ia, it, l, n
+
+      associate(lat => this%charge%lattice)
+         n = norb*lat%nbas
+         if (n < 1 .or. spin < 1 .or. spin > 2 .or. any(shape(s) /= [n,n]) .or. &
+             any(shape(sdot) /= [n,n]) .or. any(shape(hbar) /= [n,n]) .or. any(shape(a) /= [n,n]) .or. &
+             any(shape(h0) /= [n,n]) .or. any(shape(o0) /= [n,n]) .or. any(shape(h) /= [n,n]) .or. &
+             any(shape(o) /= [n,n])) call g_logger%fatal('Invalid frozen scalar basis.', __FILE__, __LINE__)
+         if (.not. this%ccor_2c .or. .not. this%ccor_strict .or. this%ccor_vmt_mode /= 'surface_scalar') &
+            call g_logger%fatal('Frozen scalar CCOR requires strict surface_scalar data.', __FILE__, __LINE__)
+         if (.not. allocated(lat%alpha_dot) .or. .not. allocated(lat%num)) &
+            call g_logger%fatal('Missing CCOR alpha_dot or site map.', __FILE__, __LINE__)
+         if (size(lat%num) < lat%nbas .or. size(lat%alpha_dot,1) < norb .or. size(lat%alpha_dot,3) < lat%nbas) &
+            call g_logger%fatal('Incomplete CCOR screening domain.', __FILE__, __LINE__)
+         vmt = this%ccor_vmt_scalar()
+         if (.not. ieee_is_finite(vmt)) call g_logger%fatal('Nonfinite CCOR surface potential.', __FILE__, __LINE__)
+         allocate(width(n),shift(n),enu(n),obar(n),p(n),ccd(n,0:2))
+         do ia = 1, lat%nbas
+            it = lat%iz(ia)
+            i = (ia-1)*norb
+            associate(par => lat%symbolic_atoms(it)%potential)
+               if (.not. allocated(par%screening_alpha) .or. lat%num(ia) < 1 .or. &
+                   lat%num(ia) > size(lat%alpha_dot,2)) &
+                  call g_logger%fatal('Missing frozen CCOR screening data.', __FILE__, __LINE__)
+               call this%build_ccor_coefficients(ia,it,ccd(i+1:i+norb,:))
+               do j = 1, norb
+                  l = orbital_l_from_index(j)
+                  width(i+j) = par%width_band(l+1,spin)
+                  shift(i+j) = par%shifted_band(l+1,spin)
+                  ! The native center already contains VMAD.
+                  enu(i+j) = par%center_band(l+1,spin) - shift(i+j)
+                  obar(i+j) = par%obar(l+1,spin)
+                  p(i+j) = par%ppar(l,spin)
+               end do
+            end associate
+         end do
+      end associate
+      if (any(p <= 0.0_rp) .or. .not. all(ieee_is_finite(p))) &
+         call g_logger%fatal('Frozen scalar CCOR requires positive PPAR.', __FILE__, __LINE__)
+      p = p**(-2)
+
+      do i = 1, n
+         hbar(:,i) = width*s(:,i)*width(i)
+         hbar(i,i) = hbar(i,i) + shift(i)
+         a(:,i) = obar*hbar(:,i)
+         a(i,i) = a(i,i) + 1.0_rp
+      end do
+      ! Keep the diagonal factors on the intermediate index. Use the two
+      ! output buffers as workspace for p hbar and E_nu A before adding K.
+      do i = 1, n
+         o(:,i) = p*hbar(:,i)
+         h(:,i) = enu*a(:,i)
+      end do
+      o0 = matmul(conjg(transpose(a)),a) + matmul(hbar,o)
+      do i = 1, n
+         o(:,i) = enu*o(:,i)
+      end do
+      h0 = matmul(conjg(transpose(a)),hbar+h) + matmul(hbar,o)
+      call this%build_ccor_overlap(s,sdot,width,ccd(:,0),ccd(:,1),s,ccd(:,2),s,k2,k3)
+      h = h0 + vmt*(k2+k3)
+      o = o0 + k2 + k3
+   end subroutine build_ccor_scalar
+
    !> @brief Compute orbital-resolved CCOR coefficients for one atom type.
    !> @details Evaluates the energy-linearized combined-correction coefficients
    !>          from potential parameters for the specified site/type.

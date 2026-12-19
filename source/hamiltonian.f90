@@ -187,6 +187,8 @@ module hamiltonian_mod
       procedure :: build_ccor_bulk
       procedure :: build_ccor_local
       procedure :: validate_ccor_inputs
+      procedure :: build_ccor_overlap
+      procedure :: build_ccor_scalar
       procedure :: build_ccor_coefficients
       procedure :: normalize_ccor_sdot
       procedure :: ccor_vmt_scalar
@@ -565,6 +567,20 @@ module hamiltonian_mod
       integer :: ilm, jlm, idir
 
    end subroutine build_ccor_d_components
+
+   module subroutine build_ccor_overlap(this, s, sdot, width, a0, a1, left, a2, right, k2, k3)
+      class(hamiltonian), intent(in) :: this
+      complex(rp), intent(in) :: s(:,:), sdot(:,:), left(:,:), right(:,:)
+      real(rp), intent(in) :: width(:), a0(:), a1(:), a2(:)
+      complex(rp), intent(out) :: k2(:,:), k3(:,:)
+   end subroutine build_ccor_overlap
+
+   module subroutine build_ccor_scalar(this, spin, s, sdot, hbar, a, h0, o0, k2, k3, h, o)
+      class(hamiltonian), intent(in) :: this
+      integer, intent(in) :: spin
+      complex(rp), intent(in) :: s(:,:), sdot(:,:)
+      complex(rp), intent(out) :: hbar(:,:), a(:,:), h0(:,:), o0(:,:), k2(:,:), k3(:,:), h(:,:), o(:,:)
+   end subroutine build_ccor_scalar
 
    !> @brief Compute orbital-resolved CCOR coefficients for one atom type.
    !> @details Evaluates the energy-linearized combined-correction coefficients

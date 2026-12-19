@@ -62,6 +62,7 @@ UnitKpointWorkset,quick,reciprocal;unit,0.01,unit core,
 UnitKpointWorksetReducedReject,quick,reciprocal;unit,0.21,unit core,
 UnitArbitraryKEigenpairs,quick,reciprocal;unit,0.06,unit core,
 UnitStructureConstantsBackends,quick,strux;unit,14.47,unit core,tests/scf/cases/bulk/bccFe/Fe.nml
+UnitCcorFrozen,quick,ccor;unit,1.74,unit core,tests/validation/ccor/check_frozen.py
 UnitCcorWindow_standard,quick,ccor;strux;unit,0.02,unit core,
 UnitCcorWindow_taper,quick,ccor;strux;unit,0.01,unit core,
 UnitCcorWindow_alias,quick,ccor;strux;unit,0.02,unit core,

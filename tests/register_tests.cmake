@@ -366,6 +366,11 @@ if(RUN_UNIT_TESTS)
   target_compile_definitions(UnitStructureConstantsBackends PRIVATE
     TEST_STRUCTURE_CONSTANT_DATABASE="${CMAKE_SOURCE_DIR}/tests/scf/cases/bulk/bccFe")
   file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/Testing/structure_constants")
+  add_executable(FrozenCcor ${TestDIR}/validation/ccor/frozen.f90)
+  _rslmto_link_unit_target(FrozenCcor)
+  rslmto_add_test(NAME UnitCcorFrozen TIER quick LABELS unit ccor
+    COMMAND "${PY}" "${TestDIR}/validation/ccor/check_frozen.py" $<TARGET_FILE:FrozenCcor>)
+
   add_executable(UnitCcorWindow ${TestDIR}/unit/test_ccor_window.f90)
   _rslmto_link_unit_target(UnitCcorWindow)
   foreach(_mode IN ITEMS standard taper alias missing bulk import override)
