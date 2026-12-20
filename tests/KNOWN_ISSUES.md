@@ -230,6 +230,21 @@ are not tracked here; see `docs/DECISIONS.md`.
     printed digits, and B = −4.048e-4 θ̂ Ry.
   - Total energy −20335.8582098761 Ry. The printed ⟨V_con⟩ is 0.
   - So the drift and divergence above are tied to `relaxed_reference`, not to the controller gain.
+- **Measured, torque check (same deck, `constrained_spiral`, five converged runs with site 1 at θ =
+  0.6435 ± 0.005 and ± 0.020 rad, rotation about +y):**
+  - The field gives −M B·θ̂ = 8.56e-4 Ry/rad at the centre, with B·θ̂ = −4.048e-4 Ry.
+  - Total-energy differences give dE/dθ = 1.100e-2 Ry/rad (h = 0.005) and 1.204e-2 Ry/rad (h = 0.020),
+    about 14 times larger, with the same sign.
+  - At h = 0.005 the one-sided slopes disagree (1.68e-2 against 5.25e-3 Ry/rad), so the total energies
+    scatter at the few-1e-5 Ry level between configurations.
+  - A Heisenberg estimate using this session's k-space spiral J (bcc Fe, θ = 15° SCF fit, shells 1–4)
+    gives sinθ Σ J ≈ 1.3e-2 Ry/rad. That estimate comes from a different route and is not an oracle.
+  - The centre run reproduces the earlier run's total energy to all printed digits.
+- **Suspected, not tested:** the constraining field acting on the fixed-frame moment is too small
+  relative to the torque. A likely place to look is the transverse response of the on-site +B·σ term
+  in `hmag`, compared with the rigid-splitting value M/B_xc. A second possibility is non-rotational
+  invariance of block recursion in the total energy. A rigid global rotation of all sites would
+  measure that.
 
 ### `density_policy` defaults to `relaxed_reference`; frozen-magnon `mode = 'scf'` stops at the second q — 2026-12-13
 - **Verified, from the source:** `control%restore_to_default` sets `density_policy = 'relaxed_reference'` (`source/control.f90:667`); the member
