@@ -194,8 +194,11 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **After `b0d1922` (`constraints_lambda`), same deck, 60 iterations:** a smaller cap delays but does not stop the divergence. With λ = 0.05 Ry
   site 1 drifts from x 0.587 (iteration 5) to 0.669 (iteration 25) with |B| ≤ 1.7 mRy, then swings to x −0.58 at iteration 60 (angular
   error 1.26 rad) while |B| stays ≤ 0.026 Ry. With λ = 0.5 Ry: x 0.703 at iteration 20, error 0.67 rad at 35, rms angle 1.59 rad at 60.
-  **Not tested:** whether site 1 relaxes smoothly under the same deck with constraints off; a drift away from +z at fields of about 1 mRy
-  suggests the unconstrained noncollinear SCF of this deck may itself be slow or unstable.
+- **Measured, same deck with `constraints_enable = .false.` (60 iterations, 4 threads):** site 1 relaxes smoothly towards +z, angle from z
+  0.6387 rad (iteration 1), 0.6153 (5), 0.5579 (20), 0.5046 (40), 0.4679 (60), about 3e-3 rad per iteration and slowing; |m| 2.112-2.125
+  μB; site 2 tilts to −x by 0.042 rad; Diff stalls near 2.8e-5. So the unconstrained SCF is stable but slow, and the drift past the target in
+  the constrained runs comes from the field. **Suspected, not tested:** the moment answers a field change over many iterations, so the
+  per-iteration secant measures this lag and the field winds up.
 
 ### `density_policy` defaults to `relaxed_reference`; frozen-magnon `mode = 'scf'` stops at the second q — 2026-12-13
 - **Verified, from the source:** `control%restore_to_default` sets `density_policy = 'relaxed_reference'` (`source/control.f90:667`); the member
