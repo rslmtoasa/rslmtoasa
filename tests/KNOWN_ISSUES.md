@@ -200,6 +200,29 @@ are not tracked here; see `docs/DECISIONS.md`.
   the constrained runs comes from the field. **Suspected, not tested:** the moment answers a field change over many iterations, so the
   per-iteration secant measures this lag and the field winds up.
 
+### Constraint controllers: sign of methods 2, 4, 5; frame not held at the target under `relaxed_reference`; theory doc out of date — 2026-12-20
+- **Verified, from the source:**
+  - Methods 2, 4 and 5 move the field along −m⊥: `constrain.f90:200`, `:268` with `:300`, and
+    `:355-357`. Under the +B·σ convention (`add_constraining_field_hmag`) that is anti-restoring,
+    the same sign method 3 had before `fb4254e`.
+  - Method 5 sets B = −λ(m − |m|e). Ma & Dudarev, PRB 91, 054420, Eqs. 5–7, add +λ(M̂ − e)·σ, so
+    method 5 has the opposite sign. It is also computed from the unmixed output moment rather
+    than as part of the potential.
+- **Verified, from the source — frame under `relaxed_reference`:** `mix_magnetic_state`
+  (`self.f90:1645`) sets the Hamiltonian frame `potential%mom` to the Broyden-mixed output
+  direction, so the frame follows the output.
+  - Under `constrained_spiral` the frame is the target, which is the constrained-local-moment setup
+    of Újfalussy et al., JAP 85, 4824 (1999), Eq. 8. There the update runs every SCF iteration and
+    converges in about 10 iterations.
+  - Every constrained run since `fb4254e` used the default `relaxed_reference`.
+- **Verified, from the source — theory doc:** `docs/source/theory/constraining_fields.rst` still
+  says a moment canted in +x gets a field in −x (anti-restoring). It also describes method 3 with
+  the old logistic λ schedule and λ_max = 10.
+- **Suspected, not tested:** under `relaxed_reference` the moment direction integrates the output
+  tilt through the mixer, while the controller also integrates the field. That explains the
+  overshoot and the divergence measured above. A run with `constrained_spiral` and the current
+  controller would test this.
+
 ### `density_policy` defaults to `relaxed_reference`; frozen-magnon `mode = 'scf'` stops at the second q — 2026-12-13
 - **Verified, from the source:** `control%restore_to_default` sets `density_policy = 'relaxed_reference'` (`source/control.f90:667`); the member
   docstring and `DEVELOPER_MAP.md` say the default is `'constrained_spiral'`.
