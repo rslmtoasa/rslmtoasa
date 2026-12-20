@@ -143,7 +143,8 @@ contains
       ! initialize constraining if requested for exchange calculations
       if (associated(obj%control)) then
          if (obj%control%constraints_enable) then
-            call initialize_cfd(obj%lattice%nrec, 1, obj%control%constraints_i_cons, obj%control%constraints_code_prefac)
+            call initialize_cfd(obj%lattice%nrec, 1, obj%control%constraints_i_cons, obj%control%constraints_code_prefac, &
+                              lambda_in=obj%control%constraints_lambda)
          end if
       end if
    end function constructor

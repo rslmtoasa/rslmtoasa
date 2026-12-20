@@ -10,7 +10,7 @@ module cfd
    real(dblprec), parameter :: b2t = 235298.924212429_dblprec
    !
    real(dblprec) :: constrained_mom_err
-   real(dblprec) :: lambda = 10
+   real(dblprec) :: lambda = 5
    !> Method 3: initial per-site gain (Ry/rad) and step damping.
    real(dblprec), parameter :: lambda0 = 0.02_dblprec
    real(dblprec), parameter :: alpha = 0.5_dblprec
@@ -63,7 +63,7 @@ module cfd
    !
 contains
    !
-   subroutine initialize_cfd(ndim, flag, i_cons_in, code_prefac, diagnostics_in)
+   subroutine initialize_cfd(ndim, flag, i_cons_in, code_prefac, diagnostics_in, lambda_in)
       !
       implicit none
       !
@@ -72,8 +72,10 @@ contains
       integer, intent(in), optional :: i_cons_in
       integer, intent(in), optional :: code_prefac
       logical, intent(in), optional :: diagnostics_in
+      real(dblprec), intent(in), optional :: lambda_in
       !
       if (flag > 0) then
+         if (present(lambda_in)) lambda = lambda_in
          if (present(diagnostics_in)) diagnostics_enabled = diagnostics_in
          if (allocated(d_delta)) then
             if (size(d_delta, 2) == ndim) then
@@ -81,7 +83,7 @@ contains
                if (present(code_prefac)) cfd_prefac = code_prefac
                prev_err = 0.0_dblprec
                prev_b = 0.0_dblprec
-               lam_site = lambda0
+               lam_site = min(lambda0, lambda)
                have_prev = .false.
                return
             end if
@@ -105,7 +107,7 @@ contains
          allocate (prev_err(ncomp, ndim), prev_b(ncomp, ndim), lam_site(ndim), have_prev(ndim))
          prev_err = 0.0_dblprec
          prev_b = 0.0_dblprec
-         lam_site = lambda0
+         lam_site = min(lambda0, lambda)
          have_prev = .false.
          if (present(i_cons_in)) i_cons = i_cons_in
          if (present(code_prefac)) cfd_prefac = code_prefac
@@ -203,7 +205,7 @@ contains
             ! Transverse Lagrange-multiplier controller (b _|_ e_i).  The field
             ! enters H as +B.sigma and the moment moves along -B, so a restoring
             ! update is +lam*d.  The per-site gain lam is the secant estimate
-            ! 1/chi from the last two calls, chi = -dd.db/(db.db), capped at lambda.
+            ! 1/chi from the last two calls, chi = -dd.db/(db.db), capped at lambda (constraints_lambda).
             !
             ma = norm2(mom_in(:, na))
             if (ma <= tiny(1.0_dblprec) .or. norm2(mom_ref(:, na)) <= tiny(1.0_dblprec)) then

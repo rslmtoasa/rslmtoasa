@@ -33,6 +33,7 @@ name remains as a compatibility alias for the controller merit value.
      constraints_code_prefac = 1
      constraints_diagnostics = .false.
      constraints_tolerance   = 1.0e-6
+     constraints_lambda      = 5.0
      constraints_mom_ref(1,1) =  0.0
      constraints_mom_ref(2,1) =  0.0
      constraints_mom_ref(3,1) =  1.0
@@ -274,6 +275,20 @@ constraints_tolerance
 **Purpose:** RMS angular tolerance in radians for the constraint convergence
 gate.  When constraints are enabled, SCF convergence requires both the usual
 energy criterion and ``constraint_metric <= constraints_tolerance``.
+
+----
+
+constraints_lambda
+------------------
+
+**Type:** Real
+
+**Default:** ``5.0`` (Ry)
+
+**Purpose:** Gain of the constraint controller.  For ``constraints_i_cons = 3``
+it is the cap on the per-site secant gain, and the initial gain is
+``min(0.02, constraints_lambda)``.  Methods 2, 4 and 5 use it as their gain.
+Must be positive.
 
 **Frame note:** For ``gbt_single_q``, ``constraints_mom_ref`` and the evolving
 ``mag_cfield`` are primitive rotating-frame vectors.  They are onsite terms

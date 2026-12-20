@@ -1423,7 +1423,7 @@ contains
       if (associated(this%control)) then
          if (this%control%constraints_enable) then
             call initialize_cfd(this%lattice%nrec, 1, this%control%constraints_i_cons, this%control%constraints_code_prefac, &
-                                this%control%constraints_diagnostics)
+                                this%control%constraints_diagnostics, lambda_in=this%control%constraints_lambda)
             call this%initialize_constraint_state()
          end if
          if (this%control%gbt_scf_diagnostics) call this%initialize_gbt_scf_diagnostics()
@@ -2336,7 +2336,8 @@ contains
          end do
          call initialize_cfd(this%lattice%nrec, 0)
          call initialize_cfd(this%lattice%nrec, 1, this%control%constraints_i_cons, &
-                             this%control%constraints_code_prefac, this%control%constraints_diagnostics)
+                             this%control%constraints_code_prefac, this%control%constraints_diagnostics, &
+                             lambda_in=this%control%constraints_lambda)
       end if
       this%constraint_metric = huge(1.0_rp)
       this%constraint_converged = .false.

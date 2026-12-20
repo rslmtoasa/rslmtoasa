@@ -294,6 +294,7 @@ module control_mod
       logical :: constraints_diagnostics
       !> RMS angular tolerance used by the SCF convergence gate.
       real(rp) :: constraints_tolerance
+      real(rp) :: constraints_lambda
       real(rp), dimension(:, :), allocatable :: constraints_mom_ref
       real(rp), dimension(:, :), allocatable :: constraints_bfield
    contains
@@ -453,6 +454,7 @@ contains
       constraints_code_prefac = this%constraints_code_prefac
       constraints_diagnostics = this%constraints_diagnostics
       constraints_tolerance = this%constraints_tolerance
+      constraints_lambda = this%constraints_lambda
       constraints_mom_ref = huge(1.0_rp)
       constraints_bfield = huge(1.0_rp)
 
@@ -543,6 +545,7 @@ contains
             this%constraints_code_prefac = constraints_code_prefac
             this%constraints_diagnostics = constraints_diagnostics
             this%constraints_tolerance = constraints_tolerance
+            this%constraints_lambda = constraints_lambda
             call copy_set_columns(constraints_mom_ref, this%constraints_mom_ref)
             call copy_set_columns(constraints_bfield, this%constraints_bfield)
          end if
@@ -680,6 +683,7 @@ contains
       this%constraints_code_prefac = 1
       this%constraints_diagnostics = .false.
       this%constraints_tolerance = 1.0e-6_rp
+      this%constraints_lambda = 5.0_rp
    end subroutine restore_to_default
 
    !---------------------------------------------------------------------------
@@ -978,6 +982,9 @@ contains
          end if
          if (this%constraints_tolerance <= 0.0_rp) then
             call g_logger%fatal('control%constraints_tolerance must be positive.', __FILE__, __LINE__)
+         end if
+         if (this%constraints_lambda <= 0.0_rp) then
+            call g_logger%fatal('control%constraints_lambda must be positive.', __FILE__, __LINE__)
          end if
       end if
    end subroutine check_all

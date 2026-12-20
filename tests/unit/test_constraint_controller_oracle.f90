@@ -21,6 +21,7 @@ program test_constraint_controller_oracle
    real(dblprec), parameter :: phi(ns) = [0.0d0, 0.7d0, 2.1d0]
    real(dblprec) :: exc(3, ns), et(3, ns), bex(3, ns), b(3, ns), m(3, ns)
    real(dblprec) :: h(3), perp(3), energy, rms, maxang, maxdb, a
+   real(dblprec) :: b1(3, 1)
    integer :: i, it
 
    ! exchange axes (site 2 and 3 are off the xz plane) and targets rotated by ang
@@ -60,6 +61,21 @@ program test_constraint_controller_oracle
    write (*, '(a,es12.4,a)') 'max |B - B_exact|: ', maxdb, ' Ry'
    write (*, '(a,es12.4,a)') 'max angle error  : ', maxang, ' rad'
    if (it >= maxit .or. maxdb > 1.0d-8 .or. maxang > 1.0d-8 .or. maxdb /= maxdb) then
+      write (*, '(a)') 'RESULT: FAIL'
+      error stop 1
+   end if
+
+   ! Capped initial gain: lambda_in = 0.005 < lambda0 = 0.02.  One call, fresh
+   ! history, e_i = z, m = 2*(0.6,0,0.8) so the transverse error is
+   ! d = (0.6,0,0) and B = 0.5*0.005*d = (0.0015,0,0).
+   ! Bug caught: constraints_lambda ignored or initial gain not capped
+   ! (B would be 0.5*0.02*0.6 = 0.006).
+   call initialize_cfd(1, 0)
+   call initialize_cfd(1, 1, 3, 1, lambda_in=0.005d0)
+   b1 = 0.0d0
+   call constrain(reshape([1.2d0, 0.0d0, 1.6d0], [3, 1]), reshape([0.0d0, 0.0d0, 1.0d0], [3, 1]), b1, 1, energy)
+   write (*, '(a,3es12.4)') 'capped-gain B   : ', b1(:, 1)
+   if (maxval(abs(b1(:, 1) - [0.0015d0, 0.0d0, 0.0d0])) > 1.0d-14) then
       write (*, '(a)') 'RESULT: FAIL'
       error stop 1
    end if
