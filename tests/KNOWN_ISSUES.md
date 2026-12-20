@@ -191,6 +191,11 @@ are not tracked here; see `docs/DECISIONS.md`.
   near zero, the gain went to the cap, B jumped to 0.096 Ry and site 1 swung 0.9 rad; |B| = 16.7 Ry at iteration 40. The closed-form
   oracle (`UnitConstraintControllerOracle`) responds instantly and cannot see this lag. **Suspected, not tested:** the two-call secant
   measures SCF-mixing lag, not the field response; a field update only after the SCF at fixed field has settled would avoid it.
+- **After `b0d1922` (`constraints_lambda`), same deck, 60 iterations:** a smaller cap delays but does not stop the divergence. With λ = 0.05 Ry
+  site 1 drifts from x 0.587 (iteration 5) to 0.669 (iteration 25) with |B| ≤ 1.7 mRy, then swings to x −0.58 at iteration 60 (angular
+  error 1.26 rad) while |B| stays ≤ 0.026 Ry. With λ = 0.5 Ry: x 0.703 at iteration 20, error 0.67 rad at 35, rms angle 1.59 rad at 60.
+  **Not tested:** whether site 1 relaxes smoothly under the same deck with constraints off; a drift away from +z at fields of about 1 mRy
+  suggests the unconstrained noncollinear SCF of this deck may itself be slow or unstable.
 
 ### `density_policy` defaults to `relaxed_reference`; frozen-magnon `mode = 'scf'` stops at the second q — 2026-12-13
 - **Verified, from the source:** `control%restore_to_default` sets `density_policy = 'relaxed_reference'` (`source/control.f90:667`); the member
