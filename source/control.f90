@@ -248,7 +248,9 @@ module control_mod
       !>     mixed and the per-sublattice reference axis follows it, keeping the
       !>     single-q ansatz.
       !>
-      !> Default: 'constrained_spiral'.
+      !> Default when &control does not set it: 'constrained_spiral' if
+      !> &constraints constraints_enable = .true., otherwise 'relaxed_reference'.
+      !> An explicit value in &control always wins.
       character(len=30) :: density_policy
       !> Emit one machine-readable per-site record for every SCF iteration.
       !> The trace is intended for the WP12 frame/closure audit and is off by
@@ -374,6 +376,7 @@ contains
       ! variables associated with the reading processes
       integer :: iostatus, funit
       integer :: iostatus2, funit2
+      logical :: density_policy_set
       character(len=sl) :: fname_
       character(len=256) :: iomsg_
 
@@ -438,7 +441,7 @@ contains
       linear_in = this%linear_in
       linear_out = this%linear_out
       cond_calctype = this%cond_calctype
-      density_policy = this%density_policy
+      density_policy = ''   ! blank sentinel: detects whether the input sets it
       gbt_scf_diagnostics = this%gbt_scf_diagnostics
       fresh_start = this%fresh_start
       keep_input = this%keep_input
@@ -517,7 +520,8 @@ contains
       this%response_projection = response_projection
       this%linear_out = linear_out(:len(this%linear_out))
       this%cond_calctype = cond_calctype(:len(this%cond_calctype))
-      this%density_policy = trim(adjustl(density_policy))
+      density_policy_set = len_trim(density_policy) > 0
+      if (density_policy_set) this%density_policy = trim(adjustl(density_policy))
       this%gbt_scf_diagnostics = gbt_scf_diagnostics
       this%fresh_start = fresh_start
       this%keep_input = keep_input
@@ -550,6 +554,12 @@ contains
             call copy_set_columns(constraints_bfield, this%constraints_bfield)
          end if
          close (funit2)
+      end if
+
+      if (.not. density_policy_set .and. this%constraints_enable) then
+         this%density_policy = sd_constrained_spiral
+         call g_logger%info('density_policy not set and constraints are enabled: using '''// &
+                            trim(sd_constrained_spiral)//'''', __FILE__, __LINE__)
       end if
 
       ! end default

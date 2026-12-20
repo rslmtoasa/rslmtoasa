@@ -22,6 +22,13 @@ program test_control_constraints_read
       1, reshape([0.0_rp, 0.6_rp, 0.8_rp], [3, 1]))
    call read_case('not set: stays the unset (1,1) form', 'constraints_tolerance = 1.0e-6', 0, reshape([0.0_rp], [1, 1]))
 
+   ! Catches: constrained runs left on relaxed_reference when density_policy is not set.
+   call policy_case('constraints on, policy unset', .true., '', 'constrained_spiral')
+   ! Catches: the constrained default overriding an explicit density_policy.
+   call policy_case('constraints on, policy explicit', .true., "density_policy = 'relaxed_reference'", 'relaxed_reference')
+   ! Catches: the constrained default applied to a run without constraints.
+   call policy_case('no constraints, policy unset', .false., '', 'relaxed_reference')
+
    if (failed) then
       write (*, '(a)') 'RESULT: FAIL'
       error stop 1
@@ -29,6 +36,35 @@ program test_control_constraints_read
    write (*, '(a)') 'RESULT: PASS'
 
 contains
+
+   subroutine policy_case(name, with_constraints, policy_line, expected)
+      character(len=*), intent(in) :: name, policy_line, expected
+      logical, intent(in) :: with_constraints
+      type(control) :: ctl
+      integer :: unit
+      character(len=*), parameter :: fname = 'density_policy_case.nml'
+
+      open (newunit=unit, file=fname, status='replace', action='write')
+      write (unit, '(a)') '&control'
+      write (unit, '(a)') "calctype = 'B'"
+      write (unit, '(a)') 'nsp = 2'
+      write (unit, '(a)') 'lld = 20'
+      write (unit, '(a)') "recur = 'block'"
+      if (len_trim(policy_line) > 0) write (unit, '(a)') policy_line
+      write (unit, '(a)') '/'
+      if (with_constraints) then
+         write (unit, '(a)') '&constraints'
+         write (unit, '(a)') 'constraints_enable = .true.'
+         write (unit, '(a)') 'constraints_i_cons = 3'
+         write (unit, '(a)') '/'
+      end if
+      close (unit, status='keep')
+      call ctl%restore_to_default()
+      call ctl%build_from_file(fname)
+      write (*, '(a)') merge('PASS', 'FAIL', trim(ctl%density_policy) == expected)//' '//name//': density_policy = '// &
+         trim(ctl%density_policy)//' (expected '//expected//')'
+      if (trim(ctl%density_policy) /= expected) failed = .true.
+   end subroutine policy_case
 
    subroutine read_case(name, body, ncols, expected)
       character(len=*), intent(in) :: name, body

@@ -805,7 +805,8 @@ density_policy (WP7)
 
 **Type:** String
 
-**Default:** ``'relaxed_reference'``
+**Default:** ``'constrained_spiral'`` if ``&constraints`` has ``constraints_enable = .true.``,
+otherwise ``'relaxed_reference'``. An explicit ``density_policy`` always wins.
 
 **Allowed values:** ``'constrained_spiral'``, ``'relaxed_reference'``
 

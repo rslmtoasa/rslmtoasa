@@ -238,6 +238,7 @@ are not tracked here; see `docs/DECISIONS.md`.
   the Γ reference and the first q converge, then `self%build_from_file` stops with "gbt_single_q with density_policy="relaxed_reference" is
   unsupported" (`self.f90:1436`, from `calculation.f90:1439`), exit code 1, no `frozen_magnon.dat`. Setting
   `density_policy = 'constrained_spiral'` in `&control` avoids the stop. `mode = 'mft'` is not affected.
+- **Behaviour now (2026-12-20):** when `density_policy` is not set in `&control`, runs with `&constraints constraints_enable = .true.` use `constrained_spiral` and all other runs use `relaxed_reference`; an explicit setting wins. The unconstrained frozen-magnon `mode = 'scf'` case above is unaffected by this change.
 
 ### `pbc = T` cluster breaks the cubic symmetry of real-space GBT frozen-magnon energies — 2026-12-13
 - **Measured (bcc Fe a = 2.86 Å, explicit primitive lattice from `rsutil setup bulk`, `pbc = T`, `n1 = n2 = n3 = 10`, `rc = 80`, `nsp = 3`,
