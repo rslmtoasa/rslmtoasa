@@ -199,7 +199,8 @@ contains
                mom_tmp(:, na) = e_out - e_i
                ! Gramm-Schmidt step
                etcon = etcon + 0.5_dblprec*lambda_t*sum(mom_tmp(:, na)**2)
-               bfield(:, na) = bfield(:, na) - lambda_t*mom_tmp(:, na)
+               ! Restoring under +B.sigma: the field gains +lambda_t*(e_out - e_i)
+               bfield(:, na) = bfield(:, na) + lambda_t*mom_tmp(:, na)
             end if
          else if (i_cons == 3) then
             ! Transverse Lagrange-multiplier controller (b _|_ e_i).  The field
@@ -273,7 +274,8 @@ contains
                ! Full direction (untested)
                !m_delta=(e_i-e_out)
                ! Perp direction (works for bcc fe)
-               m_delta = -(mom_in(:, na) - sum(mom_in(:, na)*e_i)*e_i)
+               ! +m_perp: restoring under +B.sigma (field along the transverse deviation)
+               m_delta = mom_in(:, na) - sum(mom_in(:, na)*e_i)*e_i
             end if
             !
             ! Reducing the effect for first iteration (ie when d_delta=0)
@@ -359,7 +361,8 @@ contains
                !bfield_new=bfield_new-sum(e_out*bfield_new)*e_out/ma**2
                bfield_new = bfield_new - sum(e_i*bfield_new)*e_i/ma**2
                ! mixing field
-               bfield(:, na) = (1.0_dblprec - bfield_beta)*bfield(:, na) - bfield_beta*bfield_new
+               ! Restoring under +B.sigma: Ma-Dudarev adds +lambda*(M - e).sigma to H
+               bfield(:, na) = (1.0_dblprec - bfield_beta)*bfield(:, na) + bfield_beta*bfield_new
                bfield(:, na) = bfield(:, na) - sum(bfield(:, na)*e_i)*e_i/ma**2
                !
                ! calculate zeeman-like constraining energy cost

@@ -46,10 +46,10 @@ Tesla-valued magnetic induction. The electronic block is assembled as
                          + \mathbf{B}^{\,\mathrm{con}}\!\cdot\!\boldsymbol{\sigma}.
 
 With this convention a positive :math:`B_z` raises the up block and favours a
-negative electronic spin moment. The update therefore uses
-:math:`\mathbf{B}^{\,\mathrm{con}}=-\nabla_m E_{\mathrm{con}}` for the
-transverse deviation; a moment canted in +x produces a field coefficient in
--x. The field is inserted once in the onsite ``m=1`` Hamiltonian block and is
+negative electronic spin moment: the moment moves along :math:`-\mathbf{B}`.
+All methods therefore use a restoring update, in which the field changes along
+the transverse deviation of the output direction from the target; a moment
+canted in +x produces a field coefficient in +x. The field is inserted once in the onsite ``m=1`` Hamiltonian block and is
 then shared by RS recursion and reciprocal Fourier assembly. The value returned
 as ``etcon`` by ``constrain`` is a controller merit value, not a variational
 DFT contribution. It is reported as ``constraint_penalty_energy`` and kept
@@ -92,13 +92,12 @@ of the unit magnetization vector from the reference direction:
 where :math:`\hat{\mathbf{m}}_i = \mathbf{m}_i / |\mathbf{m}_i|` is the
 normalised magnetization on site :math:`i`.
 
-The constraining field on site :math:`i` is the functional derivative of
-:math:`E_{\mathrm{con}}` with respect to :math:`\mathbf{m}_i`, pointing
-opposite to the energy gradient to drive the system toward the minimum:
+Because the moment moves along :math:`-\mathbf{B}` under :math:`+\mathbf{B}\cdot\boldsymbol{\sigma}`,
+the constraining field is accumulated along the deviation (restoring update):
 
 .. math::
 
-   \mathbf{B}_i^{\,\mathrm{con}} = -\frac{\partial E_{\mathrm{con}}}{\partial \mathbf{m}_i}.
+   \mathbf{B}_i^{\,\mathrm{con}} \leftarrow \mathbf{B}_i^{\,\mathrm{con}} + \lambda_t\,\boldsymbol{\delta}_i.
 
 **Implementation**
 
@@ -121,7 +120,7 @@ until it reaches a ceiling of :math:`10^4`.
 
 .. note::
 
-   For method 2 the constraining field is the negative penalty-gradient update
+   For method 2 the constraining field is the restoring update
    in the Hamiltonian convention above; the ``bfield`` array carries the
    previous field into the next iteration.
 
@@ -140,35 +139,39 @@ may develop a component *parallel* to the local magnetization.  Such a
 longitudinal component merely shifts the exchange splitting without changing the
 moment direction, wasting iterations.
 
-Method 3 applies a Gram-Schmidt projection to remove the component of
-:math:`\boldsymbol{\delta}_i` parallel to the reference direction, enforcing
-:math:`\mathbf{B}_i^{\,\mathrm{con}} \perp \hat{\mathbf{e}}_i^{\,\mathrm{ref}}` at each step.
+Method 3 projects the deviation of the output direction onto the plane
+perpendicular to :math:`\hat{\mathbf{e}}_i`, updates the field along it, and
+removes any longitudinal component of :math:`\mathbf{B}`, so that
+:math:`\mathbf{B}_i^{\,\mathrm{con}} \perp \hat{\mathbf{e}}_i` at each step.
 
 **Implementation**
 
 .. math::
 
-   \boldsymbol{\delta}_i &= \hat{\mathbf{m}}_i - \hat{\mathbf{e}}_i^{\,\mathrm{ref}}, \\[4pt]
+   \boldsymbol{\delta}_i &= \hat{\mathbf{m}}_i - \hat{\mathbf{e}}_i, \\[4pt]
    \boldsymbol{\delta}_i^{\perp} &= \boldsymbol{\delta}_i
-     - \left(\boldsymbol{\delta}_i \cdot \hat{\mathbf{e}}_i^{\,\mathrm{ref}}\right)
-       \hat{\mathbf{e}}_i^{\,\mathrm{ref}},\\[4pt]
-   E_{\mathrm{con}} &\mathrel{+}= \frac{1}{2}\lambda_t \, |\boldsymbol{\delta}_i^{\perp}|^2.
+     - \left(\boldsymbol{\delta}_i \cdot \hat{\mathbf{e}}_i\right)\hat{\mathbf{e}}_i, \\[4pt]
+   \mathbf{B}_i &\leftarrow \mathbf{B}_i + \alpha\,\lambda_i\,\boldsymbol{\delta}_i^{\perp}, \qquad \alpha = 0.5, \\[4pt]
+   \mathbf{B}_i &\leftarrow \mathbf{B}_i - \left(\mathbf{B}_i \cdot \hat{\mathbf{e}}_i\right)\hat{\mathbf{e}}_i, \\[4pt]
+   E_{\mathrm{con}} &\mathrel{+}= \frac{1}{2}\lambda_i \, |\boldsymbol{\delta}_i^{\perp}|^2.
 
-The Gram-Schmidt step (second line) ensures that the penalty — and hence the
-constraining field — lies in the plane perpendicular to :math:`\hat{\mathbf{e}}_i^{\,\mathrm{ref}}`.
+The update is restoring (see the sign contract above). :math:`E_{\mathrm{con}}`
+is a controller merit value for diagnostics only, not part of the physical energy.
 
-Adaptive :math:`\lambda_t` update after the loop:
+**Per-site gain** :math:`\lambda_i`. It starts at :math:`\min(\lambda_0, \lambda)` with
+:math:`\lambda_0 = 0.02` Ry, where :math:`\lambda` is ``constraints_lambda``
+(``&constraints``, default 5 Ry). After the first call, the secant estimate from
+the last two calls is used:
 
 .. math::
 
-   \lambda_t \leftarrow \min\!\left(
-     \lambda_t \left(2 - \frac{\lambda_t}{\lambda_{\max}}\right),\;
-     \lambda_{\max}
-   \right).
+   \chi = -\frac{\Delta\boldsymbol{\delta}^{\perp}\!\cdot\Delta\mathbf{B}}
+                {\Delta\mathbf{B}\cdot\Delta\mathbf{B}},
+   \qquad
+   \lambda_i = \min\!\left(\frac{1}{\chi},\; \lambda\right),
 
-This is a logistic-type update that accelerates growth when
-:math:`\lambda_t \ll \lambda_{\max}` and saturates smoothly at the maximum
-value :math:`\lambda_{\max} = 10`.
+applied only if :math:`\chi > 0` and :math:`|\Delta\mathbf{B}|^2 > 10^{-24}`;
+otherwise :math:`\lambda_i` is unchanged. Method 3 does not use :math:`\lambda_t`.
 
 **Code reference:** ``source/include_codes/abspinlib/constrain.f90``,
 ``i_cons == 3`` branch.
@@ -198,7 +201,7 @@ perpendicular to the reference direction :math:`\hat{\mathbf{e}}_i`:
 
    \hat{\mathbf{e}}_i &= \frac{\hat{\mathbf{e}}_i^{\,\mathrm{ref}}}
                               {|\hat{\mathbf{e}}_i^{\,\mathrm{ref}}|}, \\[4pt]
-   \mathbf{P}_i^{(n)} &= -\left[\mathbf{m}_i^{(n)}
+   \mathbf{P}_i^{(n)} &= +\left[\mathbf{m}_i^{(n)}
      - \left(\mathbf{m}_i^{(n)} \cdot \hat{\mathbf{e}}_i\right)
        \hat{\mathbf{e}}_i\right].
 
@@ -283,7 +286,7 @@ For each atom :math:`i` (skipped if :math:`|\mathbf{m}_i| < m_{\mathrm{thresh}} 
    .. math::
 
       \mathbf{B}_i^{\,\mathrm{con}} = (1 - \beta)\,\mathbf{B}_i^{\,\mathrm{old}}
-        - \beta\, \mathbf{B}_i^{\,\mathrm{new}},
+        + \beta\, \mathbf{B}_i^{\,\mathrm{new}},
 
    with default :math:`\beta = 1` (full replacement each step).
 
@@ -309,8 +312,8 @@ For each atom :math:`i` (skipped if :math:`|\mathbf{m}_i| < m_{\mathrm{thresh}} 
    \right), \\[4pt]
    \lambda_t^{(n+1)} &= \min\!\left(\lambda_t^{(n+1/2)} + 2,\; \lambda_{\max}\right).
 
-Since :math:`\lambda_t` starts at :math:`\lambda_{\max} = 10` (``initialize_cfd``),
-both rules leave it at 10.
+Since :math:`\lambda_t` starts at :math:`\lambda_{\max}` = ``constraints_lambda``
+(default 5 Ry, set in ``initialize_cfd``), both rules leave it there.
 
 **Code reference:** ``source/include_codes/abspinlib/constrain.f90``,
 ``i_cons == 5`` branch.
@@ -386,17 +389,18 @@ Comparison of Methods
 Adaptive Lambda Schedule
 =========================
 
-Methods 2, 3, and 5 share a common infrastructure for adaptively growing the
+Methods 2 and 5 share a common infrastructure for adaptively growing the
 controller strength :math:`\lambda_t` across SCF iterations, starting
 from :math:`\lambda_t^{(0)} = \lambda_{\max}` at initialisation.  The update
 rules applied at the end of each call to ``constrain()`` are:
 
-- **Methods 2 & 3:** if :math:`E_{\mathrm{con}} < 10^{-2}`, multiply
-  :math:`\lambda_t` by 1.2 (capped at :math:`10^4`); additionally for method 3
-  apply the logistic saturation.
+- **Method 2:** if :math:`E_{\mathrm{con}} < 10^{-2}`, multiply
+  :math:`\lambda_t` by 1.2 (capped at :math:`10^4`).
+- **Method 3:** does not use :math:`\lambda_t`; it uses the per-site gain
+  :math:`\lambda_i` described in its section, capped at ``constraints_lambda``.
 - **Method 4:** :math:`\lambda_t` is held at the fixed maximum :math:`\lambda`.
-- **Method 5:** the rules above are capped at :math:`\lambda_{\max}`, so
-  :math:`\lambda_t` stays at 10.
+- **Method 5:** the rules above are capped at :math:`\lambda_{\max}` = ``constraints_lambda``, so
+  :math:`\lambda_t` stays at that value (default 5 Ry).
 
 ----
 
@@ -410,7 +414,7 @@ input.  The call chain is:
 
    constructor (self / exchange / conductivity)
        └─ initialize_cfd(nrec, 1, i_cons, code_prefac, diagnostics)
-              Allocates PID arrays; sets lambda_t = lambda_max
+              Allocates PID arrays; sets lambda_t = lambda; lam_site = min(0.02, lambda)
 
    each SCF / exchange iteration
        └─ if (constraints_enable)
