@@ -222,6 +222,14 @@ are not tracked here; see `docs/DECISIONS.md`.
   tilt through the mixer, while the controller also integrates the field. That explains the
   overshoot and the divergence measured above. A run with `constrained_spiral` and the current
   controller would test this.
+- **Measured (same 2×2×2 deck, `density_policy = 'constrained_spiral'`, method 3, λ = 5 Ry):**
+  - The run reaches `Converged!` at iteration 51 (`conv_thr` 1e-10).
+  - Site 1 angle error: 1.3e-3 rad at iteration 5, 5.1e-5 at 10, 3.0e-9 at 30, 1.5e-10 at 51.
+  - All sites end below 3e-10 rad.
+  - Site 1 final field B = (−3.238e-4, 0, 2.429e-4) Ry, with |m| = 2.11448 μB. B·ê = 0 to the
+    printed digits, and B = −4.048e-4 θ̂ Ry.
+  - Total energy −20335.8582098761 Ry. The printed ⟨V_con⟩ is 0.
+  - So the drift and divergence above are tied to `relaxed_reference`, not to the controller gain.
 
 ### `density_policy` defaults to `relaxed_reference`; frozen-magnon `mode = 'scf'` stops at the second q — 2026-12-13
 - **Verified, from the source:** `control%restore_to_default` sets `density_policy = 'relaxed_reference'` (`source/control.f90:667`); the member
