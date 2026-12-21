@@ -240,6 +240,20 @@ are not tracked here; see `docs/DECISIONS.md`.
   - A Heisenberg estimate using this session's k-space spiral J (bcc Fe, θ = 15° SCF fit, shells 1–4)
     gives sinθ Σ J ≈ 1.3e-2 Ry/rad. That estimate comes from a different route and is not an oracle.
   - The centre run reproduces the earlier run's total energy to all printed digits.
+- **Measured, diagnostics (same deck; site 1's axis held at its target; controller gain set to
+  1e-12, so the field stays at its seed):**
+  - Converged output tilt of site 1 at B = 0: −4.994e-3 rad.
+  - With B = −4.048e-3 θ̂ Ry: +4.480e-2 rad.
+  - So dθ/dB = 12.30 rad/Ry, against a rigid-splitting estimate 1/B_xc ≈ 13.5 rad/Ry.
+  - Zero crossing at |B| = 4.06e-4 Ry, against the converged controller field 4.048e-4 Ry.
+- **Measured, one iteration from the centre potential, |B| = 4.048e-3 Ry:**
+  - The tilt response is linear in ±B along θ̂.
+  - A field along ±ê gives χ∥ = 17.3 μB/Ry.
+  - The part of Δ|m| that is odd in a transverse field, 5.5e-3 μB, bounds any effective longitudinal
+    component at about 8 % of |B|.
+- **Measured, rigid rotation of all eight sites by 0.02 rad about +y (no SOC):**
+  - E changes by −2.91e-5 Ry, against 0 expected.
+  - Site fields change by 0.4–4 % relative to the rotated centre fields.
 - **Suspected, not tested:** the constraining field acting on the fixed-frame moment is too small
   relative to the torque. A likely place to look is the transverse response of the on-site +B·σ term
   in `hmag`, compared with the rigid-splitting value M/B_xc. A second possibility is non-rotational
