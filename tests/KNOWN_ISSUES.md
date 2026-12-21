@@ -254,11 +254,13 @@ are not tracked here; see `docs/DECISIONS.md`.
 - **Measured, rigid rotation of all eight sites by 0.02 rad about +y (no SOC):**
   - E changes by −2.91e-5 Ry, against 0 expected.
   - Site fields change by 0.4–4 % relative to the rotated centre fields.
-- **Suspected, not tested:** the constraining field acting on the fixed-frame moment is too small
-  relative to the torque. A likely place to look is the transverse response of the on-site +B·σ term
-  in `hmag`, compared with the rigid-splitting value M/B_xc. A second possibility is non-rotational
-  invariance of block recursion in the total energy. A rigid global rotation of all sites would
-  measure that.
+- **Suspected, not tested:** the field matches the output response, and the field term acts with
+  about the rigid-splitting strength. That leaves two possibilities:
+  - The hybridization-induced transverse output in block recursion, with the frame fixed, is too
+    small. Measured: 5.0e-3 rad. The energy slope implies about 0.077 rad.
+  - The total energy carries an angle-dependent term beyond the rigid-rotation error measured above,
+    which is about 11 % of the ±0.020 rad energy difference.
+  - A k-space (`use_kspace`, `periodic_nc`) run of the same supercell would separate the two.
 
 ### `density_policy` defaults to `relaxed_reference`; frozen-magnon `mode = 'scf'` stops at the second q — 2026-12-13
 - **Verified, from the source:** `control%restore_to_default` sets `density_policy = 'relaxed_reference'` (`source/control.f90:667`); the member
