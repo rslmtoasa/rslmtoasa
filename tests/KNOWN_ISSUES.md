@@ -277,6 +277,27 @@ are not tracked here; see `docs/DECISIONS.md`.
     implicit constraint that carries most of the torque.
   - The next check is to compare `mx,my` with ⟨σ⊥⟩ computed directly from the k-space eigenvectors at
     a fixed potential.
+- **Verified, from the source (2026-12-21):**
+  - On the k-space path the controller input already is that eigenvector ⟨σ⟩:
+    `compute_kspace_spin_moments_spinor` (`self_reciprocal.f90:151`) sums 2Re(u*d), 2Im(u*d) and
+    |u|²−|d|² over the site's orbitals. The numerical comparison would therefore hold by
+    construction, and candidate (a) does not apply to k-space.
+  - The unit magnitude comes from `copy_mom_to_scal` (`self.f90`, after the k-space moment loop). It
+    overwrites `mx,my,mz` with the normalized `mom` before `apply_constraints`. The controller gets the
+    correct output direction; only the `moment_magnitude` column is wrong.
+  - In real space, `dx,dy` (`bands.f90:2418-2420`) are the on-site spin-off-diagonal Green's function.
+- **Verified, from the source — the site frame also enters the bonds:** `ham0m_nc` →
+  `lmto_bond_value` (`hamiltonian_build.f90`) builds the magnetic parts of every bond block from wx1
+  (the spin difference of √Δ) and the frames `mom_ia`, `mom_ja` of both sites. The constraining field
+  is added only to the on-site block (`add_constraining_field_hmag`, bond slot m = 1).
+  - For Fe d, srdel is 0.1156 (↑) and 0.1298 (↓) in `Fe1.nml`, so the spin-dependent part of the d
+    hopping is about 6 % of the d hopping.
+- **Suspected, not tested (candidate b, sharpened):** rotating a site's frame also rotates its
+  spin-dependent bond terms. The torque dE/dθ therefore contains bond contributions that the on-site
+  field cannot carry. The controller only drives the site-projected ⟨σ⊥⟩ to zero, so B measures the
+  on-site part alone.
+  - Testing this needs diagnostic code: ⟨∂H/∂θ₁⟩ from the k-space eigenvectors, split into on-site and
+    bond parts, compared with dE/dθ.
 
 ### `density_policy` defaults to `relaxed_reference`; frozen-magnon `mode = 'scf'` stops at the second q — 2026-12-13
 - **Verified, from the source:** `control%restore_to_default` sets `density_policy = 'relaxed_reference'` (`source/control.f90:667`); the member
