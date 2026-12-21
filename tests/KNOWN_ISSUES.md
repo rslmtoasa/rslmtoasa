@@ -261,6 +261,22 @@ are not tracked here; see `docs/DECISIONS.md`.
   - The total energy carries an angle-dependent term beyond the rigid-rotation error measured above,
     which is about 11 % of the ±0.020 rad energy difference.
   - A k-space (`use_kspace`, `periodic_nc`) run of the same supercell would separate the two.
+- **Measured, k-space (same deck, `use_kspace = .true.`, `periodic_nc`, 12³ Γ-centred, 300 K; centre and ±0.020 rad; all `Converged!`, site errors ≤ 2.4e-9 rad):**
+  - dE/dθ = 1.2253e-2 Ry/rad; the one-sided slopes are 1.208e-2 and 1.242e-2.
+  - This agrees with the real-space 1.204e-2 to 1.8 %, so the energy slope does not depend on the route.
+  - Centre field: B·θ̂ = −1.187e-4 Ry, against −4.048e-4 in real space.
+  - The k-space `constraint_diagnostics.dat` reports `moment_magnitude` = 1.000000 for every site. The
+    controller input is a unit vector on this path; not traced.
+  - With M ≈ 2.11 μB the field torque is about 2.5e-4 Ry/rad, about 49 times smaller than dE/dθ.
+- **Suspected, not tested:**
+  - The energy slope agrees between routes and with MFT spiral J (force theorem), while the field
+    differs between routes by 3.4×. So the explicit field under `constrained_spiral` does not carry
+    the torque.
+  - Two candidates: (a) the reported transverse output moment (`potential%mx,my,mz`) underestimates
+    ⟨σ⊥⟩, so the field only cancels part of it; (b) holding the xc axis at the target acts as a second,
+    implicit constraint that carries most of the torque.
+  - The next check is to compare `mx,my` with ⟨σ⊥⟩ computed directly from the k-space eigenvectors at
+    a fixed potential.
 
 ### `density_policy` defaults to `relaxed_reference`; frozen-magnon `mode = 'scf'` stops at the second q — 2026-12-13
 - **Verified, from the source:** `control%restore_to_default` sets `density_policy = 'relaxed_reference'` (`source/control.f90:667`); the member
