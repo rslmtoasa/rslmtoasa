@@ -8,6 +8,8 @@ program test_solver
    complex(rp) :: phase
    integer :: m,ns,k,i,s
    real(rp) :: mu,mu1,x(18,0:2),y(18,0:2),st(8),err
+   real(rp) :: hx(18,3:4),hy(18,3:4)
+   real(rp),parameter :: shift=0.25_rp
    character(20) :: arg
    call get_command_argument(1,arg)
    do m=9,18,9
@@ -36,15 +38,29 @@ program test_solver
       err=max(maxval(abs(x-y)),abs(mu-mu1))
       if (.not.(err<1.e-11_rp)) error stop 'RS recurrence vs generalized Clenshaw'
       print *, 'block size, maximum matched discrepancy',m,err
-      call gasa_solve('k',n,lld,8.0_rp,h,o,mu1,y,st)
+      call gasa_solve('rs',n,lld,8.0_rp,h,o,mu1,y,st,hx)
+      if (any(x/=y).or.mu/=mu1) error stop 'extra products changed RS occupation or lower moments'
+      call gasa_solve('matched',n,lld,8.0_rp,h,o,mu1,y,st,hy)
+      err=max(maxval(abs(hx-hy)),maxval(abs(x-y)),abs(mu-mu1))
+      if (.not.(err<1.e-11_rp)) error stop 'RS fourth-order products vs generalized Clenshaw'
+      print *, 'block size, maximum through fourth order',m,err
+      call gasa_solve('k',n,lld,8.0_rp,h,o,mu1,y,st,hy)
       ! Shift the zero of energy in a nonorthogonal basis, H -> H + c O.
-      h=h+0.25_rp*o
-      call gasa_solve('k',n,lld,8.0_rp,h,o,mu,x,st)
-      err=max(abs(mu-mu1-0.25_rp),maxval(abs(x(:,0)-y(:,0))), &
-         maxval(abs(x(:,1)-y(:,1)-0.25_rp*y(:,0))), &
-         maxval(abs(x(:,2)-y(:,2)-0.5_rp*y(:,1)-0.0625_rp*y(:,0))))
+      h=h+shift*o
+      call gasa_solve('k',n,lld,8.0_rp,h,o,mu,x,st,hx)
+      err=max(abs(mu-mu1-shift),maxval(abs(x(:,0)-y(:,0))), &
+         maxval(abs(x(:,1)-y(:,1)-shift*y(:,0))), &
+         maxval(abs(x(:,2)-y(:,2)-2*shift*y(:,1)-shift**2*y(:,0))), &
+         maxval(abs(hx(:,3)-hy(:,3)-3*shift*y(:,2)-3*shift**2*y(:,1)-shift**3*y(:,0))), &
+         maxval(abs(hx(:,4)-hy(:,4)-4*shift*hy(:,3)-6*shift**2*y(:,2)-4*shift**3*y(:,1)-shift**4*y(:,0))))
       if (.not.(err<1.e-11_rp)) error stop 'generalized energy gauge'
       print *, 'block size, maximum gauge discrepancy',m,err
+      ! At short depth the last two Chebyshev coefficients have visible
+      ! weight. This catches truncation of the extra product moments.
+      call gasa_solve('rs',n,2,8.0_rp,h,o,mu,x,st,hx)
+      call gasa_solve('matched',n,2,8.0_rp,h,o,mu1,y,st,hy)
+      err=max(maxval(abs(hx-hy)),maxval(abs(x-y)),abs(mu-mu1))
+      if (.not.(err<1.e-11_rp)) error stop 'shifted low-depth fourth-order products'
       deallocate(h,o)
    end do
 end program

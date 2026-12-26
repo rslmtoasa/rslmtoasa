@@ -175,12 +175,38 @@ contains
       end do
    end subroutine
 
-   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats)
+   ! Contract E^3 f and E^4 f against the same real-space trace. Each
+   ! multiplication by E = mid + half*x increases the degree by one.
+   ! The two x*T_0 contributions coincide and both belong to T_1.
+   subroutine higher_products(mid,half,c,mom,higher)
+      real(rp), intent(in) :: mid,half,c(0:),mom(:,0:)
+      real(rp), intent(out) :: higher(18,3:4)
+      real(rp) :: a(0:size(c)+3),b(0:size(c)+3),term
+      integer :: j,k,d
+      d=ubound(c,1)
+      a(0:d)=c
+      do k=1,4
+         b(0:d)=mid*a(0:d)
+         b(d+1)=0
+         do j=0,d
+            term=0.5_rp*half*a(j)
+            b(abs(j-1))=b(abs(j-1))+term
+            b(j+1)=b(j+1)+term
+         end do
+         d=d+1
+         a(0:d)=b(0:d)
+         if (k>=3) higher(:,k)=matmul(mom(:,0:d),a(0:d))
+      end do
+   end subroutine
+
+   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher)
       character(*), intent(in) :: mode
       integer, intent(in) :: n,lld
       real(rp), intent(in) :: target
       complex(rp), intent(in) :: h(:,:,:,:),o(:,:,:,:)
       real(rp), intent(out) :: mu,raw(18,0:2),stats(8)
+      ! Optional uncentered products in the same global energy gauge as raw.
+      real(rp), intent(out), optional :: higher(18,3:4)
       real(rp), allocatable :: eig(:,:,:),w(:,:,:,:),mom(:,:),c(:),f(:,:,:)
       complex(rp), allocatable :: t(:,:,:,:)
       integer :: m,nc,ns,ncfs,i,j,k,s,it,p,q
@@ -195,7 +221,8 @@ contains
       if (ns*m/=18.or.(m/=9.and.m/=18).or.size(h,2)/=m.or.size(h,3)/=nc.or. &
           any(shape(o)/=shape(h)).or.n<2.or.lld<2) error stop 'GASA inconsistent shape or depth'
       if (.not.ieee_is_finite(target).or.target<=0.or.target>=18) error stop 'GASA invalid electron count'
-      allocate(t(m,m,nc,ns),eig(m,nc,ns),w(m,m,nc,ns),mom(18,0:ncfs+1),c(0:ncfs-1),f(m,nc,ns))
+      allocate(t(m,m,nc,ns),eig(m,nc,ns),w(m,m,nc,ns),c(0:ncfs-1),f(m,nc,ns))
+      allocate(mom(18,0:ncfs-1+merge(4,2,present(higher))))
       stats=0
       stats(3)=huge(1.0_rp)
       do s=1,ns
@@ -258,6 +285,7 @@ contains
          end if
       end do
       raw=0
+      if (present(higher)) higher=0
       if (rs) then
          ! Form E and E^2 times the same degree-(ncfs-1) occupation.
          ! Two extra product moments do not change its Jackson resolution.
@@ -269,6 +297,7 @@ contains
          end do
          raw(:,2)=half**2*raw(:,2)+2*mid*half*raw(:,1)+mid**2*raw(:,0)
          raw(:,1)=half*raw(:,1)+mid*raw(:,0)
+         if (present(higher)) call higher_products(mid,half,c,mom,higher)
       else
          do s=1,ns
             p=(s-1)*m+1
@@ -290,11 +319,19 @@ contains
                   do j=0,2
                      raw(p:q,j)=raw(p:q,j)+w(:,i,k,s)*(f(i,k,s)*xx**j/nc)
                   end do
+                  if (present(higher)) then
+                     do j=3,4
+                        higher(p:q,j)=higher(p:q,j)+w(:,i,k,s)*(f(i,k,s)*xx**j/nc)
+                     end do
+                  end if
                end do
             end do
          end do
       end if
       stats(8)=sum(raw(:,0))-target
+      if (present(higher)) then
+         if (.not.all(ieee_is_finite(higher))) error stop 'GASA nonfinite higher moments'
+      end if
       if (.not.all(ieee_is_finite(raw)).or.abs(stats(8))>1.e-11_rp.or. &
           minval(raw(:,0))< -1.e-11_rp.or.maxval(raw(:,0))>1+1.e-11_rp) error stop 'GASA invalid population'
    end subroutine

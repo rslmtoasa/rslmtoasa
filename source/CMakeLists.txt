@@ -106,6 +106,7 @@ add_library(${PROJECT_NAME} STATIC
     safe_alloc.f90
     gasa_convolution.f90
     gasa_solver.f90
+    gasa_density.f90
     gasa_soc.f90
     self.f90
     self_gasa.f90

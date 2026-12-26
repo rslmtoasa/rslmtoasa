@@ -31,3 +31,5 @@ done
   "$B/source/include_codes/abspinlib/libabspinlib.a" "$B/source/include_codes/strux_lib/libstrux_lib.a" \
   -lopenblas -fopenmp -ldl "${flags[@]}" -o soc
 ./soc
+"$fc" "${opts[@]}" "$SRC/source/gasa_density.f90" "$V/test_density.f90" -o density
+./density

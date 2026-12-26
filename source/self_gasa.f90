@@ -16,6 +16,8 @@ contains
       integer :: n,m,ns,k,u,l,j,s,i1,i2,idx(3),nbond
       integer, allocatable :: cell(:,:)
       logical :: soc,cc
+      logical :: fourth
+      real(rp) :: higher(18,3:4),extra(3,2,3),c3,c4,seed(3,2),old(3,2,3),beta
       associate(lat=>this%lattice,ham=>this%hamiltonian,atom=>this%symbolic_atom(1),p=>this%symbolic_atom(1)%potential)
          if (this%control%calctype/='B'.or.lat%nbas/=1.or.lat%nrec/=1.or.lat%nbulk/=0.or.lat%ntype/=1.or. &
              this%control%lmax/=2.or..not.lat%pbc.or..not.(lat%b1.and.lat%b2.and.lat%b3).or. &
@@ -83,7 +85,27 @@ contains
          end do
          if (cc.and.maxk<1.e-12_rp) error stop 'GASA empty combined correction'
          val=atom%element%valence
-         call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats)
+         fourth=this%gasa_density_order==4
+         if (fourth) then
+            call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher)
+            if (atom%force_nonmagnetic) then
+               raw(:9,:)=0.5_rp*(raw(:9,:)+raw(10:,:))
+               raw(10:,:)=raw(:9,:)
+               higher(:9,:)=0.5_rp*(higher(:9,:)+higher(10:,:))
+               higher(10:,:)=higher(:9,:)
+            end if
+            if (.not.this%gasa_ready) then
+               ! A legacy seed contains no higher moments. Use a symmetric
+               ! two-point measure with its given population and variance.
+               seed=p%ql(1,0:2,:)
+               if (any(seed<1.e-5_rp).or.any(p%ql(3,0:2,:)<0)) error stop 'GASA4 invalid seed'
+               this%gasa_extra(:,:,1)=0
+               this%gasa_extra(:,:,2)=0
+               this%gasa_extra(:,:,3)=p%ql(3,0:2,:)**2/seed
+            end if
+         else
+            call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats)
+         end if
          this%en%fermi=mu
          this%bands%qqv=val
          this%bands%eband=sum(raw(:,1))
@@ -102,6 +124,14 @@ contains
                if (var< -1.e-11_rp) error stop 'GASA negative second moment'
                p%gravity_center(l+1,s)=centre-shift
                p%ql(:,l,s)=[total,0.0_rp,max(0.0_rp,var)]
+               if (fourth) then
+                  ! Center the global moments before shifting to the atomic zero.
+                  c3=sum(higher(i1:i2,3))-centre*(3*var+centre*mom(1))
+                  c4=sum(higher(i1:i2,4))-centre*(4*c3+centre*(6*var+centre*mom(1)))
+                  if (c4 < -1.e-11_rp .or. var*(c4-var**2/total) < c3**2-1.e-12_rp) &
+                     error stop 'GASA4 invalid central moments'
+                  extra(l+1,s,:)=[centre-shift-p%enu(l,s),c3,c4]
+               end if
             end do
          end do
          zspin=sum(raw(:9,0))-sum(raw(10:,0))
@@ -110,6 +140,24 @@ contains
          call p%copy_mom_to_scal()
          call this%bands%calculate_pl(iteration=iteration)
          call this%mix%save_to('new',iteration=iteration,guard_collinear=this%control%nsp==1)
+         if (fourth) then
+            ! Mix the centroid offset and the centered shape separately, exactly
+            ! as the native linear mixer handles Q0, central Q2 and PL.
+            beta=this%mix%beta
+            old=this%gasa_extra
+            this%gasa_residual=sqrt(sum((extra-old)**2))/9
+            this%gasa_extra=(1-beta)*old+beta*extra
+            if (.not.all(ieee_is_finite(this%gasa_extra))) error stop 'GASA4 nonfinite feedback'
+            this%gasa_ready=.true.
+            if (iteration==1) then
+               open(newunit=u,file='gasa4.dat',status='replace',action='write')
+               write(u,'(a)') '# it residual input(18) output(18) mixed(18)  [local centroid minus E_nu, central Q3, central Q4]'
+            else
+               open(newunit=u,file='gasa4.dat',position='append',status='old',action='write')
+            end if
+            write(u,'(i6,*(1x,es25.16e3))') iteration,this%gasa_residual,old,extra,this%gasa_extra
+            close(u)
+         end if
          err=maxval(abs(this%mix%qia_new(1,:18)-this%mix%qia_old(1,:18)))
          if (.not.all(ieee_is_finite(this%mix%qia_new(1,:18)))) error stop 'GASA nonfinite feedback'
          if (.not.ieee_is_finite(err)) error stop 'GASA bad feedback'

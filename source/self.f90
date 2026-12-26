@@ -316,6 +316,12 @@ module self_mod
       ! potential parameters are calculated from moments
       logical :: cold
       character(len=16) :: gasa_solver = 'off'
+      integer :: gasa_density_order = 2
+      ! One-site only. Centroid offset from E_nu (Ry), unnormalized central M3 and M4.
+      real(rp) :: gasa_extra(3,2,3) = 0.0_rp
+      real(rp) :: gasa_residual = 0.0_rp
+      logical :: gasa_ready = .false.
+      integer :: gasa_passes = 0
       !> Experimental opt-in k-space reciprocal diagnostics path for SCF loop.
       logical :: use_kspace
       !> Coupled Kohn-Sham-BdG self-consistency inside self%run.
@@ -1256,6 +1262,7 @@ contains
       soc_scale = this%soc_scale
       cold = this%cold
       gasa_solver = this%gasa_solver
+      gasa_density_order = this%gasa_density_order
       use_kspace = this%use_kspace
       use_bdg = this%use_bdg
       magnetic_seed_enable = this%magnetic_seed_enable
@@ -1387,6 +1394,11 @@ contains
       this%init = init
       this%cold = cold
       this%gasa_solver = trim(gasa_solver)
+      this%gasa_density_order = gasa_density_order
+      if (gasa_density_order /= 2 .and. gasa_density_order /= 4) &
+         call g_logger%fatal('gasa_density_order must be 2 or 4.', __FILE__, __LINE__)
+      if (gasa_density_order == 4 .and. this%gasa_solver == 'off') &
+         call g_logger%fatal('Fourth-order density requires a GASA solver.', __FILE__, __LINE__)
       select case (this%gasa_solver)
       case ('off','rs','k','matched')
       case default
@@ -1850,6 +1862,8 @@ contains
 
       this%cold = .false.
       this%gasa_solver = 'off'
+      this%gasa_density_order = 2
+      this%gasa_ready = .false.
       this%converged = .false.
       this%converged_iteration = 0
       this%use_kspace = .false.
@@ -1969,6 +1983,7 @@ contains
       init = this%init
       cold = this%cold
       gasa_solver = this%gasa_solver
+      gasa_density_order = this%gasa_density_order
       magnetic_seed_enable = this%magnetic_seed_enable
       magnetic_seed_steps = this%magnetic_seed_steps
       magnetic_seed_field = this%magnetic_seed_field
@@ -2026,6 +2041,7 @@ contains
       init = this%init
       cold = this%cold
       gasa_solver = this%gasa_solver
+      gasa_density_order = this%gasa_density_order
       magnetic_seed_enable = this%magnetic_seed_enable
       magnetic_seed_steps = this%magnetic_seed_steps
       magnetic_seed_field = this%magnetic_seed_field
@@ -2080,6 +2096,15 @@ contains
             call g_logger%fatal('GASA needs a serial, unconstrained bulk calculation without HOH, BdG or U.', __FILE__, __LINE__)
       end if
       call this%initialize_fixed_u_trace()
+      this%gasa_ready = .false.
+      this%gasa_passes = 0
+      if (this%gasa_density_order == 4) then
+         if (this%mix%mixtype /= 'linear' .or. .not. (this%mix%beta > 0 .and. this%mix%beta <= 1)) &
+            error stop 'GASA4 needs linear mixing with 0 < beta <= 1'
+         if (.not. this%control%fresh_start) error stop 'GASA4 requires fresh_start for a second-order atomic seed'
+         if (this%control%nsp /= 1 .or. this%control%hyperfine .or. this%control%lmax /= 2) &
+            error stop 'GASA4 requires collinear spd without hyperfine'
+      end if
       if (this%gasa_solver /= 'off' .and. this%fixed_u_trace_enabled) &
          call g_logger%fatal('Fixed U tracing is unavailable for GASA.', __FILE__, __LINE__)
 
@@ -2910,6 +2935,11 @@ contains
          write(newunit,'(a,l1)') 'Converged = ',this%converged
          write(newunit,'(a,i0)') 'Iteration = ',this%converged_iteration
          write(newunit,'(a,es24.15)') 'Native mixer residual = ',this%mix%delta
+         if (this%gasa_density_order == 4) then
+            write(newunit,'(a)') 'GASA density order = 4'
+            write(newunit,'(a,es24.15)') 'Extra mixer residual = ',this%gasa_residual
+            write(newunit,'(a,i0)') 'Fourth-order radial passes = ',this%gasa_passes
+         end if
          write(newunit,'(a,es24.15)') 'Fermi energy (Ry) = ',this%en%fermi
          write(newunit,'(a,es24.15)') 'Occupied band sum (Ry) = ',this%bands%eband
          write(newunit,'(a,es24.15)') 'Spin moment z (muB) = ',this%symbolic_atom(1)%potential%mom0(3)
@@ -3075,6 +3105,7 @@ contains
       logical :: l
 
       l = delta_en < this%conv_thr
+      if (this%gasa_density_order == 4) l = l .and. this%gasa_ready .and. this%gasa_residual < this%conv_thr
       if (this%fixed_u_residual_active) l = l .and. this%fixed_u_residual_converged
       if (this%control%constraints_enable) then
          l = l .and. this%constraint_converged
@@ -3532,6 +3563,8 @@ contains
             LAST = .true.
          end if
       end do
+      if (this%gasa_density_order == 4 .and. drho_control >= tol) &
+         error stop 'GASA4 atomic density did not converge'
       ! -----------------------------
       atom%potential%RHOEPS = 0.d0
       RHOMU = 0.d0
@@ -3671,6 +3704,7 @@ contains
    subroutine NEWRHO(this, atom, Z, LMAX, A, B, NR, rofi, V, RHO, PL, QL, SUMEC, SUMEV, EC, EV, TOL, NSP, IPR, &
                     RHO_D_SHELL)
       !  MAKES SPHERICAL CHARGE DENSITY FOR A GIVEN POTENTIAL.
+      use gasa_density_mod, only: gasa_density4
       !  RHO IS DETERMINED BY BOUNDARY CONDITIONS PL AND MOMENTS QL.
       !  FOR RMAX GE 10 SETS PHIDOT PHIDOTDOT TO ZERO
       !  SCALAR-RELATIVISTIC VERSION
@@ -3720,6 +3754,8 @@ contains
       logical :: trace_radial
       !
       !.. Local Arrays ..
+      real(rp) :: enu4(3,2), mom4(0:4,3,2), dc, c3, c4
+      logical :: fourth
       integer, dimension(10) :: KONF
       real(rp), dimension(2*NRMX) :: G, GP, GPP
       !
@@ -3737,6 +3773,12 @@ contains
          RHO_D_SHELL = 0.0_rp
       end if
       trace_radial = this%fixed_u_trace_capture_radial_state .and. this%fixed_u_trace_enabled .and. rank == 0
+      fourth = this%gasa_density_order == 4 .and. this%gasa_ready
+      if (fourth) then
+         if (lmax /= 2 .or. nsp /= 2 .or. any(ql(1,:,:) < 1.e-5_rp)) &
+            error stop 'GASA4 needs six occupied radial channels'
+         if (this%rad_slot > 0) error stop 'GASA4 does not supply multipole wave derivatives'
+      end if
       trace_unit = -1
       if (trace_radial) then
          open(newunit=trace_unit, file=trim(this%fixed_u_trace_filename), status='old', position='append', &
@@ -3838,6 +3880,17 @@ contains
                            rofi, NR, NRE, 0, radial_ok, match)
                if (.not. radial_ok) call g_logger%fatal('RSEQSR failed in NEWRHO', __FILE__, __LINE__)
                EV(IVAL) = EVAL
+               if (fourth) then
+                  ! The band moments refer to the input linearization energy.
+                  ! Hold their offsets fixed while rematching the radial basis.
+                  enu4(lp1,isp) = eval
+                  dc = this%gasa_extra(lp1,isp,1)
+                  c3 = this%gasa_extra(lp1,isp,2)
+                  c4 = this%gasa_extra(lp1,isp,3)
+                  q1 = dc*q0
+                  mom4(:,lp1,isp) = [q0, q1, q2 + dc*q1, c3 + dc*(3*q2 + dc*q1), &
+                                     c4 + dc*(4*c3 + dc*(6*q2 + dc*q1))]
+               end if
                SUMEV(ISP) = SUMEV(ISP) + EVAL*Q0 + Q1
                if (trace_radial) then
                   call this%write_fixed_u_csv_row(trace_unit, 'radial_replay_nre', &
@@ -3850,7 +3903,11 @@ contains
                   !         write (6, 10000) L, NN, NRE, E, RO
                   write (6, 10000) L, NN, NRE, EVAL, RO
                end if
-               if (FREE .or. RO < ROCRIT) then
+               if (fourth) then
+                  ! Retain the normalized wave for FUN2 and RACSI. POTPAR
+                  ! still obtains its own derivatives after the atomic solve.
+                  if (free .or. nre /= nr .or. ro < rocrit) error stop 'GASA4 needs full valence waves'
+               else if (FREE .or. RO < ROCRIT) then
                   do IR = 1, NR
                      GP(IR) = 0.d0
                      GPP(IR) = 0.d0
@@ -3895,13 +3952,15 @@ contains
                   R = rofi(IR)
                   TMC = C - (V(IR, ISP) - 2.d0*Z/R - EVAL)/C
                   GFAC = 1.d0 + FLLP1/(TMC*R)**2
-                  if (present(RHO_D_SHELL) .and. L == 2) RHO_BEFORE_D = RHO(IR, ISP)
-                  RHO(IR, ISP) = &
-                     RHO(IR, ISP) + Q0*(GFAC*G(IR)**2 + G(JR)**2) + &
-                     2.d0*Q1*(GFAC*G(IR)*GP(IR) + G(JR)*GP(JR)) + &
-                     Q2*(GFAC*(GP(IR)**2 + G(IR)*GPP(IR)) + GP(JR)**2 + G(JR)*GPP(JR))
-                  if (present(RHO_D_SHELL) .and. L == 2) &
-                     RHO_D_SHELL(IR, ISP) = RHO(IR, ISP) - RHO_BEFORE_D
+                  if (.not. fourth) then
+                     if (present(RHO_D_SHELL) .and. L == 2) RHO_BEFORE_D = RHO(IR, ISP)
+                     RHO(IR, ISP) = &
+                        RHO(IR, ISP) + Q0*(GFAC*G(IR)**2 + G(JR)**2) + &
+                        2.d0*Q1*(GFAC*G(IR)*GP(IR) + G(JR)*GP(JR)) + &
+                        Q2*(GFAC*(GP(IR)**2 + G(IR)*GPP(IR)) + GP(JR)**2 + G(JR)*GPP(JR))
+                     if (present(RHO_D_SHELL) .and. L == 2) &
+                        RHO_D_SHELL(IR, ISP) = RHO(IR, ISP) - RHO_BEFORE_D
+                  end if
                   !-------- FUN2 GIVES the probability density and NOT the charge density---
                   !----of valence orbital LP1(s, p or d) with spin ISP at point r=IR----
                   this%FUN2(IR, LP1, ISP) = (GFAC*G(IR)**2 + G(JR)**2)
@@ -3952,6 +4011,17 @@ contains
             !--------------END-ORBITAL CONT. TO HYPERFINE FIELD------------
          end do
       end do
+      if (fourth) then
+         block
+            intrinsic sum
+            real(rp) :: valence(nr,3,2)
+            call gasa_density4(z,a,b,rofi,v,enu4,mom4,valence)
+            if (minval(sum(valence,dim=2)) < -1.e-10_rp) error stop 'Negative GASA4 valence density'
+            rho = rho + sum(valence,dim=2)
+            if (present(rho_d_shell)) rho_d_shell = valence(:,3,:)
+            this%gasa_passes = this%gasa_passes + 1
+         end block
+      end if
       if (trace_radial) close(trace_unit)
       return
       !

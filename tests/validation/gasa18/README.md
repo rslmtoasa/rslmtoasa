@@ -54,3 +54,59 @@ Element seeds are from revision ba6262e619ee3c96b702f1e0774e928130c71d2b. Whites
 The solver writes gasa.dat at each iteration and report.out on exit. The header names the columns. Q0, Q2 and PL are grouped by up s,p,d then down s,p,d. Ry_offset is the incoming site shift. The eigensolver residual column is unused for rs. The maximum feedback difference is an infinity norm. The native convergence criterion for one spd site is the Euclidean norm of the difference between the 18 output and input parameters divided by nine.
 
 The audit verifies completion, all electron counts, positive metric, Hermiticity, spin, CCOR activity and convergence. It reconstructs the linear mix from the input deck at every step and checks both final output files. At common input the rs and matched raw feedback must agree within 1e-11. At independently converged endpoints the comparison uses the stated SCF tolerance. The k differences measure finite occupation resolution on that particular grid. The 16³ Fe controls compare two reciprocal occupations only. All signed differences in the CSV are left minus right. Peak component differences are absolute. Mesh convergence requires separate tests.
+
+## Optional fourth-order radial density
+
+Use the existing scalar-relativistic fixtures and set the following in the existing namelists.
+
+```fortran
+&self
+    gasa_solver = 'rs'
+    gasa_density_order = 4
+/
+&control
+    nsp = 1
+    lld = 200
+    fresh_start = .true.
+/
+&mix
+    mixtype = 'linear'
+    beta = 0.45
+/
+```
+
+The default is 2. Order 4 is available to rs, matched and k with CCOR off or on. It requires the one-site collinear spd benchmark, linear mixing with 0 < beta ≤ 1, six occupied radial channels and full-sphere radial waves. Hyperfine and multipole wave derivative outputs are unsupported. A fresh atomic seed is required because the legacy atomic namelists do not store all higher moments. The usual output namelists still contain the rematched potential parameters. They cannot resume an interrupted order-four trajectory.
+
+For a separate fourth-order campaign and independent replay of all mixer steps, use the same build as above.
+
+```bash
+V=tests/validation/gasa18
+python3 "$V/run.py" runs4 --binary build-gasa/bin/rslmto.x --grid 8 12 --dense-fe --density-order 4
+python3 "$V/run.py" runs4 --verify-only --grid 8 12 --dense-fe --density-order 4
+```
+
+The default fourth-order set omits Pt SOC. For a cost comparison run the same three scalar systems at order 2 in a separate directory. Record both wall time and the self-consistency timer divided by the number of steps. The latter includes the initial atomic rematch. Use the same compiler, thread count and processor affinity.
+
+### What enters the radial equation
+
+The 402 Jackson coefficients at lld = 200 are unchanged. In the real-space solver the highest Chebyshev degree increases from 403 to 405. The doubled recurrence takes one extra block application per spin. The independent reciprocal controls accumulate the same third and fourth powers directly.
+
+For each spin and shell let q be the population, c the global occupied centroid and Cj the unnormalized central moments. At the start of a band pass the local offset is d = c − VMAD − Eν, using the linearization energy of the potential that generated the bands. The 18 native entries (q, C2, PL) keep the original mixer. Another 18 entries (d, C3, C4) are updated with the same linear weight. This interpolates the centroid offset and the centered shape separately. Before the first electronic calculation the ordinary atomic solver rematches the input. For mixing only, the legacy seed is represented by a symmetric two-point distribution with d = C3 = 0 and C4 = C2²/q.
+
+Translate the mixed central moments once in the frame of the moving linearization energy. The contracted powers in increasing order are
+
+```text
+q
+d q
+C2 + d² q
+C3 + 3 d C2 + d³ q
+C4 + 4 d C3 + 6 d² C2 + d⁴ q
+```
+
+These five weights stay fixed inside ATOMSC. Each inner trial recomputes the radial coefficients at its own potential and EVAL. Holding an absolute band centroid fixed while subtracting trial EVAL would fold a trial energy shift into the spectral moments. The next outer electronic calculation refreshes d and all central moments. At a fixed point both energies refer to the same potential.
+
+The kernel integrates both regular scalar-relativistic components through fourth order on a refined logarithmic mesh, including the energy-dependent angular metric. It divides the density series by its Simpson norm series before contraction. NEWRHO adds these valence profiles to the native core exactly once. It retains the normalized radial wave for FUN2. The native Poisson, XC, RACSI and POTPAR updates remain active. POTPAR still evaluates the wave derivatives it needs. No negative density clipping or order fallback is used. The atomic solver must satisfy its original density threshold. The generalized total energy remains outside this benchmark.
+
+### Audit
+
+The original gasa.dat format is unchanged. Order 4 additionally writes gasa4.dat with iteration, extra residual, 18 input values, 18 outgoing values and 18 mixed values. Each group has six offsets (Ry), six C3 (e Ry³) and six C4 (e Ry⁴) in the same shell and spin order as gasa.dat. Both the native and extra Euclidean residuals divided by nine must fall below conv_thr. The report records both residuals and the number of fourth-order radial passes, excluding the initial seed rematch. The Python driver checks both histories, the centered moment inequality, agreement of real-space and matched reciprocal endpoints and both output namelists.
