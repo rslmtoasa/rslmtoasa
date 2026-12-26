@@ -315,6 +315,7 @@ module self_mod
       !> Logical variable to control if initial
       ! potential parameters are calculated from moments
       logical :: cold
+      character(len=16) :: gasa_solver = 'off'
       !> Experimental opt-in k-space reciprocal diagnostics path for SCF loop.
       logical :: use_kspace
       !> Coupled Kohn-Sham-BdG self-consistency inside self%run.
@@ -450,6 +451,10 @@ module self_mod
    end type self
 
    interface
+      module subroutine gasa_moments(this,iteration)
+         class(self), intent(inout) :: this
+         integer, intent(in) :: iteration
+      end subroutine gasa_moments
 
       module subroutine update_gbt_constraint_field(this)
          class(self), intent(inout) :: this
@@ -1250,6 +1255,7 @@ contains
       fix_soc = this%fix_soc
       soc_scale = this%soc_scale
       cold = this%cold
+      gasa_solver = this%gasa_solver
       use_kspace = this%use_kspace
       use_bdg = this%use_bdg
       magnetic_seed_enable = this%magnetic_seed_enable
@@ -1380,6 +1386,12 @@ contains
       this%orbital_polarization = orbital_polarization
       this%init = init
       this%cold = cold
+      this%gasa_solver = trim(gasa_solver)
+      select case (this%gasa_solver)
+      case ('off','rs','k','matched')
+      case default
+         call g_logger%fatal('gasa_solver must be off, rs, k or matched.', __FILE__, __LINE__)
+      end select
       this%use_kspace = use_kspace
       this%use_bdg = use_bdg
       ! auto is resolved in hamiltonian when a nonzero fixed U/J is given (local if implemented, else spectral); without
@@ -1837,6 +1849,7 @@ contains
       this%ws_max = 9.99d0
 
       this%cold = .false.
+      this%gasa_solver = 'off'
       this%converged = .false.
       this%converged_iteration = 0
       this%use_kspace = .false.
@@ -1955,6 +1968,7 @@ contains
       nstep = this%nstep
       init = this%init
       cold = this%cold
+      gasa_solver = this%gasa_solver
       magnetic_seed_enable = this%magnetic_seed_enable
       magnetic_seed_steps = this%magnetic_seed_steps
       magnetic_seed_field = this%magnetic_seed_field
@@ -2011,6 +2025,7 @@ contains
       nstep = this%nstep
       init = this%init
       cold = this%cold
+      gasa_solver = this%gasa_solver
       magnetic_seed_enable = this%magnetic_seed_enable
       magnetic_seed_steps = this%magnetic_seed_steps
       magnetic_seed_field = this%magnetic_seed_field
@@ -2058,15 +2073,24 @@ contains
       real(rp), dimension(:, :), allocatable :: T_comm
       complex(rp), allocatable :: fixed_u_vin(:, :, :)
 
+      if (this%gasa_solver /= 'off') then
+         if (numprocs /= 1 .or. this%use_kspace .or. this%use_bdg .or. this%control%constraints_enable .or. &
+             this%hamiltonian%hubbard_u_general_check .or. this%hamiltonian%hubbard_u_sc_check .or. &
+             this%hamiltonian%hubbard_v_check .or. this%hamiltonian%hoh .or. this%magnetic_seed_enable) &
+            call g_logger%fatal('GASA needs a serial, unconstrained bulk calculation without HOH, BdG or U.', __FILE__, __LINE__)
+      end if
       call this%initialize_fixed_u_trace()
-   
+      if (this%gasa_solver /= 'off' .and. this%fixed_u_trace_enabled) &
+         call g_logger%fatal('Fixed U tracing is unavailable for GASA.', __FILE__, __LINE__)
+
       !===========================================================================
       !                              BEGIN SCF LOOP
       !===========================================================================
       niter = 0
       do i = 1, this%nstep
          call this%set_magnetic_seed_state(i)
-         if (this%cold .and. i==1) then
+         ! Generalized ASA needs consistently rematched PPAR and radial SOC on entry.
+         if ((this%cold .or. this%gasa_solver /= 'off') .and. i==1) then
             if (this%use_kspace) then
                call run_scf(this)
             else
@@ -2076,7 +2100,8 @@ contains
          !=========================================================================
          !                        PERFORM THE RECURSION
          !=========================================================================
-         call run_recursion(this, i)
+         ! The generalized driver assembles H and O in the DOS slot.
+         if (this%gasa_solver == 'off') call run_recursion(this, i)
          this%fixed_u_trace_iteration = i
          this%fixed_u_m0_snapshot_valid = .false.
          if (this%fixed_u_trace_selected_iteration == 0) call this%reset_fixed_u_trace()
@@ -2144,7 +2169,11 @@ contains
             deallocate(fixed_u_vin)
             deallocate(fixed_u_m1, fixed_u_pl_diag)
          else
-            call run_dos(this, iteration=i)
+            if (this%gasa_solver /= 'off') then
+               call gasa_moments(this,i)
+            else
+               call run_dos(this, iteration=i)
+            end if
             call this%write_fixed_u_trace('P_OUT')
          end if
    
@@ -2873,6 +2902,21 @@ contains
       ! site moments; retain the report’s zero-field convention instead.  The
       ! cache is the authoritative post-run marker too: it remains allocated
       ! through reporting even if a copied/stale self%use_kspace flag is not.
+      ! No conventional DOS, torque, or total energy exists for this path.
+      if (this%gasa_solver/='off') then
+         open(newunit=newunit,file='report.out',status='replace',action='write')
+         write(newunit,'(a,a)') 'Generalized ASA 18, solver = ',trim(this%gasa_solver)
+         write(newunit,'(a,l1)') 'CCOR23 enabled = ',this%hamiltonian%ccor_2c
+         write(newunit,'(a,l1)') 'Converged = ',this%converged
+         write(newunit,'(a,i0)') 'Iteration = ',this%converged_iteration
+         write(newunit,'(a,es24.15)') 'Native mixer residual = ',this%mix%delta
+         write(newunit,'(a,es24.15)') 'Fermi energy (Ry) = ',this%en%fermi
+         write(newunit,'(a,es24.15)') 'Occupied band sum (Ry) = ',this%bands%eband
+         write(newunit,'(a,es24.15)') 'Spin moment z (muB) = ',this%symbolic_atom(1)%potential%mom0(3)
+         write(newunit,'(a)') 'See gasa.dat for all unmixed electronic moments and numerical checks.'
+         close(newunit)
+         return
+      end if
       reciprocal_scf_active = this%use_kspace .or. allocated(this%reciprocal_scf_cache)
       if (reciprocal_scf_active) then
          this%bands%mag_for(:, :) = 0.0_rp

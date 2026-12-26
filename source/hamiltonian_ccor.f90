@@ -592,39 +592,48 @@ contains
 
    !> Frozen scalar channel, in primitive site order after predls. No SOC.
    !> H0 and H are in Ry. O0 and O are metrics in the same localized basis.
-   module subroutine build_ccor_scalar(this, spin, s, sdot, hbar, a, h0, o0, k2, k3, h, o)
+   module subroutine build_ccor_scalar(this, spin, s, sdot, hbar, a, h0, o0, k2, k3, h, o, asa_only)
       use ieee_arithmetic, only: ieee_is_finite
       class(hamiltonian), intent(in) :: this
       integer, intent(in) :: spin
       complex(rp), intent(in) :: s(:,:), sdot(:,:)
       complex(rp), intent(out) :: hbar(:,:), a(:,:), h0(:,:), o0(:,:), k2(:,:), k3(:,:), h(:,:), o(:,:)
+      logical, optional, intent(in) :: asa_only
       real(rp), allocatable :: width(:), shift(:), enu(:), obar(:), p(:), ccd(:,:)
       real(rp) :: vmt
       integer :: i, j, ia, it, l, n
+      logical :: correction
+      correction = .true.
+      if (present(asa_only)) correction = .not.asa_only
 
       associate(lat => this%charge%lattice)
          n = norb*lat%nbas
          if (n < 1 .or. spin < 1 .or. spin > 2 .or. any(shape(s) /= [n,n]) .or. &
              any(shape(sdot) /= [n,n]) .or. any(shape(hbar) /= [n,n]) .or. any(shape(a) /= [n,n]) .or. &
              any(shape(h0) /= [n,n]) .or. any(shape(o0) /= [n,n]) .or. any(shape(h) /= [n,n]) .or. &
+             any(shape(k2) /= [n,n]) .or. any(shape(k3) /= [n,n]) .or. &
              any(shape(o) /= [n,n])) call g_logger%fatal('Invalid frozen scalar basis.', __FILE__, __LINE__)
-         if (.not. this%ccor_2c .or. .not. this%ccor_strict .or. this%ccor_vmt_mode /= 'surface_scalar') &
-            call g_logger%fatal('Frozen scalar CCOR requires strict surface_scalar data.', __FILE__, __LINE__)
-         if (.not. allocated(lat%alpha_dot) .or. .not. allocated(lat%num)) &
-            call g_logger%fatal('Missing CCOR alpha_dot or site map.', __FILE__, __LINE__)
-         if (size(lat%num) < lat%nbas .or. size(lat%alpha_dot,1) < norb .or. size(lat%alpha_dot,3) < lat%nbas) &
-            call g_logger%fatal('Incomplete CCOR screening domain.', __FILE__, __LINE__)
-         vmt = this%ccor_vmt_scalar()
-         if (.not. ieee_is_finite(vmt)) call g_logger%fatal('Nonfinite CCOR surface potential.', __FILE__, __LINE__)
+         if (correction) then
+            if (.not. this%ccor_2c .or. .not. this%ccor_strict .or. this%ccor_vmt_mode /= 'surface_scalar') &
+               call g_logger%fatal('Frozen scalar CCOR requires strict surface_scalar data.', __FILE__, __LINE__)
+            if (.not. allocated(lat%alpha_dot) .or. .not. allocated(lat%num)) &
+               call g_logger%fatal('Missing CCOR alpha_dot or site map.', __FILE__, __LINE__)
+            if (size(lat%num) < lat%nbas .or. size(lat%alpha_dot,1) < norb .or. size(lat%alpha_dot,3) < lat%nbas) &
+               call g_logger%fatal('Incomplete CCOR screening domain.', __FILE__, __LINE__)
+            vmt = this%ccor_vmt_scalar()
+            if (.not. ieee_is_finite(vmt)) call g_logger%fatal('Nonfinite CCOR surface potential.', __FILE__, __LINE__)
+         end if
          allocate(width(n),shift(n),enu(n),obar(n),p(n),ccd(n,0:2))
          do ia = 1, lat%nbas
             it = lat%iz(ia)
             i = (ia-1)*norb
             associate(par => lat%symbolic_atoms(it)%potential)
-               if (.not. allocated(par%screening_alpha) .or. lat%num(ia) < 1 .or. &
-                   lat%num(ia) > size(lat%alpha_dot,2)) &
-                  call g_logger%fatal('Missing frozen CCOR screening data.', __FILE__, __LINE__)
-               call this%build_ccor_coefficients(ia,it,ccd(i+1:i+norb,:))
+               if (correction) then
+                  if (.not. allocated(par%screening_alpha) .or. lat%num(ia) < 1 .or. &
+                      lat%num(ia) > size(lat%alpha_dot,2)) &
+                     call g_logger%fatal('Missing frozen CCOR screening data.', __FILE__, __LINE__)
+                  call this%build_ccor_coefficients(ia,it,ccd(i+1:i+norb,:))
+               end if
                do j = 1, norb
                   l = orbital_l_from_index(j)
                   width(i+j) = par%width_band(l+1,spin)
@@ -658,6 +667,13 @@ contains
          o(:,i) = enu*o(:,i)
       end do
       h0 = matmul(conjg(transpose(a)),hbar+h) + matmul(hbar,o)
+      if (.not.correction) then
+         k2 = 0.0_rp
+         k3 = 0.0_rp
+         h = h0
+         o = o0
+         return
+      end if
       call this%build_ccor_overlap(s,sdot,width,ccd(:,0),ccd(:,1),s,ccd(:,2),s,k2,k3)
       h = h0 + vmt*(k2+k3)
       o = o0 + k2 + k3

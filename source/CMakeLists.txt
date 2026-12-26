@@ -104,7 +104,11 @@ add_library(${PROJECT_NAME} STATIC
     report.f90
     rsrec_cuda_plugin.f90
     safe_alloc.f90
+    gasa_convolution.f90
+    gasa_solver.f90
+    gasa_soc.f90
     self.f90
+    self_gasa.f90
     self_reciprocal.f90
     self_bdg.f90
     ldau_diagnostics.f90
@@ -119,6 +123,16 @@ add_library(${PROJECT_NAME} STATIC
     xc_radial.f90
     xc.f90
 )
+
+option(USE_GASA_FFTW "Use FFTW3 for the generalized ASA periodic block convolution" OFF)
+if(USE_GASA_FFTW)
+    find_library(GASA_FFTW3_LIBRARY NAMES fftw3 libfftw3.so.3)
+    if(NOT GASA_FFTW3_LIBRARY)
+        message(FATAL_ERROR "USE_GASA_FFTW requires the double-precision FFTW3 library")
+    endif()
+    target_compile_definitions(${PROJECT_NAME} PRIVATE USE_GASA_FFTW)
+    target_link_libraries(${PROJECT_NAME} PRIVATE ${GASA_FFTW3_LIBRARY})
+endif()
 
 if(CMAKE_Fortran_COMPILER_ID STREQUAL "IntelLLVM")
     # ifx 202x can ICE in the legacy FORMAT handling of the 2D Madelung

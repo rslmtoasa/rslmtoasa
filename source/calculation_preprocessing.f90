@@ -328,6 +328,10 @@ contains
 
       ! Creating the self object
       self_obj = self(bands_obj, mix_obj)
+      if (self_obj%gasa_solver /= 'off') then
+         if (this%do_sigma .or. this%post_processing /= 'none' .or. this%processing /= 'none' .or. &
+             hamiltonian_obj%export /= 'none') error stop 'Generalized ASA currently supports SCF only'
+      end if
       call g_timer%start('self-consistency')
       call self_obj%run()
       scf_converged = merge('T', 'F', self_obj%converged)
@@ -338,6 +342,8 @@ contains
       call save_state(lattice_obj%symbolic_atoms)
       call dispatch_hamiltonian_export(hamiltonian_obj, energy_obj)
 
+      ! The periodic generalized branch returns moments directly, without a legacy DOS.
+      if (self_obj%gasa_solver /= 'off') return
       if (this%do_sigma .and. (self_obj%use_kspace .or. self_obj%use_bdg)) then
          if (rank == 0) call g_logger%warning( &
             'Skipping do_sigma: the self-energy Green function is available on the real-space route only.', __FILE__, __LINE__)

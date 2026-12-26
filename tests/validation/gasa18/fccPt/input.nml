@@ -1,0 +1,85 @@
+&calculation
+    pre_processing = 'bravais'
+    verbose = .true.
+/
+&lattice
+    rc = 40
+    ndim = 10000
+    alat = 3.9264951876
+    wav = 1.5344598728
+    crystal_sym = 'fcc'
+    ntype = 1
+    ct(1) = 4.0
+    r2 = 16.0
+    strux_backend = 'strux_lib'
+    screening = 'fitted'
+    strux_want_sdot = .true.
+    strux_solve_scale = 4.0
+    pbc = .true.
+    b1 = .true.
+    b2 = .true.
+    b3 = .true.
+    n1 = 8
+    n2 = 8
+    n3 = 8
+/
+&atoms
+    database = './'
+    label(1) = 'Pt'
+/
+&self
+    gasa_solver = 'rs'
+    ws_all = .true.
+    nstep = 160
+    use_kspace = .false.
+    force_nonmagnetic(1) = .true.
+    conv_thr = 5.0d-9
+/
+&energy
+    fermi = -0.089509
+    energy_min = -1.5
+    energy_max = 2.0
+    fix_fermi = .false.
+    channels_ldos = 2500
+/
+&reciprocal
+    nk1 = 8
+    nk2 = 8
+    nk3 = 8
+    k_offset_x = 0.0
+    k_offset_y = 0.0
+    k_offset_z = 0.0
+    use_symmetry_reduction = .false.
+    use_time_reversal = .false.
+    dos_method = 'gaussian'
+    gaussian_sigma = 0.005
+    temperature = 300.0
+    n_energy_points = 2500
+    dos_energy_min = -1.5
+    dos_energy_max = 2.0
+    auto_find_fermi = .true.
+/
+&symmetry
+    use_symmetry_reduction = .false.
+/
+&control
+    calctype = 'B'
+    lmax = 2
+    nsp = 1
+    txc = 1
+    lld = 200
+    recur = 'chebyshev'
+    cheb_backend = 'legacy'
+    cheb_kernel = 'jackson'
+    cheb_lp = .false.
+    fresh_start = .true.
+    keep_input = .true.
+/
+&mix
+    beta = 0.45
+    mixtype = 'linear'
+/
+&hamiltonian
+    hoh = .false.
+    ccor_2c = .false.
+/

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# GNU Fortran / OpenBLAS. Set FFTW_LIB for the optional second backend.
+set -euo pipefail
+V=$(cd "$(dirname "$0")" && pwd)
+SRC=$(cd "$V/../../.." && pwd)
+B=$(cd "${1:?pass the build directory}" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+ulimit -s unlimited
+fc=${FC:-gfortran}
+opts=(-cpp -O1 -fcheck=all,no-array-temps -ffree-line-length-none -I"$B/modules")
+flags=()
+for m in plain fftw; do
+  if [[ $m == fftw ]]; then
+    [[ -n ${FFTW_LIB:-} ]] || break
+    flags=(-DUSE_GASA_FFTW "$FFTW_LIB")
+  fi
+  echo "$m"
+  "$fc" "${opts[@]}" "$SRC/source/gasa_convolution.f90" "$V/test_convolution.f90" "${flags[@]}" -lopenblas -o convolution
+  ./convolution
+  "$fc" "${opts[@]}" "$SRC/source/gasa_convolution.f90" "$SRC/source/gasa_solver.f90" "$V/test_solver.f90" "${flags[@]}" -lopenblas -o solver
+  ./solver
+  if ./solver bad_metric >metric.log 2>&1; then exit 2; fi
+  grep 'GASA invalid overlap' metric.log
+  if ./solver bad_h >hermit.log 2>&1; then exit 2; fi
+  grep 'GASA non-Hermitian' hermit.log
+done
+"$fc" "${opts[@]}" "$V/test_gasa_soc.f90" "$B/source/librslmto.a" \
+  "$B/source/include_codes/abspinlib/libabspinlib.a" "$B/source/include_codes/strux_lib/libstrux_lib.a" \
+  -lopenblas -fopenmp -ldl "${flags[@]}" -o soc
+./soc

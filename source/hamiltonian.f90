@@ -575,11 +575,12 @@ module hamiltonian_mod
       complex(rp), intent(out) :: k2(:,:), k3(:,:)
    end subroutine build_ccor_overlap
 
-   module subroutine build_ccor_scalar(this, spin, s, sdot, hbar, a, h0, o0, k2, k3, h, o)
+   module subroutine build_ccor_scalar(this, spin, s, sdot, hbar, a, h0, o0, k2, k3, h, o, asa_only)
       class(hamiltonian), intent(in) :: this
       integer, intent(in) :: spin
       complex(rp), intent(in) :: s(:,:), sdot(:,:)
       complex(rp), intent(out) :: hbar(:,:), a(:,:), h0(:,:), o0(:,:), k2(:,:), k3(:,:), h(:,:), o(:,:)
+      logical, optional, intent(in) :: asa_only
    end subroutine build_ccor_scalar
 
    !> @brief Compute orbital-resolved CCOR coefficients for one atom type.
