@@ -142,6 +142,21 @@ The spin reversal checks distinguish two inputs. The solver test in `check.sh` e
 
 If two magnetic solvers converge on different steps and miss the 5e-9 endpoint comparison despite passing the common-input check, the driver repeats both from the original seeds at a tighter 1e-9 SCF threshold. It retains the initial runs in summary.csv and records the failed comparison in refined/original.csv. The new runs appear in refined/summary.csv. The final comparison.csv uses the refined pair for that recursion test. The common-input and endpoint comparison limits stay at 1e-11 and 5e-9. The driver stops if refinement fails.
 
+### Antiferromagnetic NiAs MnTe
+
+Use the four independent sites in `afmMnTe` for collinear bulk MnTe without SOC or a Hubbard correction. Mn1 and Mn2 start at +4.1 and −4.1 μB along a common spin axis. Both Te sites start unpolarized. All four sites are free to polarize. No operation restores compensation during mixing. The hexagonal cell has a = 4.1501998901 Å and c/a = 1.6190304082. The sphere radii preserve the starting Mn/Te ratio and fill the cell. The seeds use the shell and radial parameters of a bulk MnTe calculation with neutral initial occupations, spin-reversed Mn and spin-averaged Te. The charge reference is 7 valence electrons per Mn and 6 per Te.
+
+```bash
+python3 "$V/mnte.py" mnte --binary build-gasa/bin/rslmto.x --dense
+python3 "$V/mnte.py" mnte --verify-only --dense
+```
+
+The driver runs both radial orders with and without the two CCOR terms. It uses linear mixing with β = 0.20, lld = 200, the Jackson kernel, 300 K and the generalized periodic Madelung backend. The four-site problem has two 36 × 36 spin blocks. The retained sphere for structure constants is 5 Å with a 10 Å solve radius. The two recursion grids are 4³ and 8³. Both have independent reciprocal controls using matched polynomial occupations and ordinary Fermi–Dirac occupations. The optional dense test adds the two reciprocal controls on a 12³ grid, for 44 SCFs in total.
+
+On 4³ the driver also exchanges the site labels and positions together, reverses both Mn spin seeds, and translates the incoming electrostatic reference by 0.125 Ry in separate tests. Each comparison undoes its transformation first. The first electronic output must agree to 1e-11 for common inputs. Independent spin rematches and final feedback use 5e-9, with the same paired refinement rule as FeCo. The occupation comparison measures a physical integration difference and has no equality gate.
+
+The audit checks the full 26-electron population, the mixer, the fourth-order moment bound, the electrostatic potential against an independent Ewald sum, the two output files per site, and the final site and cell residuals. It requires opposite Mn spins, a compensated cell, zero Te spin and equivalent charges within each species to 5e-9. The Mn_to_Te_e column reports the mean mixed electron gain per Te. Its sign is unconstrained. The site moments use the final electronic occupations. Numerical agreement of the solvers does not establish the accuracy of the radial expansion far from its linearization energy.
+
 ### Multisite equations and limits
 
 The periodic bulk cell must have one independent type per site in primitive order with nbas = ntot = nrec = ntype. Use nsp = 1, strux_lib, linear mixing and vmix = 1. Repeated elements must have distinct type symbols for their output files. Symmetry-reduced classes, Morton ordering, distortions, SOC and lower-dimensional cells are outside the multisite path. The fixture uses the generalized three-dimensional Madelung backend. The one-site conventions and defaults are retained.
