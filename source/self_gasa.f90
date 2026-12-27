@@ -3,7 +3,7 @@
 submodule(self_mod) self_gasa
    use gasa_solver_mod, only: gasa_solve
    use gasa_density_mod, only: translate_powers
-   use gasa_soc_mod, only: gasa_soc_matrix, gasa_soc_multisite
+   use gasa_soc_mod, only: gasa_soc_matrix, gasa_soc_spinor
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 contains
    module subroutine gasa_moments(this,iteration)
@@ -20,7 +20,7 @@ contains
          if (this%control%calctype/='B'.or.nsite<1.or.lat%nrec/=nsite.or.lat%nbulk/=0.or.lat%ntype/=nsite.or. &
              this%control%lmax/=2.or..not.lat%pbc.or..not.(lat%b1.and.lat%b2).or. &
              lat%strux_backend/='strux_lib'.or.lat%ndisp/=0.or.this%control%nsp<1.or.this%control%nsp>2) &
-            error stop 'GASA expects periodic spd Bravais sites, strux_lib, nsp=1 or nonmagnetic nsp=2'
+            error stop 'GASA expects periodic spd Bravais sites, strux_lib, collinear nsp=1 or nsp=2'
          if (this%control%recur/='chebyshev'.or.this%control%cheb_kernel/='jackson'.or.this%control%cheb_lp) &
             error stop 'GASA requires Jackson Chebyshev without prediction'
          if (this%en%fix_fermi) error stop 'GASA requires a self-consistent chemical potential'
@@ -75,7 +75,7 @@ contains
             end if
          end do
          call this%bands%calculate_pl(iteration=iteration)
-         call this%mix%save_to('new',iteration=iteration,guard_collinear=this%control%nsp==1)
+         call this%mix%save_to('new',iteration=iteration,guard_collinear=.true.)
          if (fourth) then
             beta=this%mix%beta
             this%gasa_residual=0
@@ -271,7 +271,7 @@ contains
       real(rp) :: inv(3,3),x(3)
       integer :: s,j,k,idx(3),nbond,i1
       integer, allocatable :: cell(:,:)
-      complex(rp) :: sb(9,9),sd(9,9),aa(9,9),hh(9,9),h0(9,9),o0(9,9),k2(9,9),k3(9,9)
+      complex(rp) :: sb(9,9),sd(9,9),aa(9,9,2),hh(9,9,2),h0(9,9),o0(9,9),k2(9,9),k3(9,9)
       complex(rp) :: hs(9,9),os(9,9),so(18,18),phase
       associate(lat=>this%lattice,ham=>this%hamiltonian,atom=>this%symbolic_atom(1))
          h=0
@@ -299,7 +299,7 @@ contains
                if (cc) sd=sd+phase*transpose(lat%sdot(1:9,1:9,j,1))
             end do
             do s=1,2
-               call ham%build_ccor_scalar(s,sb,sd,hh,aa,h0,o0,k2,k3,hs,os,asa_only=.not.cc)
+               call ham%build_ccor_scalar(s,sb,sd,hh(:,:,s),aa(:,:,s),h0,o0,k2,k3,hs,os,asa_only=.not.cc)
                maxk=max(maxk,maxval(abs(k2+k3)))
                if (soc) then
                   i1=(s-1)*9+1
@@ -311,7 +311,11 @@ contains
                end if
             end do
             if (soc) then
-               call gasa_soc_matrix(aa,hh,this%gasa_xi(:,:,:,1),so)
+               if (size(this%gasa_xi,1)==2) then
+                  call gasa_soc_matrix(aa(:,:,1),hh(:,:,1),this%gasa_xi(:,:,:,1),so)
+               else
+                  call gasa_soc_spinor(aa,hh,this%gasa_xi,so)
+               end if
                h(:,:,k,1)=h(:,:,k,1)+this%soc_scale*so
             end if
          end do
@@ -327,19 +331,21 @@ contains
       logical, intent(in) :: cc,soc
       complex(rp), intent(out) :: h(:,:,:,:),o(:,:,:,:)
       real(rp), intent(out) :: maxk
-      complex(rp), allocatable :: sb(:,:),sd(:,:),hh(:,:),aa(:,:),h0(:,:),o0(:,:),k2(:,:),k3(:,:)
+      complex(rp), allocatable :: sb(:,:),sd(:,:),hh(:,:,:),aa(:,:,:),h0(:,:),o0(:,:),k2(:,:),k3(:,:)
       complex(rp), allocatable :: so(:,:)
       integer, allocatable :: cell(:,:,:),target(:,:)
       real(rp) :: inv(3,3),x(3),vshift,area,weight
       complex(rp) :: phase
-      integer :: ia,ja,jb,j,k,s,m,i1,j1,idx(3),nsite
+      integer :: ia,ja,jb,j,k,s,m,i1,j1,idx(3),nsite,nchannels
 
       associate(lat=>this%lattice,ham=>this%hamiltonian)
          nsite=lat%nbas
          m=9*nsite
          if (lat%ntot/=nsite.or.lat%nrec/=nsite.or.lat%ntype/=nsite.or.lat%morton_sfc) &
             error stop 'GASA needs one ordered Bravais representative per primitive site'
-         allocate(sb(m,m),sd(m,m),hh(m,m),aa(m,m),h0(m,m),o0(m,m),k2(m,m),k3(m,m))
+         nchannels=2
+         if (soc) nchannels=size(this%gasa_xi,1)/2
+         allocate(sb(m,m),sd(m,m),hh(m,m,nchannels),aa(m,m,nchannels),h0(m,m),o0(m,m),k2(m,m),k3(m,m))
          if (soc) then
             allocate(so(2*m,2*m))
             h=0
@@ -396,18 +402,25 @@ contains
             end do
             ! Contract the full symbol, retaining all intermediate sites in K3.
             if (soc) then
-               ! The two radial channels coincide for a forced nonmagnetic site.
-               ! Double the metric, then add the projected interaction once.
-               call ham%build_ccor_scalar(1,sb,sd,hh,aa,h0,o0,k2,k3,h(:m,:m,k,1),o(:m,:m,k,1),asa_only=.not.cc)
-               if (cc) h(:m,:m,k,1)=h(:m,:m,k,1)+vshift*(k2+k3)
-               maxk=max(maxk,maxval(abs(k2+k3)))
-               h(m+1:,m+1:,k,1)=h(:m,:m,k,1)
-               o(m+1:,m+1:,k,1)=o(:m,:m,k,1)
-               call gasa_soc_multisite(aa,hh,this%gasa_xi,so)
+               ! Keep both scalar pencils and basis functions for magnetic SOC.
+               ! The surface shift is relative to a common potential zero.
+               do s=1,nchannels
+                  i1=(s-1)*m+1
+                  associate(hs=>h(i1:i1+m-1,i1:i1+m-1,k,1),os=>o(i1:i1+m-1,i1:i1+m-1,k,1))
+                     call ham%build_ccor_scalar(s,sb,sd,hh(:,:,s),aa(:,:,s),h0,o0,k2,k3,hs,os,asa_only=.not.cc)
+                     if (cc) hs=hs+vshift*(k2+k3)
+                  end associate
+                  maxk=max(maxk,maxval(abs(k2+k3)))
+               end do
+               if (nchannels==1) then
+                  h(m+1:,m+1:,k,1)=h(:m,:m,k,1)
+                  o(m+1:,m+1:,k,1)=o(:m,:m,k,1)
+               end if
+               call gasa_soc_spinor(aa,hh,this%gasa_xi,so)
                h(:,:,k,1)=h(:,:,k,1)+this%soc_scale*so
             else
                do s=1,2
-                  call ham%build_ccor_scalar(s,sb,sd,hh,aa,h0,o0,k2,k3,h(:,:,k,s),o(:,:,k,s),asa_only=.not.cc)
+                  call ham%build_ccor_scalar(s,sb,sd,hh(:,:,s),aa(:,:,s),h0,o0,k2,k3,h(:,:,k,s),o(:,:,k,s),asa_only=.not.cc)
                   if (cc) h(:,:,k,s)=h(:,:,k,s)+vshift*(k2+k3)
                   maxk=max(maxk,maxval(abs(k2+k3)))
                end do

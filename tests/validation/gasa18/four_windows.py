@@ -12,9 +12,10 @@ from multisite import scalar, peak
 
 SYSTEMS = ('MnTe', 'FeCo', 'bccFe', 'fccCu', 'fccPt')
 SOC_SYSTEMS = ('fccCuso', 'fccPtso', 'CuPtso')
+MAGNETIC = ('bccFe', 'FeCo', 'MnTe')
 
 
-def inputs(system, n, solver, cc, windows=4):
+def inputs(system, n, solver, cc, windows=4, magnetic_soc=False):
     if system == 'MnTe':
         files = mnte.inputs('runs', n, 4, solver, cc)
     elif system in ('FeCo', 'CuPtso'):
@@ -25,6 +26,9 @@ def inputs(system, n, solver, cc, windows=4):
         files = run.inputs(system, n, solver, cc, 4)
     if windows == 4:
         files['input.nml'] = files['input.nml'].replace('&self\n', '&self\n    gasa_density_windows = 4\n')
+    if magnetic_soc:
+        check(system in MAGNETIC and 'nsp = 1' in files['input.nml'], f'{system} needs a magnetic scalar seed')
+        files['input.nml'] = files['input.nml'].replace('nsp = 1', 'nsp = 2')
     return files
 
 
@@ -92,10 +96,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--binary', type=Path)
-    parser.add_argument('--materials', choices=SYSTEMS + SOC_SYSTEMS, nargs='+', default=SYSTEMS)
+    parser.add_argument('--materials', choices=SYSTEMS + SOC_SYSTEMS, nargs='+')
+    parser.add_argument('--magnetic-soc', action='store_true', help='Collinear nsp=2 for bccFe, FeCo and MnTe')
     parser.add_argument('--grid', type=int, help='Override 8 for MnTe or 12 for the others')
     parser.add_argument('--baseline', action='store_true', help='Also run a single-window rs control')
     args = parser.parse_args()
+    if args.materials is None:
+        args.materials = MAGNETIC if args.magnetic_soc else SYSTEMS
+    if args.magnetic_soc and not set(args.materials).issubset(MAGNETIC):
+        parser.error('--magnetic-soc accepts only bccFe, FeCo and MnTe')
     rows = []
     for system in args.materials:
         n = args.grid or (8 if system == 'MnTe' else 12)
@@ -112,9 +121,13 @@ def main():
                 cases.insert(0, (1, 'rs'))
             for count, mode in cases:
                 d = args.root/f'{system}_{cc}_{count}_{mode}'
-                files = inputs(system, n, mode, cc, count)
+                files = inputs(system, n, mode, cc, count, args.magnetic_soc)
                 if args.binary:
                     run.execute(d, files, args.binary.resolve())
+                if args.magnetic_soc:
+                    report = (d/'report.out').read_text()
+                    check(scalar(report, 'Radial SOC block size') == 4 and scalar(report, 'Projected SOC scale') == 1,
+                          f'{d} missing magnetic SOC')
                 key = ('runs', n, 4, mode, cc)
                 if system == 'MnTe':
                     r = mnte.audit(d, key, files)

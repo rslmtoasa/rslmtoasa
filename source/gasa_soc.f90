@@ -1,4 +1,4 @@
-! Unit B.5 spin-orbit matrix for nonmagnetic spd sites.
+! Projected spin-orbit matrix for collinear spd sites in a common z frame.
 ! A and B=hbar act in the native real cubic harmonic orbital frame.
 module gasa_soc_mod
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
@@ -7,7 +7,7 @@ module gasa_soc_mod
    use math_mod, only: L_x, L_y, L_z
    implicit none
    private
-   public :: gasa_soc_radial, gasa_soc_matrix, gasa_soc_multisite
+   public :: gasa_soc_radial, gasa_soc_matrix, gasa_soc_multisite, gasa_soc_spinor
 contains
    ! Derivatives at all knots of the not-a-knot cubic spline. The
    ! independent variable is log(r) on positive radii only.
@@ -49,23 +49,29 @@ contains
 
    ! Call immediately after LMTST, before VZT is reused. VZT is the local
    ! total potential in Ry including -2Z/r. Both energies share this gauge.
-   ! xi(u,v,l) uses u,v=1,2 for P and dP/dE, and l=1,2 for p,d.
+   ! Magnetic indices are (P_up, dP_up/dE, P_down, dP_down/dE).
+   ! The 2x2 form is the equal-channel limit. Shell indices 1,2 are p,d.
    subroutine gasa_soc_radial(rg,vzt,z,xi)
       type(radial_ground_state), intent(in) :: rg
       real(rp), intent(in) :: vzt(:,:),z
-      real(rp), intent(out) :: xi(2,2,2)
+      real(rp), intent(out) :: xi(:,:,:)
       real(rp), parameter :: c2=274.074_rp**2
       real(rp), allocatable :: v(:),grad(:)
-      real(rp) :: r,w,enu,mass,p(2)
-      integer :: n,i,l
+      real(rp) :: r,w,enu,mass,p(4)
+      integer :: n,i,l,j,d
       if (.not.rg%valid .or. rg%lmax/=2 .or. .not.allocated(rg%r) .or. &
           .not.allocated(rg%pauli_large) .or. .not.allocated(rg%sr_large_dot) .or. &
           .not.allocated(rg%sr_enu)) error stop 'GASA SOC: missing accepted spd radial state'
       n=size(rg%r)
       if (n<5 .or. mod(n,2)==0 .or. size(vzt,1)<n .or. size(vzt,2)/=2) error stop 'GASA SOC: mesh size'
       if (any(rg%r(2:)<=0.0_rp)) error stop 'GASA SOC: nonpositive radius'
-      if (maxval(abs(vzt(2:n,1)-vzt(2:n,2)))>1.e-8_rp .or. &
-          maxval(abs(rg%sr_enu(:,1)-rg%sr_enu(:,2)))>1.e-8_rp) error stop 'GASA SOC requires equal spin channels'
+      d=size(xi,1)
+      if ((d/=2.and.d/=4).or.any(shape(xi)/=[d,d,2])) error stop 'GASA SOC: invalid radial block'
+      if (d==2) then
+         if (maxval(abs(vzt(2:n,1)-vzt(2:n,2)))>1.e-8_rp .or. &
+             maxval(abs(rg%sr_enu(:,1)-rg%sr_enu(:,2)))>1.e-8_rp) error stop 'GASA SOC requires equal spin channels'
+      end if
+      ! Common spin-mean gradient and mass, separate bra and ket waves.
       allocate(v(2:n),grad(2:n))
       v=0.5_rp*(vzt(2:n,1)+vzt(2:n,2))
       call spline_derivatives(log(rg%r(2:)),v+2*z/rg%r(2:),grad)
@@ -80,9 +86,11 @@ contains
             w=radial_simpson_weight(i,n)*rg%a*(r+rg%b)*2*grad(i)/(c2*r*mass**2)
             ! Upper components only in the B.5 volume term. The scalar
             ! normalization continues to use both components.
-            p=[rg%pauli_large(i,l+1,1),rg%sr_large_dot(i,l+1,1)]
-            xi(:,1,l)=xi(:,1,l)+w*p*p(1)
-            xi(:,2,l)=xi(:,2,l)+w*p*p(2)
+            p(1:2)=[rg%pauli_large(i,l+1,1),rg%sr_large_dot(i,l+1,1)]
+            if (d==4) p(3:4)=[rg%pauli_large(i,l+1,2),rg%sr_large_dot(i,l+1,2)]
+            do j=1,d
+               xi(:,j,l)=xi(:,j,l)+w*p(:d)*p(j)
+            end do
          end do
       end do
       if (.not.all(ieee_is_finite(xi))) error stop 'GASA SOC: invalid radial integral'
@@ -118,49 +126,69 @@ contains
       hso(10:18,1:9)=conjg(transpose(hso(1:9,10:18)))
    end subroutine gasa_soc_matrix
 
-   ! Spin-major B.5 projection using the current radial integrals of every site.
-   ! The angular interaction is local to a row shell. All columns of A and B
-   ! participate, including intersite tails on either side of that shell.
+   ! Equal-channel interface for callers with a single scalar basis.
    subroutine gasa_soc_multisite(a,b,xi,hso)
       complex(rp), intent(in) :: a(:,:),b(:,:)
+      real(rp), intent(in) :: xi(:,:,:,:)
+      complex(rp), intent(out) :: hso(:,:)
+      integer :: m
+      m=size(a,1)
+      if (any(shape(a)/=[m,m]).or.any(shape(b)/=[m,m])) error stop 'GASA SOC: invalid scalar basis'
+      call gasa_soc_spinor(reshape(a,[m,m,1]),reshape(b,[m,m,1]),xi,hso)
+   end subroutine gasa_soc_multisite
+
+   ! X(s,0)=A_s, X(s,1)=h_s. Each local shell uses all columns on both
+   ! sides. For magnetic inputs compute every (bra,ket) spin pair. Only
+   ! the full xi matrix is symmetric, not each spin-flip subblock.
+   subroutine gasa_soc_spinor(a,b,xi,hso)
+      complex(rp), intent(in) :: a(:,:,:),b(:,:,:)
       real(rp), intent(in) :: xi(:,:,:,:)
       complex(rp), intent(out) :: hso(:,:)
       complex(rp), parameter :: zi=(0.0_rp,1.0_rp),one=(1.0_rp,0.0_rp),zero=(0.0_rp,0.0_rp)
       complex(rp), allocatable :: q0(:,:),q1(:,:),block(:,:)
       complex(rp) :: op(9,9)
-      integer :: k,l,i,j,ia,m,nsite,t
-
+      integer :: s,t,k,l,i,j,ia,m,nsite,offset,ns,u,v
       nsite=size(xi,4)
       m=9*nsite
-      if (nsite<1.or.any(shape(xi)/=[2,2,2,nsite]).or.any(shape(a)/=[m,m]).or. &
-          any(shape(b)/=[m,m]).or.any(shape(hso)/=[2*m,2*m])) error stop 'GASA SOC: invalid multisite dimensions'
+      ns=size(a,3)
+      if (nsite<1.or.ns<1.or.ns>2.or.any(shape(xi)/=[2*ns,2*ns,2,nsite]).or. &
+          any(shape(a)/=[m,m,ns]).or.any(shape(b)/=[m,m,ns]).or. &
+          any(shape(hso)/=[2*m,2*m])) error stop 'GASA SOC: invalid spinor dimensions'
       if (.not.allocated(L_x)) error stop 'GASA SOC: initialize native math operators first'
       if (size(L_x,1)/=9) error stop 'GASA SOC requires spd'
       allocate(q0(m,m),q1(m,m),block(m,m))
-      do k=1,2
-         if (k==1) then
-            op=0.5_rp*L_z
-         else
-            op=0.5_rp*(L_x-zi*L_y)
-         end if
-         q0=zero
-         q1=zero
-         do ia=1,nsite
-            t=9*(ia-1)
-            do l=1,2
-               i=l**2+1
-               j=(l+1)**2
-               associate(rows_a=>a(t+i:t+j,:),rows_b=>b(t+i:t+j,:),x=>xi(:,:,l,ia))
-                  q0(t+i:t+j,:)=matmul(op(i:j,i:j),x(1,1)*rows_a+x(1,2)*rows_b)
-                  q1(t+i:t+j,:)=matmul(op(i:j,i:j),x(2,1)*rows_a+x(2,2)*rows_b)
-               end associate
+      do s=1,ns
+         u=2*s-1
+         do t=1,2
+            k=min(t,ns)
+            v=2*k-1
+            if (s==t) then
+               op=merge(0.5_rp,-0.5_rp,s==1)*L_z
+            else
+               op=0.5_rp*(L_x+merge(-zi,zi,s==1)*L_y)
+            end if
+            q0=zero
+            q1=zero
+            do ia=1,nsite
+               offset=9*(ia-1)
+               do l=1,2
+                  i=l**2+1
+                  j=(l+1)**2
+                  associate(rows_a=>a(offset+i:offset+j,:,k),rows_b=>b(offset+i:offset+j,:,k), &
+                            x=>xi(u:u+1,v:v+1,l,ia))
+                     q0(offset+i:offset+j,:)=matmul(op(i:j,i:j),x(1,1)*rows_a+x(1,2)*rows_b)
+                     q1(offset+i:offset+j,:)=matmul(op(i:j,i:j),x(2,1)*rows_a+x(2,2)*rows_b)
+                  end associate
+               end do
             end do
+            call zgemm('C','N',m,m,m,one,a(:,:,s),m,q0,m,zero,block,m)
+            call zgemm('C','N',m,m,m,one,b(:,:,s),m,q1,m,one,block,m)
+            hso((s-1)*m+1:s*m,(t-1)*m+1:t*m)=block
          end do
-         call zgemm('C','N',m,m,m,one,a,m,q0,m,zero,block,m)
-         call zgemm('C','N',m,m,m,one,b,m,q1,m,one,block,m)
-         hso(1:m,(k-1)*m+1:k*m)=block
       end do
-      hso(m+1:,m+1:)=-hso(1:m,1:m)
-      hso(m+1:,1:m)=conjg(transpose(hso(1:m,m+1:)))
-   end subroutine gasa_soc_multisite
+      if (ns==1) then
+         hso(m+1:,m+1:)=-hso(1:m,1:m)
+         hso(m+1:,1:m)=conjg(transpose(hso(1:m,m+1:)))
+      end if
+   end subroutine gasa_soc_spinor
 end module gasa_soc_mod

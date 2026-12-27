@@ -323,7 +323,7 @@ module self_mod
       real(rp), allocatable :: gasa_windows(:,:,:,:,:)
       ! Centroid offset and central moments C3, C4 per shell, spin and independent site.
       real(rp), allocatable :: gasa_extra(:,:,:,:)
-      ! B.5 integrals on the most recent accepted site-resolved radial basis.
+      ! B.5 radial Gram matrices, 4x4 for magnetic SOC, 2x2 for equal channels.
       real(rp), allocatable :: gasa_xi(:,:,:,:)
       real(rp) :: gasa_site_residual = 0.0_rp
       real(rp) :: gasa_residual = 0.0_rp
@@ -2121,9 +2121,13 @@ contains
       if (allocated(this%gasa_windows)) deallocate(this%gasa_windows)
       if (allocated(this%gasa_xi)) deallocate(this%gasa_xi)
       if (this%gasa_solver /= 'off' .and. this%control%has_soc()) then
-         if (this%control%nsp /= 2 .or. .not.all(this%force_nonmagnetic)) &
-            error stop 'GASA SOC requires nsp=2 and force_nonmagnetic on every site'
-         allocate(this%gasa_xi(2,2,2,this%lattice%nrec))
+         if (this%control%nsp /= 2) error stop 'GASA SOC requires collinear nsp=2'
+         if (this%hamiltonian%orb_pol) error stop 'GASA SOC does not include orbital polarization'
+         if (all(this%force_nonmagnetic)) then
+            allocate(this%gasa_xi(2,2,2,this%lattice%nrec))
+         else
+            allocate(this%gasa_xi(4,4,2,this%lattice%nrec))
+         end if
       end if
       this%gasa_cuts = 0
       this%gasa_window_residual = 0
@@ -2141,7 +2145,7 @@ contains
             error stop 'GASA4 needs linear mixing with 0 < beta <= 1'
          if (.not. this%control%fresh_start) error stop 'GASA4 requires fresh_start for a second-order atomic seed'
          if (this%control%nsp < 1 .or. this%control%nsp > 2 .or. this%control%hyperfine .or. this%control%lmax /= 2) &
-            error stop 'GASA4 requires collinear or nonmagnetic SOC spd without hyperfine'
+            error stop 'GASA4 requires collinear spd without hyperfine'
          allocate(this%gasa_extra(3,2,3,this%lattice%nrec),source=0.0_rp)
          if (this%gasa_density_windows == 4) &
             allocate(this%gasa_windows(0:4,4,3,2,this%lattice%nrec),source=0.0_rp)
@@ -2248,7 +2252,7 @@ contains
          !=========================================================================
          if (rank == 0) call g_logger%info('Mixtype is '//trim(this%mix%mixtype), __FILE__, __LINE__)
          call this%mix%mixpq(this%mix%qia_old, this%mix%qia_new, iteration=i, &
-                             guard_collinear=this%control%nsp == 1) ! Mix qia_new with qia_old
+                             guard_collinear=this%control%nsp == 1 .or. this%gasa_solver /= 'off') ! Mix qia_new with qia_old
          if (this%hamiltonian%hubbard_u_general_check .or. this%hamiltonian%hubbard_u_sc_check .or. this%hamiltonian%hubbard_v_check) then
             call this%mix%save_ldm_to('new') ! Save freshly computed LDA+U density matrices.
             call this%update_fixed_u_residuals()
@@ -2972,6 +2976,10 @@ contains
       if (this%gasa_solver/='off') then
          open(newunit=newunit,file='report.out',status='replace',action='write')
          write(newunit,'(a,a)') 'Generalized ASA 18, solver = ',trim(this%gasa_solver)
+         if (allocated(this%gasa_xi)) then
+            write(newunit,'(a,es24.15)') 'Projected SOC scale = ',this%soc_scale
+            write(newunit,'(a,i0)') 'Radial SOC block size = ',size(this%gasa_xi,1)
+         end if
          write(newunit,'(a,l1)') 'CCOR23 enabled = ',this%hamiltonian%ccor_2c
          write(newunit,'(a,l1)') 'Converged = ',this%converged
          write(newunit,'(a,i0)') 'Iteration = ',this%converged_iteration

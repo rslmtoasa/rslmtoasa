@@ -1,9 +1,9 @@
-! Manufactured spin-independent spd test of the radial and angular projections.
+! Manufactured spd tests of the equal-channel and magnetic SOC projections.
 program test_gasa_soc
    use precision_mod, only: rp
    use radial_ground_state_mod, only: radial_ground_state
    use math_mod, only: L_x,L_y,L_z,init_math_operators
-   use gasa_soc_mod, only: gasa_soc_radial,gasa_soc_matrix,gasa_soc_multisite
+   use gasa_soc_mod, only: gasa_soc_radial,gasa_soc_matrix,gasa_soc_multisite,gasa_soc_spinor
    implicit none
    integer, parameter :: n=151
    real(rp), parameter :: z=78.0_rp,c2=274.074_rp**2
@@ -76,7 +76,67 @@ program test_gasa_soc
    if (maxval(abs(h-conjg(transpose(h))))>1.e-11_rp) error stop 'SOC Hermiticity'
    print *, 'SOC radial and projected errors',maxval(abs(xi-exact)),maxval(abs(h-want))
    call check_multisite()
+   call check_magnetic()
 contains
+   subroutine check_magnetic()
+      real(rp) :: x(4,4,2,1),potential(n,2),split,err,weight,rad,logr,deriv,mass
+      complex(rp) :: aa(9,9,2),bb(9,9,2),so(18,18),direct(18,18),wave(18,18)
+      integer :: ir,il,s,k,j1,j2
+
+      aa(:,:,1)=a
+      aa(:,:,2)=a
+      bb(:,:,1)=b
+      bb(:,:,2)=b
+      call gasa_soc_radial(rg,v,z,x(:,:,:,1))
+      call gasa_soc_spinor(aa,bb,x,so)
+      if (.not.(maxval(abs(so-h))<1.e-11_rp)) error stop 'SOC equal-spin limit'
+
+      ! Split both potential and energy about the original spin mean.
+      ! Choose a different radial basis and different coefficients for down.
+      potential=v
+      do ir=2,n
+         split=0.1_rp*(1+rg%r(ir))
+         potential(ir,:)=v(ir,:)+[split,-split]
+      end do
+      do il=2,3
+         rg%sr_enu(il,:)=rg%sr_enu(il,:)+[-0.07_rp,0.07_rp]
+         rg%pauli_large(:,il,2)=rg%pauli_large(:,il,1)+0.3_rp*rg%sr_large_dot(:,il,1)
+         rg%sr_large_dot(:,il,2)=rg%sr_large_dot(:,il,1)-0.2_rp*rg%pauli_large(:,il,1)
+      end do
+      aa(:,:,2)=transpose(a)+zi*b/5
+      bb(:,:,2)=conjg(b)-a/3
+      call gasa_soc_radial(rg,potential,z,x(:,:,:,1))
+      if (maxval(abs(x(1,4,:,1)-x(2,3,:,1)))<1.e-7_rp) error stop 'SOC mixed test is degenerate'
+      call gasa_soc_spinor(aa,bb,x,so)
+      ! Form the complete spinor wave at each radius before integrating.
+      direct=0
+      do ir=2,n
+         rad=rg%r(ir)
+         logr=log(rad)
+         deriv=2*z/rad**2+(1+logr+0.6_rp*logr**2)/rad
+         weight=merge(4.0_rp,2.0_rp,mod(ir,2)==0)
+         if (ir==n) weight=1
+         weight=weight*rg%a*(rad+rg%b)*2*deriv/(3*c2*rad)
+         wave=0
+         do il=1,2
+            mass=1+(merge(0.1_rp,-0.4_rp,il==1)-v(ir,1))/c2
+            j1=il**2+1
+            j2=(il+1)**2
+            do s=1,2
+               k=9*(s-1)
+               wave(k+j1:k+j2,k+1:k+9)=(rg%pauli_large(ir,il+1,s)*aa(j1:j2,:,s)+ &
+                                         rg%sr_large_dot(ir,il+1,s)*bb(j1:j2,:,s))/mass
+            end do
+         end do
+         direct=direct+weight*matmul(conjg(transpose(wave)),matmul(ls,wave))
+      end do
+      err=maxval(abs(so-direct))
+      if (.not.(err<1.e-11_rp)) error stop 'SOC magnetic spinor projection'
+      if (maxval(abs(so(10:,10:)+so(:9,:9)))<1.e-7_rp) error stop 'SOC copied diagonal block'
+      if (.not.(maxval(abs(so-conjg(transpose(so))))<1.e-11_rp)) error stop 'SOC magnetic Hermiticity'
+      print *, 'SOC magnetic projected error',err
+   end subroutine check_magnetic
+
    subroutine check_multisite()
       complex(rp) :: aa(18,18),bb(18,18),one(18,18),so(36,36),expected(36,36),swapped(36,36)
       complex(rp) :: coeff(36,36),q(36,36)

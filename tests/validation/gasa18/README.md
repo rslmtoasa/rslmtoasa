@@ -1,6 +1,6 @@
 # Periodic generalized ASA SCF
 
-This opt-in native benchmark uses nine cubic s, p and d harmonics for each of two spin projections. The collinear implementation processes two independent 9 × 9 blocks. The nonmagnetic spin–orbit case couples all 18 components. Each independent site contributes six channel populations, six centered second moments and six PL values. The 18 entries per site happen to equal the spin-orbital basis size. See [Multisite charge transfer](#multisite-charge-transfer) for the two-species test.
+This opt-in native benchmark uses nine cubic s, p and d harmonics for each of two spin projections. The scalar implementation processes two independent 9 × 9 blocks per site. Spin–orbit coupling (SOC) couples all 18 components for magnetic and nonmagnetic inputs. Each independent site contributes six channel populations, six centered second moments and six PL values. The 18 entries per site happen to equal the spin-orbital basis size. See [Multisite charge transfer](#multisite-charge-transfer) for the two-species test.
 
 ## Reproduction
 
@@ -39,7 +39,7 @@ All paths rebuild the scalar pencil and determine a chemical potential at fixed 
 
 The electronic projection uses symmetric orthogonalization. In reciprocal space, site-orbital weights are the squared moduli of O^(1/2) times each O-normalized eigenvector. The real-space operator is O^(-1/2) H O^(-1/2). It diagonalizes the overlap, uses translated Cholesky tests for the spectral bounds and propagates a site-local identity. The E and E² products use two additional moments. No band eigenvectors are used for recursion. The real-space action requires a periodic Fourier symbol, so these tests do not establish open-boundary performance or locality.
 
-The native mixer, bulk electrostatics, radial solver, XC, potential parameters and PL update remain in the SCF loop. For each spin and l, the native ASA closure uses the population, the centroid minus the incoming Madelung shift, and the unnormalized centered variance. This is a spectral closure. Full spatial X,Y,Z, augmented interior functions, interstitial and overlap charge reconstruction are outside this benchmark. All benchmarks run on one MPI rank. Collinear magnetism is allowed without SOC. SOC requires all sites to be forced nonmagnetic. No HOH, U, BdG, magnetic constraints, fixed Fermi level or legacy DOS postprocessing are supported. Occupied band sums are diagnostics only. No generalized total energy is supplied.
+The native mixer, bulk electrostatics, radial solver, XC, potential parameters and PL update remain in the SCF loop. For each spin and l, the native ASA closure uses the population, the centroid minus the incoming Madelung shift, and the unnormalized centered variance. This is a spectral closure. Full spatial X,Y,Z, augmented interior functions, interstitial and overlap charge reconstruction are outside this benchmark. All benchmarks run on one MPI rank. Collinear magnetism is supported with and without SOC. Magnetic SOC keeps a common z axis and excludes orbital polarization. No HOH, U, BdG, magnetic constraints, fixed Fermi level or legacy DOS postprocessing are supported. Occupied band sums are diagnostics only. No generalized total energy is supplied.
 
 Element seeds are from revision ba6262e619ee3c96b702f1e0774e928130c71d2b. Whitespace at line ends was removed.
 
@@ -159,9 +159,9 @@ The audit checks the full 26-electron population, the mixer, the fourth-order mo
 
 ### Multisite equations and limits
 
-The periodic bulk cell must have one independent type per site in primitive order with nbas = ntot = nrec = ntype. Use nsp = 1 for the collinear tests, strux_lib, linear mixing and vmix = 1. Repeated elements must have distinct type symbols for their output files. Symmetry-reduced classes, Morton ordering and distortions are outside the multisite path. The fixture uses the generalized three-dimensional Madelung backend. The one-site conventions and defaults are retained.
+The periodic bulk cell must have one independent type per site in primitive order with nbas = ntot = nrec = ntype. Use nsp = 1 for scalar tests or nsp = 2 for collinear SOC, strux_lib, linear mixing and vmix = 1. Repeated elements must have distinct type symbols for their output files. Symmetry-reduced classes, Morton ordering and distortions are outside the multisite path. The fixture uses the generalized three-dimensional Madelung backend. The one-site conventions and defaults are retained.
 
-For N sites the collinear problem has two 9N × 9N spin blocks. Each site's STRUX row has its own neighbor order. For the bond i to j in cell T, use the phase exp(2πi k·T) after removing the internal basis displacement. Build H₀, O₀ and both CCOR terms on the full cell including intermediate sites in K₃. ATOMSC evaluates the surface potential in a local electrostatic reference. In the multisite path the coefficient multiplying K₂ + K₃ in H is the area-weighted mean of VRMAX(1) + VMAD. This restores the common energy zero for unequal spheres without changing the frozen scalar builder. The generalized recurrence uses a whole-cell seed in the origin cell and a single chemical potential fixed by the sum of the elemental valences. Dense cell blocks cost quadratic storage and cubic work in N at fixed torus size. This is a periodic reference implementation for small cells.
+For N sites the scalar problem has two 9N × 9N spin blocks. Each site's STRUX row has its own neighbor order. For the bond i to j in cell T, use the phase exp(2πi k·T) after removing the internal basis displacement. Build H₀, O₀ and both CCOR terms on the full cell including intermediate sites in K₃. ATOMSC evaluates the surface potential in a local electrostatic reference. In the multisite path the coefficient multiplying K₂ + K₃ in H is the area-weighted mean of VRMAX(1) + VMAD. This restores the common energy zero for unequal spheres without changing the frozen scalar builder. The generalized recurrence uses a whole-cell seed in the origin cell and a single chemical potential fixed by the sum of the elemental valences. Dense cell blocks cost quadratic storage and cubic work in N at fixed torus size. This is a periodic reference implementation for small cells.
 
 Project each shell from its own nine-orbital spin slice. For a forced nonmagnetic site, combine spin measures before forming central moments. Subtract only the incoming local VMAD from the occupied centroid. The band pass populates every site before the native PL update and mixer. Mixed occupations supply the excess electrons Δn. The electrostatic update is VMADᵢ = 2 Σⱼ Aⱼᵢ Δnⱼ + 2 Δnᵢ/Rᵢ in Ry. The driver checks this independently with an Ewald sum over the alternating B2 lattice and verifies the next incoming offset and both atomic output files. At second order, after the common seed rematch, the valence and displaced radial eigenvalue solves use 1e-13 Ry accuracy to limit noise in the finite-difference second derivative. The SCF threshold remains 5e-9. At fourth order each radial solve uses only its own mixed offset, C₃ and C₄.
 
@@ -217,3 +217,28 @@ python3 "$V/four_windows.py" spinor-pair --binary build-gasa/bin/rslmto.x --mate
 ~~~
 
 Omit the binary argument to audit stored histories. The spinor cases are opt-in. The standard tests in `check.sh` also compare a two-site SOC operator with an independent projection, permute sites, check the one-site limit and compare four-window feedback from both solvers on a two-site layer with complex spin mixing. Run both Fourier backends for the layer check. The standalone SCF driver uses the ordinary linear mixer. The separate monolayer validation uses an external safeguarded Pulay step.
+
+
+## Self-consistent collinear magnetic SOC
+
+Select `nsp = 2` and leave the magnetic sites free to polarize. The spin axis is the common z axis. Each iteration rematches both spin-dependent radial channels. Each site's p and d shells use the four upper radial functions
+`u = (P↑, ∂E P↑, P↓, ∂E P↓)`. The local approximation uses the spin mean of the total radial potential V and the spin mean of the shell linearization energy Eν, both in the same local gauge. With c = 274.074 in Ry units, form
+
+~~~
+M(r) = 1 + (mean(Eν) − mean(V(r))) / c²
+Ξᵢⱼ = ∫ uᵢ(r) uⱼ(r) [2 ∂r mean(V(r)) / (c² r M(r)²)] dr .
+~~~
+
+The mixed 2 × 2 blocks transpose into each other. Their two wave–derivative elements can differ. For spin s, take the shell rows of both Aₛ and hₛ with every cell column, denoted by Xₛ₀ and Xₛ₁. For each spin pair (s,t), sum Xₛᵢ† (L·σ/2)ₛₜ Xₜⱼ times the corresponding radial integral over sites, shells and both radial indices. Build the down–down projection independently even though its angular factor is −Lz/2. The negative of the projected up–up term is valid only in the equal-channel limit.
+
+Keep both scalar pencils, including their own overlap and optional K₂ + K₃ terms. Add the scaled SOC projection once to H. The electronic solver uses one spinor block, one chemical potential and symmetric orthogonalization with the full block-diagonal metric. Feed the two separate z-projected measures back into the radial solver and mixer on magnetic sites. A forced nonmagnetic site still uses their average. The all-forced case retains the 2 × 2 radial path. No off-diagonal spin density is mixed. Read the signed longitudinal valence spin moments from `report.out` or `gasa.dat`. The `mom` vector in an atomic namelist can retain the common-axis direction even for a negative site moment. The collinear solver does not give canting or orbital moments.
+
+Run the magnetic four-window tests in a new directory. Omit `--binary` to audit existing output. The script defaults to bcc Fe, B2 FeCo and AFM NiAs MnTe for this flag. It checks both CCOR settings, both solvers, the SOC mode and the complete mixer histories.
+
+~~~bash
+V=tests/validation/gasa18
+python3 "$V/four_windows.py" magnetic-soc --magnetic-soc --binary build-gasa/bin/rslmto.x
+python3 "$V/four_windows.py" magnetic-soc --magnetic-soc
+~~~
+
+Use the default grids of 12³, 12³ and 8³ for the full comparison. The fixtures use lld = 200, 300 K and fourth-order density in four windows. The matched diagonalization uses the same finite-order Jackson filters as the periodic real-space recursion. Agreement tests the solver at that resolution. Grid and resolution convergence are separate questions. The manufactured test in `check.sh` integrates the projected spinor waves directly, exercises distinct bra and ket channels, checks Hermiticity and verifies reduction to the original equal-channel projection.
