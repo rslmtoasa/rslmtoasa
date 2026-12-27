@@ -323,6 +323,8 @@ module self_mod
       real(rp), allocatable :: gasa_windows(:,:,:,:,:)
       ! Centroid offset and central moments C3, C4 per shell, spin and independent site.
       real(rp), allocatable :: gasa_extra(:,:,:,:)
+      ! B.5 integrals on the most recent accepted site-resolved radial basis.
+      real(rp), allocatable :: gasa_xi(:,:,:,:)
       real(rp) :: gasa_site_residual = 0.0_rp
       real(rp) :: gasa_residual = 0.0_rp
       logical :: gasa_ready = .false.
@@ -2117,13 +2119,19 @@ contains
       this%gasa_residual = 0
       if (allocated(this%gasa_extra)) deallocate(this%gasa_extra)
       if (allocated(this%gasa_windows)) deallocate(this%gasa_windows)
+      if (allocated(this%gasa_xi)) deallocate(this%gasa_xi)
+      if (this%gasa_solver /= 'off' .and. this%control%has_soc()) then
+         if (this%control%nsp /= 2 .or. .not.all(this%force_nonmagnetic)) &
+            error stop 'GASA SOC requires nsp=2 and force_nonmagnetic on every site'
+         allocate(this%gasa_xi(2,2,2,this%lattice%nrec))
+      end if
       this%gasa_cuts = 0
       this%gasa_window_residual = 0
       if (this%gasa_solver /= 'off' .and. this%lattice%nbas > 1) then
-         if (this%control%nsp /= 1 .or. this%control%has_soc() .or. this%control%calctype /= 'B' .or. &
+         if (this%control%nsp < 1 .or. this%control%nsp > 2 .or. this%control%calctype /= 'B' .or. &
              this%lattice%nbas /= this%lattice%nrec .or. this%lattice%ntype /= this%lattice%nbas .or. &
              this%lattice%nbulk /= 0 .or. this%lattice%ntot /= this%lattice%nbas) &
-            error stop 'Multisite GASA needs one independent collinear bulk type per site'
+            error stop 'Multisite GASA needs one independent periodic type per site'
          if (this%mix%mixtype /= 'linear' .or. .not.(this%mix%beta > 0 .and. this%mix%beta <= 1)) &
             error stop 'Multisite GASA requires linear mixing with 0 < beta <= 1'
          if (this%charge%vmix /= 1.0_rp) error stop 'Multisite GASA updates VMAD from mixed charges, use vmix=1'
@@ -2132,8 +2140,8 @@ contains
          if (this%mix%mixtype /= 'linear' .or. .not. (this%mix%beta > 0 .and. this%mix%beta <= 1)) &
             error stop 'GASA4 needs linear mixing with 0 < beta <= 1'
          if (.not. this%control%fresh_start) error stop 'GASA4 requires fresh_start for a second-order atomic seed'
-         if (this%control%nsp /= 1 .or. this%control%hyperfine .or. this%control%lmax /= 2) &
-            error stop 'GASA4 requires collinear spd without hyperfine'
+         if (this%control%nsp < 1 .or. this%control%nsp > 2 .or. this%control%hyperfine .or. this%control%lmax /= 2) &
+            error stop 'GASA4 requires collinear or nonmagnetic SOC spd without hyperfine'
          allocate(this%gasa_extra(3,2,3,this%lattice%nrec),source=0.0_rp)
          if (this%gasa_density_windows == 4) &
             allocate(this%gasa_windows(0:4,4,3,2,this%lattice%nrec),source=0.0_rp)
@@ -3269,6 +3277,7 @@ contains
    !> by Michael Methfessel
    !---------------------------------------------------------------------------
    function lmtst(this, atom, isite) result(QSL)
+      use gasa_soc_mod, only: gasa_soc_radial
       implicit none
       class(self), intent(inout) :: this
       class(symbolic_atom), intent(inout) :: atom
@@ -3297,6 +3306,7 @@ contains
 
       ! ---- MAKE POTENTIAL PARAMETERS TO SAME DNU VALUES ------
       if (atom%potential%ws_r > this%ws_max) then
+         if (allocated(this%gasa_xi)) error stop 'GASA SOC requires a radial basis for every site'
          do ISP = 1, NSP
             do LP1 = 0, LMAX
                atom%potential%C(LP1, ISP) = 0.d0
@@ -3314,6 +3324,15 @@ contains
             end do
          end do
          call this%POTPAR(atom, V, ROFI)
+         ! V is regular at the origin. Pair it with the waves from this POTPAR
+         ! before the next site reuses the common radial workspace.
+         if (allocated(this%gasa_xi)) then
+            if (.not.present(isite)) error stop 'Missing GASA SOC site'
+            do I=1,2
+               V(2:,I) = V(2:,I) - 2*atom%element%atomic_number/ROFI(2:)
+            end do
+            call gasa_soc_radial(atom%radial_ground_state,V,real(atom%element%atomic_number,rp),this%gasa_xi(:,:,:,isite))
+         end if
          do I = 1, NSP
             do L = 0, LMAX
                atom%potential%QPAR(L, I) = 1.0d0/atom%potential%QPAR(L, I)

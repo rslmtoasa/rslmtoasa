@@ -126,7 +126,34 @@ program test_windows
    end do
    call check('moving Fermi level with locked cuts',err)
    call radial_check()
+   call spinor_layer_check()
 contains
+   ! Mix spin sectors in a nonorthogonal two-site layer. The new FFT strides
+   ! have no z sum and the windowed projections keep all 36 spinor rows.
+   subroutine spinor_layer_check()
+      complex(rp) :: hs(nt,nt,n*n,1),os(nt,nt,n*n,1),flip
+      real(rp) :: a(3),b(3)
+      integer :: ik,is,lo,hi
+      hs=0
+      os=0
+      do is=1,2
+         lo=1+(is-1)*m
+         hi=lo+m-1
+         hs(lo:hi,lo:hi,:,1)=h(:,:,:n*n,is)
+         os(lo:hi,lo:hi,:,1)=o(:,:,:n*n,is)
+      end do
+      do ik=1,n*n
+         flip=0.028_rp*exp(cmplx(0.0_rp,2*pi*((ik-1)/n)/n,rp))
+         hs(5,m+14,ik,1)=flip
+         hs(m+14,5,ik,1)=conjg(flip)
+      end do
+      a=0
+      call gasa_solve('matched',n,lld,target,hs,os,mu,x,st,hx,a,w,nz=1)
+      b=a
+      call gasa_solve('rs',n,lld,target,hs,os,mu1,y,stats,hy,b,v,nz=1)
+      call check('layer spinor window moments',max(maxval(abs(w-v)),maxval(abs(x-y)),maxval(abs(hx-hy)),abs(mu-mu1)))
+   end subroutine
+
    subroutine radial_check()
       integer, parameter :: nr=401
       real(rp), parameter :: a=0.02_rp, b=0.0005_rp, z=2, u=0.03125_rp

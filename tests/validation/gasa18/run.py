@@ -11,7 +11,7 @@ import time
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-ELEMENTS = {'bccFe': ('Fe', 8), 'fccCu': ('Cu', 11), 'fccPt': ('Pt', 10), 'fccPtso': ('Pt', 10)}
+ELEMENTS = {'bccFe': ('Fe', 8), 'fccCu': ('Cu', 11), 'fccPt': ('Pt', 10), 'fccPtso': ('Pt', 10), 'fccCuso': ('Cu', 11)}
 TOL = 5e-9
 
 
@@ -175,9 +175,10 @@ def main():
     ap.add_argument('--dense-fe', action='store_true', help='append two reciprocal Fe controls at 16^3 per switch')
     args = ap.parse_args()
     if args.materials is None:
-        args.materials = [mat for mat in ELEMENTS if args.density_order == 2 or mat != 'fccPtso']
-    if args.density_order == 4 and 'fccPtso' in args.materials:
-        ap.error('fourth order currently requires collinear scalar-relativistic spd')
+        # Keep the original default run sets. Spinor T4 is an explicit choice.
+        args.materials = ['bccFe', 'fccCu', 'fccPt']
+        if args.density_order == 2:
+            args.materials.append('fccPtso')
     if args.binary:
         args.binary = args.binary.resolve(strict=True)
         args.root.mkdir(parents=True, exist_ok=False)

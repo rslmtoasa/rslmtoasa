@@ -3,7 +3,7 @@
 submodule(self_mod) self_gasa
    use gasa_solver_mod, only: gasa_solve
    use gasa_density_mod, only: translate_powers
-   use gasa_soc_mod, only: gasa_soc_matrix, gasa_soc_radial
+   use gasa_soc_mod, only: gasa_soc_matrix, gasa_soc_multisite
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 contains
    module subroutine gasa_moments(this,iteration)
@@ -18,23 +18,26 @@ contains
       associate(lat=>this%lattice,ham=>this%hamiltonian)
          nsite=lat%nbas
          if (this%control%calctype/='B'.or.nsite<1.or.lat%nrec/=nsite.or.lat%nbulk/=0.or.lat%ntype/=nsite.or. &
-             this%control%lmax/=2.or..not.lat%pbc.or..not.(lat%b1.and.lat%b2.and.lat%b3).or. &
+             this%control%lmax/=2.or..not.lat%pbc.or..not.(lat%b1.and.lat%b2).or. &
              lat%strux_backend/='strux_lib'.or.lat%ndisp/=0.or.this%control%nsp<1.or.this%control%nsp>2) &
             error stop 'GASA expects periodic spd Bravais sites, strux_lib, nsp=1 or nonmagnetic nsp=2'
          if (this%control%recur/='chebyshev'.or.this%control%cheb_kernel/='jackson'.or.this%control%cheb_lp) &
             error stop 'GASA requires Jackson Chebyshev without prediction'
          if (this%en%fix_fermi) error stop 'GASA requires a self-consistent chemical potential'
          n=lat%n1
-         if (n<2.or.lat%n2/=n.or.lat%n3/=n.or.lat%kk/=nsite*n**3) error stop 'GASA needs an n x n x n torus'
+         if (n<2.or.lat%n2/=n.or.lat%n3/=merge(n,1,lat%b3).or.lat%kk/=nsite*n*n*lat%n3) &
+            error stop 'GASA needs an n x n x n bulk or n x n x 1 open-z layer'
+         if (.not.lat%b3.and.this%charge%madelung_backend/='generalized') &
+            error stop 'Open-z GASA requires the generalized Madelung backend'
          cc=ham%ccor_2c
          if (cc) then
             call ham%validate_ccor_inputs()
             if (.not.lat%strux_sdot_ready.or.ham%ccor_sum/='standard') error stop 'GASA requires full Sdot and standard support'
          end if
          soc=this%control%has_soc()
-         m=merge(18,9*nsite,soc)
+         m=merge(18,9,soc)*nsite
          ns=merge(1,2,soc)
-         allocate(h(m,m,n**3,ns),o(m,m,n**3,ns),raw(18*nsite,0:2),zspin(nsite),ne(nsite),eb(nsite))
+         allocate(h(m,m,n*n*lat%n3,ns),o(m,m,n*n*lat%n3,ns),raw(18*nsite,0:2),zspin(nsite),ne(nsite),eb(nsite))
          val=0
          do ia=1,nsite
             val=val+this%symbolic_atom(ia)%element%valence
@@ -43,7 +46,7 @@ contains
          if (nsite==1) then
             call single_pencil(this,n,cc,soc,h,o,maxk)
          else
-            call multisite_pencil(this,n,cc,h,o,maxk)
+            call multisite_pencil(this,n,cc,soc,h,o,maxk)
          end if
          if (cc.and.maxk<1.e-12_rp) error stop 'GASA empty combined correction'
          fourth=this%gasa_density_order==4
@@ -51,13 +54,13 @@ contains
             allocate(higher(18*nsite,3:4),extra(3,2,3,nsite))
             if (this%gasa_density_windows==4) then
                allocate(windows(18*nsite,0:4,4))
-               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,this%gasa_cuts,windows)
+               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,this%gasa_cuts,windows,lat%n3)
                call mix_windows(this,iteration,mu,windows)
             else
-               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher)
+               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,nz=lat%n3)
             end if
          else
-            call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats)
+            call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,nz=lat%n3)
          end if
          this%en%fermi=mu
          this%bands%qqv=val
@@ -265,16 +268,12 @@ contains
       logical, intent(in) :: cc,soc
       complex(rp), intent(out) :: h(:,:,:,:),o(:,:,:,:)
       real(rp), intent(out) :: maxk
-      real(rp) :: xi(2,2,2),inv(3,3),x(3)
+      real(rp) :: inv(3,3),x(3)
       integer :: s,j,k,idx(3),nbond,i1
       integer, allocatable :: cell(:,:)
       complex(rp) :: sb(9,9),sd(9,9),aa(9,9),hh(9,9),h0(9,9),o0(9,9),k2(9,9),k3(9,9)
       complex(rp) :: hs(9,9),os(9,9),so(18,18),phase
       associate(lat=>this%lattice,ham=>this%hamiltonian,atom=>this%symbolic_atom(1))
-         if (soc) then
-            if (.not.this%force_nonmagnetic(1)) error stop 'GASA SOC requires force_nonmagnetic for this prototype'
-            call gasa_soc_radial(atom%radial_ground_state,this%vzt,real(atom%element%atomic_number,rp),xi)
-         end if
          h=0
          o=0
          nbond=lat%nn(1,1)
@@ -290,7 +289,7 @@ contains
             end if
          end do
          maxk=0
-         do k=1,n**3
+         do k=1,n*n*lat%n3
             idx=[mod(k-1,n),mod((k-1)/n,n),(k-1)/(n*n)]
             sb=0
             sd=0
@@ -312,7 +311,7 @@ contains
                end if
             end do
             if (soc) then
-               call gasa_soc_matrix(aa,hh,xi,so)
+               call gasa_soc_matrix(aa,hh,this%gasa_xi(:,:,:,1),so)
                h(:,:,k,1)=h(:,:,k,1)+this%soc_scale*so
             end if
          end do
@@ -322,13 +321,14 @@ contains
    ! The periodic structure constants are in representative-neighbour order.
    ! Each row uses its own slots. The shared sbarvec cache holds only the
    ! most recently visited centre and cannot describe a multisite basis.
-   subroutine multisite_pencil(this,n,cc,h,o,maxk)
+   subroutine multisite_pencil(this,n,cc,soc,h,o,maxk)
       class(self), intent(inout) :: this
       integer, intent(in) :: n
-      logical, intent(in) :: cc
+      logical, intent(in) :: cc,soc
       complex(rp), intent(out) :: h(:,:,:,:),o(:,:,:,:)
       real(rp), intent(out) :: maxk
       complex(rp), allocatable :: sb(:,:),sd(:,:),hh(:,:),aa(:,:),h0(:,:),o0(:,:),k2(:,:),k3(:,:)
+      complex(rp), allocatable :: so(:,:)
       integer, allocatable :: cell(:,:,:),target(:,:)
       real(rp) :: inv(3,3),x(3),vshift,area,weight
       complex(rp) :: phase
@@ -340,6 +340,11 @@ contains
          if (lat%ntot/=nsite.or.lat%nrec/=nsite.or.lat%ntype/=nsite.or.lat%morton_sfc) &
             error stop 'GASA needs one ordered Bravais representative per primitive site'
          allocate(sb(m,m),sd(m,m),hh(m,m),aa(m,m),h0(m,m),o0(m,m),k2(m,m),k3(m,m))
+         if (soc) then
+            allocate(so(2*m,2*m))
+            h=0
+            o=0
+         end if
          allocate(cell(3,lat%nn_max,nsite),target(lat%nn_max,nsite))
          inv=inverse_3x3(lat%a)
          do ia=1,nsite
@@ -376,7 +381,7 @@ contains
          end if
 
          maxk=0
-         do k=1,n**3
+         do k=1,n*n*lat%n3
             idx=[mod(k-1,n),mod((k-1)/n,n),(k-1)/(n*n)]
             sb=0
             sd=0
@@ -390,11 +395,23 @@ contains
                end do
             end do
             ! Contract the full symbol, retaining all intermediate sites in K3.
-            do s=1,2
-               call ham%build_ccor_scalar(s,sb,sd,hh,aa,h0,o0,k2,k3,h(:,:,k,s),o(:,:,k,s),asa_only=.not.cc)
-               if (cc) h(:,:,k,s)=h(:,:,k,s)+vshift*(k2+k3)
+            if (soc) then
+               ! The two radial channels coincide for a forced nonmagnetic site.
+               ! Double the metric, then add the projected interaction once.
+               call ham%build_ccor_scalar(1,sb,sd,hh,aa,h0,o0,k2,k3,h(:m,:m,k,1),o(:m,:m,k,1),asa_only=.not.cc)
+               if (cc) h(:m,:m,k,1)=h(:m,:m,k,1)+vshift*(k2+k3)
                maxk=max(maxk,maxval(abs(k2+k3)))
-            end do
+               h(m+1:,m+1:,k,1)=h(:m,:m,k,1)
+               o(m+1:,m+1:,k,1)=o(:m,:m,k,1)
+               call gasa_soc_multisite(aa,hh,this%gasa_xi,so)
+               h(:,:,k,1)=h(:,:,k,1)+this%soc_scale*so
+            else
+               do s=1,2
+                  call ham%build_ccor_scalar(s,sb,sd,hh,aa,h0,o0,k2,k3,h(:,:,k,s),o(:,:,k,s),asa_only=.not.cc)
+                  if (cc) h(:,:,k,s)=h(:,:,k,s)+vshift*(k2+k3)
+                  maxk=max(maxk,maxval(abs(k2+k3)))
+               end do
+            end if
          end do
       end associate
    end subroutine multisite_pencil

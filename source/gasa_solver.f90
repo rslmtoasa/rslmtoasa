@@ -112,10 +112,10 @@ contains
       real(rp) :: even,odd
       type(gasa_plan) :: plan
       m=size(t,1)
-      nc=n**3
+      nc=size(t,3)
       d=ubound(mom,2)
       allocate(u(m,m,nc),v(m,m,nc),z(m,m,nc))
-      call conv_init(plan,m,n)
+      call conv_init(plan,m,n,nc/(n*n))
       u=0
       do i=1,m
          u(i,i,1)=1
@@ -286,9 +286,10 @@ contains
    ! For collinear cells each output column is [sites 1..N up, sites 1..N down],
    ! with nine consecutive cubic harmonics per site. Preserve the one-site
    ! coupled-spin layout and its LAPACK leading dimensions.
-   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window)
+   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window,nz)
       character(*), intent(in) :: mode
       integer, intent(in) :: n,lld
+      integer, optional, intent(in) :: nz
       real(rp), intent(in) :: target
       complex(rp), intent(in) :: h(:,:,:,:),o(:,:,:,:)
       real(rp), intent(out) :: mu,raw(:,0:),stats(8)
@@ -310,16 +311,20 @@ contains
       ns=size(h,4)
       ld=max(18,m)
       nc=n**3
+      if (present(nz)) then
+         if (nz/=n.and.nz/=1) error stop 'GASA invalid third grid dimension'
+         nc=n*n*nz
+      end if
       ncfs=2*lld+2
       rs=mode=='rs'
       if (.not.rs.and.mode/='matched'.and.mode/='k') error stop 'GASA invalid solver'
-      if (.not.((ns==2.and.m>=9.and.mod(m,9)==0).or.(ns==1.and.m==18)).or. &
+      if (.not.((ns==2.and.m>=9.and.mod(m,9)==0).or.(ns==1.and.m>=18.and.mod(m,18)==0)).or. &
           size(h,2)/=m.or.size(h,3)/=nc.or.any(shape(raw)/=[ns*m,3]).or. &
           any(shape(o)/=shape(h)).or.n<2.or.lld<2) error stop 'GASA inconsistent shape or depth'
       if (present(window).neqv.present(cuts)) error stop 'GASA needs windows and cuts together'
       if (present(window)) then
-         if (.not.present(higher).or.mode=='k'.or.ns/=2.or.any(shape(window)/=[ns*m,5,4])) &
-            error stop 'GASA windows require collinear rs or matched fourth order'
+         if (.not.present(higher).or.mode=='k'.or.any(shape(window)/=[ns*m,5,4])) &
+            error stop 'GASA windows require rs or matched fourth order'
          allocate(filters(0:ncfs-1,4))
          window=0
       end if

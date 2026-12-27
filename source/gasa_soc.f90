@@ -1,4 +1,4 @@
-! Unit B.5 spin-orbit matrix for one nonmagnetic spd site.
+! Unit B.5 spin-orbit matrix for nonmagnetic spd sites.
 ! A and B=hbar act in the native real cubic harmonic orbital frame.
 module gasa_soc_mod
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
@@ -7,7 +7,7 @@ module gasa_soc_mod
    use math_mod, only: L_x, L_y, L_z
    implicit none
    private
-   public :: gasa_soc_radial, gasa_soc_matrix
+   public :: gasa_soc_radial, gasa_soc_matrix, gasa_soc_multisite
 contains
    ! Derivatives at all knots of the not-a-knot cubic spline. The
    ! independent variable is log(r) on positive radii only.
@@ -117,4 +117,50 @@ contains
       hso(10:18,10:18)=-hso(1:9,1:9)
       hso(10:18,1:9)=conjg(transpose(hso(1:9,10:18)))
    end subroutine gasa_soc_matrix
+
+   ! Spin-major B.5 projection using the current radial integrals of every site.
+   ! The angular interaction is local to a row shell. All columns of A and B
+   ! participate, including intersite tails on either side of that shell.
+   subroutine gasa_soc_multisite(a,b,xi,hso)
+      complex(rp), intent(in) :: a(:,:),b(:,:)
+      real(rp), intent(in) :: xi(:,:,:,:)
+      complex(rp), intent(out) :: hso(:,:)
+      complex(rp), parameter :: zi=(0.0_rp,1.0_rp),one=(1.0_rp,0.0_rp),zero=(0.0_rp,0.0_rp)
+      complex(rp), allocatable :: q0(:,:),q1(:,:),block(:,:)
+      complex(rp) :: op(9,9)
+      integer :: k,l,i,j,ia,m,nsite,t
+
+      nsite=size(xi,4)
+      m=9*nsite
+      if (nsite<1.or.any(shape(xi)/=[2,2,2,nsite]).or.any(shape(a)/=[m,m]).or. &
+          any(shape(b)/=[m,m]).or.any(shape(hso)/=[2*m,2*m])) error stop 'GASA SOC: invalid multisite dimensions'
+      if (.not.allocated(L_x)) error stop 'GASA SOC: initialize native math operators first'
+      if (size(L_x,1)/=9) error stop 'GASA SOC requires spd'
+      allocate(q0(m,m),q1(m,m),block(m,m))
+      do k=1,2
+         if (k==1) then
+            op=0.5_rp*L_z
+         else
+            op=0.5_rp*(L_x-zi*L_y)
+         end if
+         q0=zero
+         q1=zero
+         do ia=1,nsite
+            t=9*(ia-1)
+            do l=1,2
+               i=l**2+1
+               j=(l+1)**2
+               associate(rows_a=>a(t+i:t+j,:),rows_b=>b(t+i:t+j,:),x=>xi(:,:,l,ia))
+                  q0(t+i:t+j,:)=matmul(op(i:j,i:j),x(1,1)*rows_a+x(1,2)*rows_b)
+                  q1(t+i:t+j,:)=matmul(op(i:j,i:j),x(2,1)*rows_a+x(2,2)*rows_b)
+               end associate
+            end do
+         end do
+         call zgemm('C','N',m,m,m,one,a,m,q0,m,zero,block,m)
+         call zgemm('C','N',m,m,m,one,b,m,q1,m,one,block,m)
+         hso(1:m,(k-1)*m+1:k*m)=block
+      end do
+      hso(m+1:,m+1:)=-hso(1:m,1:m)
+      hso(m+1:,1:m)=conjg(transpose(hso(1:m,m+1:)))
+   end subroutine gasa_soc_multisite
 end module gasa_soc_mod

@@ -35,11 +35,11 @@ Set `gasa_solver` in `&self`. Keep `use_kspace = .false.` on all three generaliz
 | matched | Generalized eigensolve with the same 402 Jackson occupation coefficients as rs, evaluated by Clenshaw at lld = 200 |
 | k | Generalized eigensolve and ordinary 300 K Fermi–Dirac occupations |
 
-All paths rebuild the scalar pencil and determine a chemical potential at fixed valence in every iteration. Switch on `ccor_2c` together with `ccor_strict`, `ccor_vmt_mode = 'surface_scalar'` and `strux_want_sdot` for the combined correction. The branch adds K₂ + K₃ to O₀ and the global scalar surface potential times K₂ + K₃ to H₀. With the correction disabled the generalized H₀, O₀ pencil remains. The Pt SOC test sets nsp = 2 and adds the projected B.5 radial SOC operator once. The other runs use nsp = 1.
+All paths rebuild the scalar pencil and determine a chemical potential at fixed valence in every iteration. Switch on `ccor_2c` together with `ccor_strict`, `ccor_vmt_mode = 'surface_scalar'` and `strux_want_sdot` for the combined correction. The branch adds K₂ + K₃ to O₀ and the global scalar surface potential times K₂ + K₃ to H₀. With the correction disabled the generalized H₀, O₀ pencil remains. The SOC tests set nsp = 2 and add the projected B.5 radial SOC operator once per electronic solve. The scalar runs use nsp = 1.
 
 The electronic projection uses symmetric orthogonalization. In reciprocal space, site-orbital weights are the squared moduli of O^(1/2) times each O-normalized eigenvector. The real-space operator is O^(-1/2) H O^(-1/2). It diagonalizes the overlap, uses translated Cholesky tests for the spectral bounds and propagates a site-local identity. The E and E² products use two additional moments. No band eigenvectors are used for recursion. The real-space action requires a periodic Fourier symbol, so these tests do not establish open-boundary performance or locality.
 
-The native mixer, bulk electrostatics, radial solver, XC, potential parameters and PL update remain in the SCF loop. For each spin and l, the native ASA closure uses the population, the centroid minus the incoming Madelung shift, and the unnormalized centered variance. This is a spectral closure. Full spatial X,Y,Z, augmented interior functions, interstitial and overlap charge reconstruction are outside this benchmark. All benchmarks run on one MPI rank. Collinear magnetism is allowed without SOC. SOC requires a forced nonmagnetic site. No HOH, U, BdG, magnetic constraints, fixed Fermi level or legacy DOS postprocessing are supported. Occupied band sums are diagnostics only. No generalized total energy is supplied.
+The native mixer, bulk electrostatics, radial solver, XC, potential parameters and PL update remain in the SCF loop. For each spin and l, the native ASA closure uses the population, the centroid minus the incoming Madelung shift, and the unnormalized centered variance. This is a spectral closure. Full spatial X,Y,Z, augmented interior functions, interstitial and overlap charge reconstruction are outside this benchmark. All benchmarks run on one MPI rank. Collinear magnetism is allowed without SOC. SOC requires all sites to be forced nonmagnetic. No HOH, U, BdG, magnetic constraints, fixed Fermi level or legacy DOS postprocessing are supported. Occupied band sums are diagnostics only. No generalized total energy is supplied.
 
 Element seeds are from revision ba6262e619ee3c96b702f1e0774e928130c71d2b. Whitespace at line ends was removed.
 
@@ -75,7 +75,7 @@ Use the existing scalar-relativistic fixtures and set the following in the exist
 /
 ```
 
-The default is 2. Order 4 is available to rs, matched and k with CCOR off or on. It requires a collinear spd cell, linear mixing with 0 < beta ≤ 1, six occupied radial channels and full-sphere radial waves. Hyperfine and multipole wave derivative outputs are unsupported. A fresh atomic seed is required because the legacy atomic namelists do not store all higher moments. The usual output namelists still contain the rematched potential parameters. They cannot resume an interrupted order-four trajectory.
+The default is 2. Order 4 is available to rs, matched and k with CCOR off or on. It requires collinear or nonmagnetic spinor spd states, linear mixing with 0 < beta ≤ 1, six occupied radial channels and full-sphere radial waves. Hyperfine and multipole wave derivative outputs are unsupported. A fresh atomic seed is required because the legacy atomic namelists do not store all higher moments. The usual output namelists still contain the rematched potential parameters. They cannot resume an interrupted order-four trajectory.
 
 For a separate fourth-order campaign and independent replay of all mixer steps, use the same build as above.
 
@@ -159,9 +159,9 @@ The audit checks the full 26-electron population, the mixer, the fourth-order mo
 
 ### Multisite equations and limits
 
-The periodic bulk cell must have one independent type per site in primitive order with nbas = ntot = nrec = ntype. Use nsp = 1, strux_lib, linear mixing and vmix = 1. Repeated elements must have distinct type symbols for their output files. Symmetry-reduced classes, Morton ordering, distortions, SOC and lower-dimensional cells are outside the multisite path. The fixture uses the generalized three-dimensional Madelung backend. The one-site conventions and defaults are retained.
+The periodic bulk cell must have one independent type per site in primitive order with nbas = ntot = nrec = ntype. Use nsp = 1 for the collinear tests, strux_lib, linear mixing and vmix = 1. Repeated elements must have distinct type symbols for their output files. Symmetry-reduced classes, Morton ordering and distortions are outside the multisite path. The fixture uses the generalized three-dimensional Madelung backend. The one-site conventions and defaults are retained.
 
-For N sites the electronic problem has two 9N × 9N spin blocks. Each site's STRUX row has its own neighbor order. For the bond i to j in cell T, use the phase exp(2πi k·T) after removing the internal basis displacement. Build H₀, O₀ and both CCOR terms on the full cell including intermediate sites in K₃. ATOMSC evaluates the surface potential in a local electrostatic reference. In the multisite path the coefficient multiplying K₂ + K₃ in H is the area-weighted mean of VRMAX(1) + VMAD. This restores the common energy zero for unequal spheres without changing the frozen scalar builder. The generalized recurrence uses a whole-cell seed in the origin cell and a single chemical potential fixed by the sum of the elemental valences. Dense cell blocks cost quadratic storage and cubic work in N at fixed torus size. This is a periodic reference implementation for small cells.
+For N sites the collinear problem has two 9N × 9N spin blocks. Each site's STRUX row has its own neighbor order. For the bond i to j in cell T, use the phase exp(2πi k·T) after removing the internal basis displacement. Build H₀, O₀ and both CCOR terms on the full cell including intermediate sites in K₃. ATOMSC evaluates the surface potential in a local electrostatic reference. In the multisite path the coefficient multiplying K₂ + K₃ in H is the area-weighted mean of VRMAX(1) + VMAD. This restores the common energy zero for unequal spheres without changing the frozen scalar builder. The generalized recurrence uses a whole-cell seed in the origin cell and a single chemical potential fixed by the sum of the elemental valences. Dense cell blocks cost quadratic storage and cubic work in N at fixed torus size. This is a periodic reference implementation for small cells.
 
 Project each shell from its own nine-orbital spin slice. For a forced nonmagnetic site, combine spin measures before forming central moments. Subtract only the incoming local VMAD from the occupied centroid. The band pass populates every site before the native PL update and mixer. Mixed occupations supply the excess electrons Δn. The electrostatic update is VMADᵢ = 2 Σⱼ Aⱼᵢ Δnⱼ + 2 Δnᵢ/Rᵢ in Ry. The driver checks this independently with an Ewald sum over the alternating B2 lattice and verifies the next incoming offset and both atomic output files. At second order, after the common seed rematch, the valence and displaced radial eigenvalue solves use 1e-13 Ry accuracy to limit noise in the finite-difference second derivative. The SCF threshold remains 5e-9. At fourth order each radial solve uses only its own mixed offset, C₃ and C₄.
 
@@ -169,7 +169,7 @@ The original convergence gate remains active. The largest site norm divided by n
 
 ### Optional four-window fourth-order reconstruction
 
-To use four windows, add the following entries to the existing `&self` block of a collinear generalized ASA input.
+To use four windows, add the following entries to the existing `&self` block of a generalized ASA input.
 
 ```fortran
     gasa_solver = 'rs'
@@ -196,3 +196,24 @@ python3 "$V/four_windows.py" runs4w --baseline
 ```
 
 The driver uses 8³ for NiAs MnTe and 12³ for B2 FeCo, bcc Fe, fcc Cu and fcc Pt. For a smaller test use `--materials bccFe --grid 8`. The driver reuses the existing charge, spin, mixer, site and electrostatic checks and verifies the window seed, every mixer update, moment translation, Hankel positivity, and matched first and last electronic solutions. The older `multiwindow/` directory contains the external frozen tests.
+
+
+## Self-consistent nonmagnetic spin–orbit coupling
+
+Use `nsp = 2` in `&control`, set `force_nonmagnetic` for every site in `&self`, and keep the default `soc_scale = 1` for physical SOC. The calculation follows a scalar-relativistic radial rematch with a projected spinor band problem at every iteration. It preserves a nonmagnetic radial potential and allows the charge to change. It does not include noncollinear magnetism or a four-component Dirac radial solver.
+
+Each accepted radial solve supplies a fresh 2 × 2 matrix of SOC integrals for p and d, including the energy derivative of the radial wave. The local potential includes the nuclear term and shares the radial energy zero. For each atom and shell the corresponding rows of A and h multiply all cell columns. Contract these rows with the radial integrals and L·σ/2, then sum over sites. Add the result once to the doubled scalar Hamiltonian. The metric contains two copies of the scalar overlap. When enabled, CCOR enters both scalar matrices. The solver uses one 18N × 18N block, with all spin-up sites followed by all spin-down sites.
+
+The spinor spectrum enters the common electron-count equation and the symmetric orthogonalization. Combine the two projected spectral measures before forming the nonmagnetic shell populations, centroids, higher moments and window moments. The mixed charge updates the Madelung potential and the radial Hartree and XC contributions. The new radial basis and integrals enter the next iteration. Setting `soc_scale = 0` retains the spinor layout as a control.
+
+The native driver accepts equal periodic grid counts n × n × n or an open-z n × n × 1 layer. For a layer specify `pbc=.true.`, `b1=.true.`, `b2=.true.`, `b3=.false.`, `n1=n2` and `n3=1` in the lattice settings. Use `madelung_backend='generalized'` in `&charge`. The two in-plane lattice vectors can have different lengths. The physical z coordinates enter the atom distances and electrostatic problem. There is no z image in the electronic transform. Use an even total site count with the existing Bravais builder and check that all retained translations fit the chosen torus.
+
+To compare independently converged real-space and matched fourth-order spinor calculations, use fresh output directories and the build environment above.
+
+~~~bash
+V=tests/validation/gasa18
+python3 "$V/four_windows.py" spinor-elements --binary build-gasa/bin/rslmto.x --materials fccCuso fccPtso --grid 12
+python3 "$V/four_windows.py" spinor-pair --binary build-gasa/bin/rslmto.x --materials CuPtso --grid 4
+~~~
+
+Omit the binary argument to audit stored histories. The spinor cases are opt-in. The standard tests in `check.sh` also compare a two-site SOC operator with an independent projection, permute sites, check the one-site limit and compare four-window feedback from both solvers on a two-site layer with complex spin mixing. Run both Fourier backends for the layer check. The standalone SCF driver uses the ordinary linear mixer. The separate monolayer validation uses an external safeguarded Pulay step.

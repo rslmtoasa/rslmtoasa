@@ -3,7 +3,7 @@ program test_gasa_soc
    use precision_mod, only: rp
    use radial_ground_state_mod, only: radial_ground_state
    use math_mod, only: L_x,L_y,L_z,init_math_operators
-   use gasa_soc_mod, only: gasa_soc_radial,gasa_soc_matrix
+   use gasa_soc_mod, only: gasa_soc_radial,gasa_soc_matrix,gasa_soc_multisite
    implicit none
    integer, parameter :: n=151
    real(rp), parameter :: z=78.0_rp,c2=274.074_rp**2
@@ -75,4 +75,57 @@ program test_gasa_soc
    if (maxval(abs(want-h))>1.e-11_rp) error stop 'SOC projection'
    if (maxval(abs(h-conjg(transpose(h))))>1.e-11_rp) error stop 'SOC Hermiticity'
    print *, 'SOC radial and projected errors',maxval(abs(xi-exact)),maxval(abs(h-want))
+   call check_multisite()
+contains
+   subroutine check_multisite()
+      complex(rp) :: aa(18,18),bb(18,18),one(18,18),so(36,36),expected(36,36),swapped(36,36)
+      complex(rp) :: coeff(36,36),q(36,36)
+      real(rp) :: x(2,2,2,2),err
+      integer :: site,first,last,s,row,col,perm(18),spin_perm(36),k
+
+      x(:,:,:,1)=xi
+      x(:,:,1,2)=3*xi(:,:,1)
+      x(:,:,2,2)=xi(:,:,2)/2
+      call gasa_soc_multisite(a,b,x(:,:,:,1:1),one)
+      if (.not.(maxval(abs(h-one))<1.e-11_rp)) error stop 'SOC one-site reduction'
+      aa(:9,:9)=a
+      aa(10:,10:)=transpose(a)
+      aa(:9,10:)=zi*b/2
+      aa(10:,:9)=-zi*b/3
+      bb(:9,:9)=b
+      bb(10:,10:)=transpose(b)
+      bb(:9,10:)=zi*a/3
+      bb(10:,:9)=conjg(transpose(bb(:9,10:)))
+      call gasa_soc_multisite(aa,bb,x,so)
+
+      ! Project each full 36-component radial-spin operator independently.
+      expected=0
+      do site=1,2
+         first=9*(site-1)+1
+         last=first+8
+         coeff=0
+         do s=0,1
+            row=9*s+1
+            col=18*s+1
+            coeff(row:row+8,col:col+17)=aa(first:last,:)
+            coeff(row+18:row+26,col:col+17)=bb(first:last,:)
+         end do
+         q=ref
+         if (site==2) then
+            do row=1,36,9
+               q(row+1:row+3,:)=3*ref(row+1:row+3,:)
+               q(row+4:row+8,:)=ref(row+4:row+8,:)/2
+            end do
+         end if
+         expected=expected+matmul(conjg(transpose(coeff)),matmul(q,coeff))
+      end do
+      err=maxval(abs(so-expected))
+      if (.not.(err<1.e-11_rp)) error stop 'SOC two-site projection'
+
+      perm=[(k,k=10,18),(k,k=1,9)]
+      spin_perm=[perm,perm+18]
+      call gasa_soc_multisite(aa(perm,perm),bb(perm,perm),x(:,:,:,2:1:-1),swapped)
+      if (.not.(maxval(abs(swapped-so(spin_perm,spin_perm)))<1.e-11_rp)) error stop 'SOC site permutation'
+      print *, 'SOC two-site projected error',err
+   end subroutine check_multisite
 end program test_gasa_soc

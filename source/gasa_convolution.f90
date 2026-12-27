@@ -1,4 +1,4 @@
-! Periodic real-space block action on a cubic torus.  Batch the m*m channels.
+! Periodic real-space block action on a bulk or open-z torus.  Batch the m*m channels.
 ! Cell indices are 1 + ix + n*(iy + n*iz), with ix,iy,iz starting at zero.
 module gasa_convolution_mod
    use precision_mod, only: rp
@@ -44,9 +44,10 @@ module gasa_convolution_mod
    end interface
 #endif
 contains
-   subroutine conv_init(plan,m,n)
+   subroutine conv_init(plan,m,n,nz)
       type(gasa_plan), intent(inout), target :: plan
       integer, intent(in) :: m,n
+      integer, optional, intent(in) :: nz
 #ifdef USE_GASA_FFTW
       integer(c_int) :: dims(3),batch
       type(c_ptr) :: a,b
@@ -59,10 +60,14 @@ contains
       plan%m = m
       plan%n = n
       plan%nc = n**3
+      if (present(nz)) then
+         if (nz/=n.and.nz/=1) error stop 'GASA invalid convolution depth'
+         plan%nc=n*n*nz
+      end if
       allocate(plan%a(m,m,plan%nc), plan%b(m,m,plan%nc))
 #ifdef USE_GASA_FFTW
       if (rp/=c_double) error stop "gasa: FFTW requires double precision"
-      dims = n
+      dims = [plan%nc/(n*n),n,n]
       batch = m*m
       a = c_loc(plan%a)
       b = c_loc(plan%b)
@@ -106,9 +111,14 @@ contains
 #else
       n = plan%n
       q = m*m
-      call axis_dft('N',n,q,n*n,plan%w,x,plan%a)
-      call axis_dft('N',n,q*n,n,plan%w,plan%a,plan%b)
-      call axis_dft('N',n,q*n*n,1,plan%w,plan%b,plan%a)
+      if (plan%nc==n*n) then
+         call axis_dft('N',n,q,n,plan%w,x,plan%b)
+         call axis_dft('N',n,q*n,1,plan%w,plan%b,plan%a)
+      else
+         call axis_dft('N',n,q,n*n,plan%w,x,plan%a)
+         call axis_dft('N',n,q*n,n,plan%w,plan%a,plan%b)
+         call axis_dft('N',n,q*n*n,1,plan%w,plan%b,plan%a)
+      end if
 #endif
       ! Combine inverse normalization with each block multiply.
       do j=1,plan%nc
@@ -118,9 +128,14 @@ contains
       call execute(plan%backward,b,b)
       y = plan%b
 #else
-      call axis_dft('C',n,q,n*n,plan%w,plan%b,plan%a)
-      call axis_dft('C',n,q*n,n,plan%w,plan%a,plan%b)
-      call axis_dft('C',n,q*n*n,1,plan%w,plan%b,y)
+      if (plan%nc==n*n) then
+         call axis_dft('C',n,q,n,plan%w,plan%b,plan%a)
+         call axis_dft('C',n,q*n,1,plan%w,plan%a,y)
+      else
+         call axis_dft('C',n,q,n*n,plan%w,plan%b,plan%a)
+         call axis_dft('C',n,q*n,n,plan%w,plan%a,plan%b)
+         call axis_dft('C',n,q*n*n,1,plan%w,plan%b,y)
+      end if
 #endif
    end subroutine
 

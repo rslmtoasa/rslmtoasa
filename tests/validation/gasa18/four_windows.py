@@ -11,13 +11,16 @@ from multisite import scalar, peak
 
 
 SYSTEMS = ('MnTe', 'FeCo', 'bccFe', 'fccCu', 'fccPt')
+SOC_SYSTEMS = ('fccCuso', 'fccPtso', 'CuPtso')
 
 
 def inputs(system, n, solver, cc, windows=4):
     if system == 'MnTe':
         files = mnte.inputs('runs', n, 4, solver, cc)
-    elif system == 'FeCo':
-        files = multisite.inputs('runs', n, solver, cc, 4, True)
+    elif system in ('FeCo', 'CuPtso'):
+        files = multisite.inputs('runs', n, solver, cc, 4, system == 'FeCo')
+        if system == 'CuPtso':
+            files['input.nml'] = files['input.nml'].replace('nsp = 1', 'nsp = 2')
     else:
         files = run.inputs(system, n, solver, cc, 4)
     if windows == 4:
@@ -42,10 +45,10 @@ def replay(d, names):
     old, new, mixed = np.split(w[:, 12:], 3, axis=1)
     # Reconstruct the neutral symmetric seed independently of the iteration log.
     seed = np.stack([run.packed(d/(name+'.nml')) for name in names])
-    # Mirror the input spin projection used by the one-site fixture.
-    constrained = ns == 1 and 'force_nonmagnetic(1) = .true.' in (d/'input.nml').read_text()
+    # The nonmagnetic fixtures constrain every site before the first pass.
+    constrained = all(name in ('Cu', 'Pt') for name in names)
     if constrained:
-        seed = np.repeat(seed.reshape(1, 3, 2, 3).mean(axis=2, keepdims=True), 2, axis=2).reshape(1, 18)
+        seed = np.repeat(seed.reshape(ns, 3, 2, 3).mean(axis=2, keepdims=True), 2, axis=2).reshape(ns, 18)
     pop, std = seed[:, :6], np.sqrt(seed[:, 6:12]/seed[:, :6])
     start = np.zeros((ns, 6, 4, 5))
     for offset in (-std, std):
@@ -89,14 +92,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--binary', type=Path)
-    parser.add_argument('--materials', choices=SYSTEMS, nargs='+', default=SYSTEMS)
+    parser.add_argument('--materials', choices=SYSTEMS + SOC_SYSTEMS, nargs='+', default=SYSTEMS)
     parser.add_argument('--grid', type=int, help='Override 8 for MnTe or 12 for the others')
     parser.add_argument('--baseline', action='store_true', help='Also run a single-window rs control')
     args = parser.parse_args()
     rows = []
     for system in args.materials:
         n = args.grid or (8 if system == 'MnTe' else 12)
-        names = mnte.NAMES if system == 'MnTe' else (('Fe','Co') if system == 'FeCo' else (run.ELEMENTS[system][0],))
+        if system == 'MnTe':
+            names = mnte.NAMES
+        elif system in ('FeCo', 'CuPtso'):
+            names = multisite.site_labels('runs', system == 'FeCo')
+        else:
+            names = (run.ELEMENTS[system][0],)
         for cc in ('no', 'cc'):
             pair, data = {}, {}
             cases = [(4, 'rs'), (4, 'matched')]
@@ -110,15 +118,15 @@ def main():
                 key = ('runs', n, 4, mode, cc)
                 if system == 'MnTe':
                     r = mnte.audit(d, key, files)
-                elif system == 'FeCo':
-                    r = multisite.audit(d, *key, files, True)
+                elif system in ('FeCo', 'CuPtso'):
+                    r = multisite.audit(d, *key, files, system == 'FeCo')
                 else:
                     r = run.audit(d, system, n, mode, cc, files)
                 if count == 4:
                     data[mode] = r
                     row, pair[mode] = replay(d, names)
                     rows.append(row)
-            if system in ('MnTe', 'FeCo'):
+            if system in ('MnTe', 'FeCo', 'CuPtso'):
                 api = mnte if system == 'MnTe' else multisite
                 api.compare(data['rs'], data['matched'], 'solver', True)
             else:
