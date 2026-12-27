@@ -317,8 +317,9 @@ module self_mod
       logical :: cold
       character(len=16) :: gasa_solver = 'off'
       integer :: gasa_density_order = 2
-      ! One-site only. Centroid offset from E_nu (Ry), unnormalized central M3 and M4.
-      real(rp) :: gasa_extra(3,2,3) = 0.0_rp
+      ! Centroid offset and central moments C3, C4 per shell, spin and independent site.
+      real(rp), allocatable :: gasa_extra(:,:,:,:)
+      real(rp) :: gasa_site_residual = 0.0_rp
       real(rp) :: gasa_residual = 0.0_rp
       logical :: gasa_ready = .false.
       integer :: gasa_passes = 0
@@ -2098,12 +2099,25 @@ contains
       call this%initialize_fixed_u_trace()
       this%gasa_ready = .false.
       this%gasa_passes = 0
+      this%gasa_site_residual = 0
+      this%gasa_residual = 0
+      if (allocated(this%gasa_extra)) deallocate(this%gasa_extra)
+      if (this%gasa_solver /= 'off' .and. this%lattice%nbas > 1) then
+         if (this%control%nsp /= 1 .or. this%control%has_soc() .or. this%control%calctype /= 'B' .or. &
+             this%lattice%nbas /= this%lattice%nrec .or. this%lattice%ntype /= this%lattice%nbas .or. &
+             this%lattice%nbulk /= 0 .or. this%lattice%ntot /= this%lattice%nbas) &
+            error stop 'Multisite GASA needs one independent collinear bulk type per site'
+         if (this%mix%mixtype /= 'linear' .or. .not.(this%mix%beta > 0 .and. this%mix%beta <= 1)) &
+            error stop 'Multisite GASA requires linear mixing with 0 < beta <= 1'
+         if (this%charge%vmix /= 1.0_rp) error stop 'Multisite GASA updates VMAD from mixed charges, use vmix=1'
+      end if
       if (this%gasa_density_order == 4) then
          if (this%mix%mixtype /= 'linear' .or. .not. (this%mix%beta > 0 .and. this%mix%beta <= 1)) &
             error stop 'GASA4 needs linear mixing with 0 < beta <= 1'
          if (.not. this%control%fresh_start) error stop 'GASA4 requires fresh_start for a second-order atomic seed'
          if (this%control%nsp /= 1 .or. this%control%hyperfine .or. this%control%lmax /= 2) &
             error stop 'GASA4 requires collinear spd without hyperfine'
+         allocate(this%gasa_extra(3,2,3,this%lattice%nrec),source=0.0_rp)
       end if
       if (this%gasa_solver /= 'off' .and. this%fixed_u_trace_enabled) &
          call g_logger%fatal('Fixed U tracing is unavailable for GASA.', __FILE__, __LINE__)
@@ -2942,7 +2956,15 @@ contains
          end if
          write(newunit,'(a,es24.15)') 'Fermi energy (Ry) = ',this%en%fermi
          write(newunit,'(a,es24.15)') 'Occupied band sum (Ry) = ',this%bands%eband
-         write(newunit,'(a,es24.15)') 'Spin moment z (muB) = ',this%symbolic_atom(1)%potential%mom0(3)
+         write(newunit,'(a,es24.15)') 'Spin moment z (muB) = ',sum([(this%symbolic_atom(ia)%potential%mom0(3),ia=1,this%lattice%nrec)])
+         if (this%lattice%nrec>1) then
+            write(newunit,'(a,es24.15)') 'Largest site residual = ',this%gasa_site_residual
+            write(newunit,'(a)') 'Site, mixed electron excess (e), VMAD (Ry), spin (muB)'
+            do ia=1,this%lattice%nrec
+               write(newunit,'(i6,3(1x,es25.16e3))') ia,this%charge%dq(ia),this%symbolic_atom(ia)%potential%vmad, &
+                  this%symbolic_atom(ia)%potential%mom0(3)
+            end do
+         end if
          write(newunit,'(a)') 'See gasa.dat for all unmixed electronic moments and numerical checks.'
          close(newunit)
          return
@@ -3105,6 +3127,7 @@ contains
       logical :: l
 
       l = delta_en < this%conv_thr
+      if (this%gasa_solver /= 'off' .and. this%lattice%nbas>1) l = l .and. this%gasa_site_residual < this%conv_thr
       if (this%gasa_density_order == 4) l = l .and. this%gasa_ready .and. this%gasa_residual < this%conv_thr
       if (this%fixed_u_residual_active) l = l .and. this%fixed_u_residual_converged
       if (this%control%constraints_enable) then
@@ -3236,7 +3259,7 @@ contains
 
       if (rank == 0) call g_logger%info(atom%element%symbol, __FILE__, __LINE__)
 
-      call this%atomsc(atom, v, rofi, "RHO")
+      call this%atomsc(atom, v, rofi, "RHO", isite)
 
       this%VZT(1, 1) = this%VZT(2, 1)
       this%VZT(1, 2) = this%VZT(2, 2)
@@ -3274,7 +3297,8 @@ contains
       end if
    end function lmtst
 
-   subroutine atomsc(this, atom, v, rofi, job)
+   subroutine atomsc(this, atom, v, rofi, job, isite)
+      integer, optional, intent(in) :: isite
       class(self), intent(inout) :: this
       class(symbolic_atom), intent(inout) :: atom
       type(xc) :: xc_obj
@@ -3469,7 +3493,7 @@ contains
          write (6, 10005)
       end if
       if (JOB == "POT") then
-         call this%newrho(atom, atom%element%atomic_number, lmax, atom%a, b, nr, rofi, v, rho_in, atom%potential%pl, atom%potential%ql, SEC, SEV, EC, EV, TOLRSQ, n_radial_spin_channels, 0)
+         call this%newrho(atom, atom%element%atomic_number, lmax, atom%a, b, nr, rofi, v, rho_in, atom%potential%pl, atom%potential%ql, SEC, SEV, EC, EV, TOLRSQ, n_radial_spin_channels, 0, isite=isite)
       elseif (JOB /= "RHO") then
          stop "*** ATOMSC EXPECTS JOB=RHO OR JOB=POT"
       end if
@@ -3523,7 +3547,7 @@ contains
                                                         atom%potential%ql, EC_SEED, ncore, TL, VHRMAX, B_fsm, &
                                                         xc_obj%txc, this%lattice%control%hyperfine)
          end if
-         call this%NEWRHO(atom, atom%element%atomic_number, lmax, atom%a, b, nr, rofi, v, rho, atom%potential%PL, atom%potential%QL, SEC, SEV, EC, EV, TL, n_radial_spin_channels, IPR1)
+         call this%NEWRHO(atom, atom%element%atomic_number, lmax, atom%a, b, nr, rofi, v, rho, atom%potential%PL, atom%potential%QL, SEC, SEV, EC, EV, TL, n_radial_spin_channels, IPR1, isite=isite)
          if (atom%force_nonmagnetic) call average_spin_channels(rho)
          if (this%fixed_u_trace_capture_radial_state) then
             call this%write_fixed_u_radial_replay_output(rho, SEC, SEV)
@@ -3702,7 +3726,7 @@ contains
    end function FTYPE
 
    subroutine NEWRHO(this, atom, Z, LMAX, A, B, NR, rofi, V, RHO, PL, QL, SUMEC, SUMEV, EC, EV, TOL, NSP, IPR, &
-                    RHO_D_SHELL)
+                    RHO_D_SHELL, isite)
       !  MAKES SPHERICAL CHARGE DENSITY FOR A GIVEN POTENTIAL.
       use gasa_density_mod, only: gasa_density4
       !  RHO IS DETERMINED BY BOUNDARY CONDITIONS PL AND MOMENTS QL.
@@ -3726,6 +3750,7 @@ contains
       class(self), intent(inout) :: this
       class(symbolic_atom), intent(inout) :: atom
       integer, intent(in) :: IPR, LMAX, NR, NSP
+      integer, optional, intent(in) :: isite
       real(rp), intent(in) :: A, B, TOL, Z
       real(rp), dimension(*), intent(inout) :: EC, EV
       real(rp), dimension(NR), intent(in) :: rofi
@@ -3775,6 +3800,8 @@ contains
       trace_radial = this%fixed_u_trace_capture_radial_state .and. this%fixed_u_trace_enabled .and. rank == 0
       fourth = this%gasa_density_order == 4 .and. this%gasa_ready
       if (fourth) then
+         if (.not.present(isite)) error stop 'GASA4 requires a radial site index'
+         if (isite<1 .or. isite>size(this%gasa_extra,4)) error stop 'GASA4 invalid radial site'
          if (lmax /= 2 .or. nsp /= 2 .or. any(ql(1,:,:) < 1.e-5_rp)) &
             error stop 'GASA4 needs six occupied radial channels'
          if (this%rad_slot > 0) error stop 'GASA4 does not supply multipole wave derivatives'
@@ -3799,6 +3826,12 @@ contains
       EB1 = -50.d0
       EB2 = 50.d0
       TOLVAL = 1.d-12
+      ! In multisite second-order feedback the PHDFSR second derivative
+      ! amplifies errors of the displaced radial solves into charge transfer.
+      ! Preserve the common atomic seed and the existing one-site path.
+      if (this%gasa_ready .and. .not.fourth) then
+         if (this%lattice%nrec > 1) TOLVAL = 1.d-13
+      end if
       C = 274.074d0
       RMAX = rofi(NR)
       FREE = (RMAX > 9.99d0)
@@ -3884,9 +3917,9 @@ contains
                   ! The band moments refer to the input linearization energy.
                   ! Hold their offsets fixed while rematching the radial basis.
                   enu4(lp1,isp) = eval
-                  dc = this%gasa_extra(lp1,isp,1)
-                  c3 = this%gasa_extra(lp1,isp,2)
-                  c4 = this%gasa_extra(lp1,isp,3)
+                  dc = this%gasa_extra(lp1,isp,1,isite)
+                  c3 = this%gasa_extra(lp1,isp,2,isite)
+                  c4 = this%gasa_extra(lp1,isp,3,isite)
                   q1 = dc*q0
                   mom4(:,lp1,isp) = [q0, q1, q2 + dc*q1, c3 + dc*(3*q2 + dc*q1), &
                                      c4 + dc*(4*c3 + dc*(6*q2 + dc*q1))]

@@ -1,4 +1,4 @@
-! Complex periodic generalized pencil, both collinear and coupled-spin layouts.
+! Complex periodic pencils for one spinor site and one to three collinear sites.
 program test_solver
    use precision_mod, only: rp
    use gasa_solver_mod, only: gasa_solve
@@ -6,14 +6,20 @@ program test_solver
    integer,parameter :: n=3, nc=n**3, lld=200
    complex(rp),allocatable :: h(:,:,:,:),o(:,:,:,:)
    complex(rp) :: phase
-   integer :: m,ns,k,i,s
-   real(rp) :: mu,mu1,x(18,0:2),y(18,0:2),st(8),err
-   real(rp) :: hx(18,3:4),hy(18,3:4)
+   integer,parameter :: widths(*)=[9,18,18,27], spins(*)=[2,1,2,2]
+   integer :: layout,m,ns,k,i,s,nt
+   integer,allocatable :: perm(:),rows(:)
+   real(rp) :: mu,mu1,st(8),err,target
+   real(rp),allocatable :: x(:,:),y(:,:),hx(:,:),hy(:,:)
    real(rp),parameter :: shift=0.25_rp
    character(20) :: arg
    call get_command_argument(1,arg)
-   do m=9,18,9
-      ns=18/m
+   do layout=1,size(widths)
+      m=widths(layout)
+      ns=spins(layout)
+      nt=m*ns
+      target=merge(8.0_rp,real(10*(nt/18),rp),nt==18)
+      allocate(x(nt,0:2),y(nt,0:2),hx(nt,3:4),hy(nt,3:4))
       allocate(h(m,m,nc,ns),o(m,m,nc,ns))
       h=0
       o=0
@@ -33,34 +39,46 @@ program test_solver
       end do
       if (arg=='bad_metric') o(1,1,1,1)=-1.0_rp
       if (arg=='bad_h') h(1,2,1,1)=1.0_rp
-      call gasa_solve('rs',n,lld,8.0_rp,h,o,mu,x,st)
-      call gasa_solve('matched',n,lld,8.0_rp,h,o,mu1,y,st)
+      call gasa_solve('rs',n,lld,target,h,o,mu,x,st)
+      call gasa_solve('matched',n,lld,target,h,o,mu1,y,st)
       err=max(maxval(abs(x-y)),abs(mu-mu1))
       if (.not.(err<1.e-11_rp)) error stop 'RS recurrence vs generalized Clenshaw'
-      print *, 'block size, maximum matched discrepancy',m,err
-      call gasa_solve('rs',n,lld,8.0_rp,h,o,mu1,y,st,hx)
+      print *, 'block size, spins, maximum matched discrepancy',m,ns,err
+      call gasa_solve('rs',n,lld,target,h,o,mu1,y,st,hx)
       if (any(x/=y).or.mu/=mu1) error stop 'extra products changed RS occupation or lower moments'
-      call gasa_solve('matched',n,lld,8.0_rp,h,o,mu1,y,st,hy)
+      call gasa_solve('matched',n,lld,target,h,o,mu1,y,st,hy)
       err=max(maxval(abs(hx-hy)),maxval(abs(x-y)),abs(mu-mu1))
       if (.not.(err<1.e-11_rp)) error stop 'RS fourth-order products vs generalized Clenshaw'
-      print *, 'block size, maximum through fourth order',m,err
-      call gasa_solve('k',n,lld,8.0_rp,h,o,mu1,y,st,hy)
+      print *, 'block size, spins, maximum through fourth order',m,ns,err
+      if (nt>18) then
+         ! Exchange spin blocks and cycle the site labels. Every local moment
+         ! must follow its orbital while the common chemical potential stays put.
+         allocate(perm(m),rows(nt))
+         perm=[(mod(i-1+9,m)+1,i=1,m)]
+         rows=[perm+m,perm]
+         call gasa_solve('rs',n,lld,target,h(perm,perm,:,2:1:-1),o(perm,perm,:,2:1:-1),mu1,y,st,hy)
+         err=max(maxval(abs(hx(rows,:)-hy)),maxval(abs(x(rows,:)-y)),abs(mu-mu1))
+         if (.not.(err<1.e-11_rp)) error stop 'multisite orbital ordering'
+         print *, 'block size, spins, maximum permutation discrepancy',m,ns,err
+         deallocate(perm,rows)
+      end if
+      call gasa_solve('k',n,lld,target,h,o,mu1,y,st,hy)
       ! Shift the zero of energy in a nonorthogonal basis, H -> H + c O.
       h=h+shift*o
-      call gasa_solve('k',n,lld,8.0_rp,h,o,mu,x,st,hx)
+      call gasa_solve('k',n,lld,target,h,o,mu,x,st,hx)
       err=max(abs(mu-mu1-shift),maxval(abs(x(:,0)-y(:,0))), &
          maxval(abs(x(:,1)-y(:,1)-shift*y(:,0))), &
          maxval(abs(x(:,2)-y(:,2)-2*shift*y(:,1)-shift**2*y(:,0))), &
          maxval(abs(hx(:,3)-hy(:,3)-3*shift*y(:,2)-3*shift**2*y(:,1)-shift**3*y(:,0))), &
          maxval(abs(hx(:,4)-hy(:,4)-4*shift*hy(:,3)-6*shift**2*y(:,2)-4*shift**3*y(:,1)-shift**4*y(:,0))))
       if (.not.(err<1.e-11_rp)) error stop 'generalized energy gauge'
-      print *, 'block size, maximum gauge discrepancy',m,err
+      print *, 'block size, spins, maximum gauge discrepancy',m,ns,err
       ! At short depth the last two Chebyshev coefficients have visible
       ! weight. This catches truncation of the extra product moments.
-      call gasa_solve('rs',n,2,8.0_rp,h,o,mu,x,st,hx)
-      call gasa_solve('matched',n,2,8.0_rp,h,o,mu1,y,st,hy)
+      call gasa_solve('rs',n,2,target,h,o,mu,x,st,hx)
+      call gasa_solve('matched',n,2,target,h,o,mu1,y,st,hy)
       err=max(maxval(abs(hx-hy)),maxval(abs(x-y)),abs(mu-mu1))
       if (.not.(err<1.e-11_rp)) error stop 'shifted low-depth fourth-order products'
-      deallocate(h,o)
+      deallocate(h,o,x,y,hx,hy)
    end do
 end program

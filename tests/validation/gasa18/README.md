@@ -1,6 +1,6 @@
-# Periodic one-site generalized ASA SCF
+# Periodic generalized ASA SCF
 
-This opt-in native benchmark uses nine cubic s, p and d harmonics for each of two spin projections. The collinear implementation processes two independent 9 × 9 blocks. The nonmagnetic spin–orbit case couples all 18 components. The SCF state consists of six channel populations, six centered second moments and six PL values. Its length happens to equal the basis size.
+This opt-in native benchmark uses nine cubic s, p and d harmonics for each of two spin projections. The collinear implementation processes two independent 9 × 9 blocks. The nonmagnetic spin–orbit case couples all 18 components. Each independent site contributes six channel populations, six centered second moments and six PL values. The 18 entries per site happen to equal the spin-orbital basis size. See [Multisite charge transfer](#multisite-charge-transfer) for the two-species test.
 
 ## Reproduction
 
@@ -22,7 +22,7 @@ python3 "$V/run.py" runs --verify-only --grid 8 12 --dense-fe
 
 Adjust FFTW_LIB to the local shared library, or omit it and disable USE_GASA_FFTW. The standalone tests check cyclic convolution against direct summation, generalized Chebyshev against diagonalization for both layouts, energy-zero covariance, rejection of indefinite O and non-Hermitian H, and the radial and angular SOC contractions. Two expected ERROR STOP messages appear per backend. The Python driver requires NumPy. It creates a new output directory, refuses to overwrite it and runs every solver from a fresh atomic seed. Verification only rewrites summary.csv and comparison.csv. For a smaller run use `--grid 8 --materials bccFe` in both Python commands.
 
-## Input and scope
+## One-site input and scope
 
 Use `pre_processing = 'bravais'`, `calctype = 'B'`, all periodic axes, one spd site, fitted strux_lib and a cubic repetition count n1 = n2 = n3. The implementation takes its unshifted, equal-weight Fourier grid from the periodic cell dimensions. It does not use the legacy reciprocal grid, smearing options or DOS integration window. Temperature is fixed at 300 K. The benchmark uses a 4 Å pair cutoff, an 8 Å screening solve, Barth–Hedin XC, lld = 200, linear beta = 0.45 and conv_thr = 5e-9. The supplied real-space inputs can be run directly from individual copies of their directories.
 
@@ -39,7 +39,7 @@ All paths rebuild the scalar pencil and determine a chemical potential at fixed 
 
 The electronic projection uses symmetric orthogonalization. In reciprocal space, site-orbital weights are the squared moduli of O^(1/2) times each O-normalized eigenvector. The real-space operator is O^(-1/2) H O^(-1/2). It diagonalizes the overlap, uses translated Cholesky tests for the spectral bounds and propagates a site-local identity. The E and E² products use two additional moments. No band eigenvectors are used for recursion. The real-space action requires a periodic Fourier symbol, so these tests do not establish open-boundary performance or locality.
 
-The native mixer, bulk electrostatics, radial solver, XC, potential parameters and PL update remain in the SCF loop. For each spin and l, the native ASA closure uses the population, the centroid minus the incoming Madelung shift, and the unnormalized centered variance. This is a spectral closure. Full spatial X,Y,Z, augmented interior functions, interstitial and overlap charge reconstruction are outside this benchmark. Only one-site calculations on one MPI rank are supported. Collinear magnetism is allowed without SOC. SOC requires a forced nonmagnetic site. No HOH, U, BdG, magnetic constraints, fixed Fermi level or legacy DOS postprocessing are supported. Occupied band sums are diagnostics only. No generalized total energy is supplied.
+The native mixer, bulk electrostatics, radial solver, XC, potential parameters and PL update remain in the SCF loop. For each spin and l, the native ASA closure uses the population, the centroid minus the incoming Madelung shift, and the unnormalized centered variance. This is a spectral closure. Full spatial X,Y,Z, augmented interior functions, interstitial and overlap charge reconstruction are outside this benchmark. All benchmarks run on one MPI rank. Collinear magnetism is allowed without SOC. SOC requires a forced nonmagnetic site. No HOH, U, BdG, magnetic constraints, fixed Fermi level or legacy DOS postprocessing are supported. Occupied band sums are diagnostics only. No generalized total energy is supplied.
 
 Element seeds are from revision ba6262e619ee3c96b702f1e0774e928130c71d2b. Whitespace at line ends was removed.
 
@@ -75,7 +75,7 @@ Use the existing scalar-relativistic fixtures and set the following in the exist
 /
 ```
 
-The default is 2. Order 4 is available to rs, matched and k with CCOR off or on. It requires the one-site collinear spd benchmark, linear mixing with 0 < beta ≤ 1, six occupied radial channels and full-sphere radial waves. Hyperfine and multipole wave derivative outputs are unsupported. A fresh atomic seed is required because the legacy atomic namelists do not store all higher moments. The usual output namelists still contain the rematched potential parameters. They cannot resume an interrupted order-four trajectory.
+The default is 2. Order 4 is available to rs, matched and k with CCOR off or on. It requires a collinear spd cell, linear mixing with 0 < beta ≤ 1, six occupied radial channels and full-sphere radial waves. Hyperfine and multipole wave derivative outputs are unsupported. A fresh atomic seed is required because the legacy atomic namelists do not store all higher moments. The usual output namelists still contain the rematched potential parameters. They cannot resume an interrupted order-four trajectory.
 
 For a separate fourth-order campaign and independent replay of all mixer steps, use the same build as above.
 
@@ -110,3 +110,29 @@ The kernel integrates both regular scalar-relativistic components through fourth
 ### Audit
 
 The original gasa.dat format is unchanged. Order 4 additionally writes gasa4.dat with iteration, extra residual, 18 input values, 18 outgoing values and 18 mixed values. Each group has six offsets (Ry), six C3 (e Ry³) and six C4 (e Ry⁴) in the same shell and spin order as gasa.dat. Both the native and extra Euclidean residuals divided by nine must fall below conv_thr. The report records both residuals and the number of fourth-order radial passes, excluding the initial seed rematch. The Python driver checks both histories, the centered moment inequality, agreement of real-space and matched reciprocal endpoints and both output namelists.
+
+## Multisite charge transfer
+
+For a simple chemically ordered test, run the same executable with `b2CuPt/input.nml`, `fccCu/Cu.nml` and `fccPt/Pt.nml` in a fresh directory. The B2 preset generates the two primitive positions. This is an ideal test structure. Its cubic lattice parameter 2.99760797767940 Å preserves the sum of the two input sphere volumes. Both sites have equal spin populations by constraint. The cell has 21 valence electrons. A positive electron excess means an increase in the site's projected occupation relative to its elemental seed. These Löwdin populations in a symmetric orthogonal basis depend on the chosen basis and sphere partition.
+
+### Reproduction
+
+Use the CPU build above and a new directory for the run. The two commands run the validation then replay it without launching new SCF calculations. Omit `--dense` from both commands to skip the two 16³ reciprocal methods.
+
+```bash
+V=tests/validation/gasa18
+python3 "$V/multisite.py" cupt --binary build-gasa/bin/rslmto.x --dense
+python3 "$V/multisite.py" cupt --verify-only --dense
+```
+
+For both density orders with CCOR off and on, the driver runs rs, matched and k from the same seeds at 8³ and 12³. It exchanges Cu and Pt in the 8³ matched calculation and repeats the calculation with identical Cu sites, preserving two independent labels. A separate 8³ Fermi–Dirac test adds 0.125 Ry to the seed site potentials. The first band spectrum and chemical potential must translate together, leaving local occupations and centers unchanged. The native Madelung update then restores the self-consistent electrostatic reference.
+
+### Multisite equations and limits
+
+The periodic bulk cell must have one independent type per site in primitive order with nbas = ntot = nrec = ntype. Use nsp = 1, strux_lib, linear mixing and vmix = 1. Repeated elements must have distinct type symbols for their output files. Symmetry-reduced classes, Morton ordering, distortions, SOC and lower-dimensional cells are outside the multisite path. The fixture uses the generalized three-dimensional Madelung backend. The one-site conventions and defaults are retained.
+
+For N sites the electronic problem has two 9N × 9N spin blocks. Each site's STRUX row has its own neighbor order. For the bond i to j in cell T, use the phase exp(2πi k·T) after removing the internal basis displacement. Build H₀, O₀ and both CCOR terms on the full cell including intermediate sites in K₃. ATOMSC evaluates the surface potential in a local electrostatic reference. In the multisite path the coefficient multiplying K₂ + K₃ in H is the area-weighted mean of VRMAX(1) + VMAD. This restores the common energy zero for unequal spheres without changing the frozen scalar builder. The generalized recurrence uses a whole-cell seed in the origin cell and a single chemical potential fixed by the sum of the elemental valences. Dense cell blocks cost quadratic storage and cubic work in N at fixed torus size. This is a periodic reference implementation for small cells.
+
+Project each shell from its own nine-orbital spin slice. For a forced nonmagnetic site, combine spin measures before forming central moments. Subtract only the incoming local VMAD from the occupied centroid. The band pass populates every site before the native PL update and mixer. Mixed occupations supply the excess electrons Δn. The electrostatic update is VMADᵢ = 2 Σⱼ Aⱼᵢ Δnⱼ + 2 Δnᵢ/Rᵢ in Ry. The driver checks this independently with an Ewald sum over the alternating B2 lattice and verifies the next incoming offset and both atomic output files. At second order, after the common seed rematch, the valence and displaced radial eigenvalue solves use 1e-13 Ry accuracy to limit noise in the finite-difference second derivative. The SCF threshold remains 5e-9. At fourth order each radial solve uses only its own mixed offset, C₃ and C₄.
+
+The original convergence gate remains active. The largest site norm divided by nine must also converge for the native history and for the extra fourth-order history when enabled. Each iteration writes one row per site to gasa.dat with local spin, population, occupied band sum and shift. The last three columns give the one-based site, unmixed electron excess and site residual. The charge error and pencil checks apply to the whole cell. The optional gasa4.dat adds the site index after each site's mixed values. The report gives final mixed charge transfer and updated VMAD. The validation compares the common input to 1e-11 and the independently converged feedback to 5e-9. The k controls measure the effect of the occupation rule separately.

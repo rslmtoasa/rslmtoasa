@@ -12,14 +12,14 @@ module gasa_solver_mod
 contains
    ! Map metric to the identity, retaining the positive square root for
    ! the physical projection in the independent generalized eigenproblem.
-   subroutine one_block(h,o,t,reference,e,w,stats)
+   subroutine one_block(h,o,t,ld,stats,e,w)
       complex(rp), intent(in) :: h(:,:),o(:,:)
       complex(rp), intent(out) :: t(:,:)
-      logical, intent(in) :: reference
-      real(rp), intent(out) :: e(:),w(:,:)
+      integer, intent(in) :: ld
+      real(rp), intent(out), optional :: e(:),w(:,:)
       real(rp), intent(inout) :: stats(:)
-      complex(rp) :: a(18,18),b(18,18),v(18,18),rt(18,18),r(18,18),work(2048)
-      real(rp) :: ow(18),rw(128)
+      complex(rp) :: a(ld,ld),b(ld,ld),v(ld,ld),rt(ld,ld),r(ld,ld),work(max(2048,33*ld))
+      real(rp) :: ow(ld),rw(max(128,3*ld))
       integer :: m,info,i
       m=size(o,1)
       if (.not.all(ieee_is_finite(abs(h))).or..not.all(ieee_is_finite(abs(o)))) error stop 'GASA nonfinite pencil'
@@ -30,7 +30,7 @@ contains
          aa=(h+conjg(transpose(h)))*0.5_rp
          bb=(o+conjg(transpose(o)))*0.5_rp
          u=bb
-         call zheev('V','U',m,v,18,ow,work,size(work),rw,info)
+         call zheev('V','U',m,v,ld,ow,work,size(work),rw,info)
          if (info/=0.or.ow(1)<=1.e-10_rp) error stop 'GASA invalid overlap'
          stats(3)=min(stats(3),ow(1))
          do i=1,m
@@ -45,8 +45,8 @@ contains
          stats(4)=max(stats(4),maxval(abs(u)))
          if (stats(4)>1.e-11_rp) error stop 'GASA metric identity failed'
          t=matmul(x,matmul(aa,x))
-         if (reference) then
-            call zhegv(1,'V','L',m,a,18,b,18,e,work,size(work),rw,info)
+         if (present(e).and.present(w)) then
+            call zhegv(1,'V','L',m,a,ld,b,ld,e,work,size(work),rw,info)
             if (info/=0) error stop 'GASA generalized eigensolver failed'
             u=matmul(o,aa)
             do i=1,m
@@ -66,7 +66,7 @@ contains
       complex(rp), intent(in) :: t(:,:,:,:)
       real(rp), intent(out) :: mid,half
       real(rp) :: bound,lo,hi,z,edge(2)
-      complex(rp) :: q(18,18)
+      complex(rp) :: q(max(18,size(t,1)),max(18,size(t,1)))
       integer :: m,j,s,k,i,info,signum,step
       m=size(t,1)
       bound=maxval(sum(abs(t),dim=1))+0.01_rp
@@ -83,7 +83,7 @@ contains
                   do i=1,m
                      q(i,i)=q(i,i)+z
                   end do
-                  call zpotrf('L',m,q,18,info)
+                  call zpotrf('L',m,q,size(q,1),info)
                   if (info<0) error stop 'GASA bound test'
                   if (info>0) exit search
                end do
@@ -101,13 +101,13 @@ contains
       if (half<1.e-5_rp) error stop 'GASA degenerate spectrum'
    end subroutine
 
-   ! The seed is the full on-site identity at the origin. Double the
+   ! Seed every orbital of every site in the origin cell. Double the
    ! recurrence using 2*T_j*T_k = T_(j+k)+T_|j-k| in real space.
    subroutine propagate(t,n,mom)
       complex(rp), intent(in) :: t(:,:,:)
       integer, intent(in) :: n
       real(rp), intent(out) :: mom(:,0:)
-      complex(rp), allocatable :: u(:,:,:),v(:,:,:),z(:,:,:)
+      complex(rp), allocatable :: u(:,:,:),v(:,:,:),z(:,:,:),tmp(:,:,:)
       integer :: m,nc,i,k,j,d
       real(rp) :: even,odd
       type(gasa_plan) :: plan
@@ -138,8 +138,11 @@ contains
             mom(i,2*j)=2*even-1
             mom(i,2*j+1)=2*odd-mom(i,1)
          end do
-         u=v
-         v=z
+         ! Rotate the three buffers without copying two full cell matrices.
+         call move_alloc(u,tmp)
+         call move_alloc(v,u)
+         call move_alloc(z,v)
+         call move_alloc(tmp,z)
       end do
       call conv_free(plan)
       if (.not.all(ieee_is_finite(mom)).or.maxval(abs(mom))>1.0_rp+1.e-10_rp) error stop 'GASA unbounded moments'
@@ -180,7 +183,7 @@ contains
    ! The two x*T_0 contributions coincide and both belong to T_1.
    subroutine higher_products(mid,half,c,mom,higher)
       real(rp), intent(in) :: mid,half,c(0:),mom(:,0:)
-      real(rp), intent(out) :: higher(18,3:4)
+      real(rp), intent(out) :: higher(size(mom,1),3:4)
       real(rp) :: a(0:size(c)+3),b(0:size(c)+3),term
       integer :: j,k,d
       d=ubound(c,1)
@@ -199,35 +202,49 @@ contains
       end do
    end subroutine
 
+   ! A single chemical potential fills all sites and both spins in the cell.
+   ! For collinear cells each output column is [sites 1..N up, sites 1..N down],
+   ! with nine consecutive cubic harmonics per site. Preserve the one-site
+   ! coupled-spin layout and its LAPACK leading dimensions.
    subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher)
       character(*), intent(in) :: mode
       integer, intent(in) :: n,lld
       real(rp), intent(in) :: target
       complex(rp), intent(in) :: h(:,:,:,:),o(:,:,:,:)
-      real(rp), intent(out) :: mu,raw(18,0:2),stats(8)
+      real(rp), intent(out) :: mu,raw(:,0:),stats(8)
       ! Optional uncentered products in the same global energy gauge as raw.
-      real(rp), intent(out), optional :: higher(18,3:4)
+      real(rp), intent(out), optional :: higher(:,3:)
       real(rp), allocatable :: eig(:,:,:),w(:,:,:,:),mom(:,:),c(:),f(:,:,:)
       complex(rp), allocatable :: t(:,:,:,:)
-      integer :: m,nc,ns,ncfs,i,j,k,s,it,p,q
-      real(rp) :: lo,hi,mid,half,ne,x,xx,base(18),b0,b1,b2
+      integer :: m,nc,ns,ncfs,i,j,k,s,it,p,q,ld
+      real(rp) :: lo,hi,mid,half,ne,x,xx,base(size(raw,1)),b0,b1,b2
       logical :: rs
       m=size(h,1)
       ns=size(h,4)
+      ld=max(18,m)
       nc=n**3
       ncfs=2*lld+2
       rs=mode=='rs'
       if (.not.rs.and.mode/='matched'.and.mode/='k') error stop 'GASA invalid solver'
-      if (ns*m/=18.or.(m/=9.and.m/=18).or.size(h,2)/=m.or.size(h,3)/=nc.or. &
+      if (.not.((ns==2.and.m>=9.and.mod(m,9)==0).or.(ns==1.and.m==18)).or. &
+          size(h,2)/=m.or.size(h,3)/=nc.or.any(shape(raw)/=[ns*m,3]).or. &
           any(shape(o)/=shape(h)).or.n<2.or.lld<2) error stop 'GASA inconsistent shape or depth'
-      if (.not.ieee_is_finite(target).or.target<=0.or.target>=18) error stop 'GASA invalid electron count'
-      allocate(t(m,m,nc,ns),eig(m,nc,ns),w(m,m,nc,ns),c(0:ncfs-1),f(m,nc,ns))
-      allocate(mom(18,0:ncfs-1+merge(4,2,present(higher))))
+      if (present(higher)) then
+         if (any(shape(higher)/=[ns*m,2])) error stop 'GASA inconsistent higher moment shape'
+      end if
+      if (.not.ieee_is_finite(target).or.target<=0.or.target>=ns*m) error stop 'GASA invalid electron count'
+      allocate(t(m,m,nc,ns),c(0:ncfs-1))
+      if (.not.rs) allocate(eig(m,nc,ns),w(m,m,nc,ns),f(m,nc,ns))
+      allocate(mom(ns*m,0:ncfs-1+merge(4,2,present(higher))))
       stats=0
       stats(3)=huge(1.0_rp)
       do s=1,ns
          do k=1,nc
-            call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),.not.rs,eig(:,k,s),w(:,:,k,s),stats)
+            if (rs) then
+               call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats)
+            else
+               call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats,eig(:,k,s),w(:,:,k,s))
+            end if
          end do
       end do
       call enclosure(t,mid,half)
