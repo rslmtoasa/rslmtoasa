@@ -54,6 +54,14 @@ program test_solver
          ! Exchange spin blocks and cycle the site labels. Every local moment
          ! must follow its orbital while the common chemical potential stays put.
          allocate(perm(m),rows(nt))
+         ! Isolate spin reversal on exactly the same input matrices first.
+         rows=[(mod(i-1+m,nt)+1,i=1,nt)]
+         call gasa_solve('matched',n,lld,target,h(:,:,:,2:1:-1),o(:,:,:,2:1:-1),mu1,y,st,hy)
+         err=max(maxval(abs(hx(rows,:)-hy)),maxval(abs(x(rows,:)-y)),abs(mu-mu1))
+         call gasa_solve('rs',n,lld,target,h(:,:,:,2:1:-1),o(:,:,:,2:1:-1),mu1,y,st,hy)
+         err=max(err,maxval(abs(hx(rows,:)-hy)),maxval(abs(x(rows,:)-y)),abs(mu-mu1))
+         if (.not.(err<1.e-11_rp)) error stop 'multisite spin reversal'
+         print *, 'block size, spins, maximum spin reversal discrepancy',m,ns,err
          perm=[(mod(i-1+9,m)+1,i=1,m)]
          rows=[perm+m,perm]
          call gasa_solve('rs',n,lld,target,h(perm,perm,:,2:1:-1),o(perm,perm,:,2:1:-1),mu1,y,st,hy)

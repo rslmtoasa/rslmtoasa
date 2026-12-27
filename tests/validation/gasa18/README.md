@@ -127,6 +127,21 @@ python3 "$V/multisite.py" cupt --verify-only --dense
 
 For both density orders with CCOR off and on, the driver runs rs, matched and k from the same seeds at 8³ and 12³. It exchanges Cu and Pt in the 8³ matched calculation and repeats the calculation with identical Cu sites, preserving two independent labels. A separate 8³ Fermi–Dirac test adds 0.125 Ry to the seed site potentials. The first band spectrum and chemical potential must translate together, leaving local occupations and centers unchanged. The native Madelung update then restores the self-consistent electrostatic reference.
 
+### Magnetic B2 FeCo
+
+Use `--magnetic` for collinear FeCo at a fixed cubic lattice parameter of 2.859 Å. The two equal spheres have radius 2.660154062556524 bohr. Fe occupies the origin and Co the body center. The neutral seeds in `b2FeCo` start with 8 and 9 valence electrons, parallel spin moments of 2.135174302 and 1 μB and zero VMAD. Co uses trial s, p, d populations (0.5, 0.5, 4) and (0.5, 0.5, 3). The atomic solver rematches the trial parameters before the first band calculation. Both sites can polarize freely. The linear mixing weight is 0.2.
+
+```bash
+python3 "$V/multisite.py" feco --magnetic --binary build-gasa/bin/rslmto.x --dense
+python3 "$V/multisite.py" feco --magnetic --verify-only --dense
+```
+
+The same grid, density-order and CCOR controls apply. The equal-site test uses two Fe labels. Four additional 8³ matched runs reverse both atomic spin seeds. The audit restores the spin order before comparing moments, populations and feedback. It checks 17 electrons per FeCo cell, electron transfer from Fe to Co and the signed site moments from the spin populations. The summary uses mixed charge excess and the final electronic spin moments, as in the native report.
+
+The spin reversal checks distinguish two inputs. The solver test in `check.sh` exchanges the spin blocks of fixed H and O and requires 1e-11 agreement through fourth order. The `flip` SCFs instead rematch both atoms independently from reversed seeds. The input matrices then differ slightly before the first electronic solution. Both the first electronic output and the final feedback for this test are checked at the SCF tolerance of 5e-9. The driver records both differences in comparison.csv. The 1e-11 common-input checks for recursion, site exchange and gauge shifts are unchanged.
+
+If two magnetic solvers converge on different steps and miss the 5e-9 endpoint comparison despite passing the common-input check, the driver repeats both from the original seeds at a tighter 1e-9 SCF threshold. It retains the initial runs in summary.csv and records the failed comparison in refined/original.csv. The new runs appear in refined/summary.csv. The final comparison.csv uses the refined pair for that recursion test. The common-input and endpoint comparison limits stay at 1e-11 and 5e-9. The driver stops if refinement fails.
+
 ### Multisite equations and limits
 
 The periodic bulk cell must have one independent type per site in primitive order with nbas = ntot = nrec = ntype. Use nsp = 1, strux_lib, linear mixing and vmix = 1. Repeated elements must have distinct type symbols for their output files. Symmetry-reduced classes, Morton ordering, distortions, SOC and lower-dimensional cells are outside the multisite path. The fixture uses the generalized three-dimensional Madelung backend. The one-site conventions and defaults are retained.
