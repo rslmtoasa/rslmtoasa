@@ -4,7 +4,7 @@ module gasa_density_mod
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    implicit none
    private
-   public :: gasa_density4
+   public :: gasa_density4, gasa_window_density, translate_powers
    real(rp), parameter :: c=274.074_rp ! Rydberg units, as in NEWRHO
 contains
    ! V is the regular part of the potential. Interpolate in the native mesh
@@ -162,4 +162,57 @@ contains
          end do
       end do
    end subroutine gasa_density4
+   ! Translate moments of x to moments of x-d. No normalization here.
+   pure function translate_powers(q,d) result(t)
+      real(rp), intent(in) :: q(0:4),d
+      real(rp) :: t(0:4)
+      t(0)=q(0)
+      t(1)=q(1)-d*q(0)
+      t(2)=q(2)-d*(2*q(1)-d*q(0))
+      t(3)=q(3)-d*(3*q(2)-d*(3*q(1)-d*q(0)))
+      t(4)=q(4)-d*(4*q(3)-d*(6*q(2)-d*(4*q(1)-d*q(0))))
+   end function
+
+   ! Recenter the mixed measure locally in each window. A numerically
+   ! empty component is merged before division, conserving all five powers.
+   subroutine gasa_window_density(z,a,b,r,v,enu,mixed,pop,rho)
+      real(rp), intent(in) :: z,a,b,r(:),v(size(r),2),enu(3,2),mixed(0:4,4,3,2),pop(3,2)
+      real(rp), intent(out) :: rho(size(r),3,2)
+      real(rp) :: pieces(size(r),3,2),powers(0:4,4,3,2),centers(3,2),q(0:4,3,2),d,u(0:4)
+      integer :: s,l,w,j
+      if (.not.all(ieee_is_finite(mixed)).or.minval(mixed(0,:,:,:)) < -1.e-11_rp) &
+         error stop 'GASA invalid mixed window weights'
+      if (maxval(abs(sum(mixed(0,:,:,:),dim=1)-pop))>1.e-10_rp) error stop 'GASA window charge mismatch'
+      powers=mixed
+      do s=1,2
+         do l=1,3
+            j=maxloc(powers(0,:,l,s),dim=1)
+            do w=1,4
+               if (w==j.or.powers(0,w,l,s)>1.e-12_rp) cycle
+               powers(:,j,l,s)=powers(:,j,l,s)+powers(:,w,l,s)
+               powers(:,w,l,s)=0
+            end do
+         end do
+      end do
+      rho=0
+      do w=1,4
+         q=0
+         centers=enu
+         do s=1,2
+            do l=1,3
+               u=powers(:,w,l,s)
+               if (u(0)==0) cycle
+               d=u(1)/u(0)
+               centers(l,s)=enu(l,s)+d
+               q(:,l,s)=translate_powers(u,d)
+               if (q(2,l,s)< -1.e-11_rp.or.q(4,l,s)< -1.e-11_rp.or. &
+                   q(2,l,s)*(q(4,l,s)-q(2,l,s)**2/u(0))<q(3,l,s)**2-1.e-12_rp) &
+                  error stop 'GASA invalid mixed window moments'
+            end do
+         end do
+         if (all(q(0,:,:)==0)) cycle
+         call gasa_density4(z,a,b,r,v,centers,q,pieces)
+         rho=rho+pieces
+      end do
+   end subroutine gasa_window_density
 end module gasa_density_mod

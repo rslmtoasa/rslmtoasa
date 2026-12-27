@@ -20,7 +20,7 @@ python3 "$V/run.py" runs --binary build-gasa/bin/rslmto.x --grid 8 12 --dense-fe
 python3 "$V/run.py" runs --verify-only --grid 8 12 --dense-fe
 ```
 
-Adjust FFTW_LIB to the local shared library, or omit it and disable USE_GASA_FFTW. The standalone tests check cyclic convolution against direct summation, generalized Chebyshev against diagonalization for both layouts, energy-zero covariance, rejection of indefinite O and non-Hermitian H, and the radial and angular SOC contractions. Two expected ERROR STOP messages appear per backend. The Python driver requires NumPy. It creates a new output directory, refuses to overwrite it and runs every solver from a fresh atomic seed. Verification only rewrites summary.csv and comparison.csv. For a smaller run use `--grid 8 --materials bccFe` in both Python commands.
+Adjust FFTW_LIB to the local shared library, or omit it and disable USE_GASA_FFTW. The standalone tests check cyclic convolution against direct summation, generalized Chebyshev against diagonalization for both layouts, energy-zero covariance, rejection of indefinite O and non-Hermitian H, and the radial and angular SOC contractions. Each backend prints seven expected ERROR STOP messages from two matrix checks and five window input checks. The Python driver requires NumPy. It creates a new output directory, refuses to overwrite it and runs every solver from a fresh atomic seed. Verification only rewrites summary.csv and comparison.csv. For a smaller run use `--grid 8 --materials bccFe` in both Python commands.
 
 ## One-site input and scope
 
@@ -166,3 +166,33 @@ For N sites the electronic problem has two 9N × 9N spin blocks. Each site's STR
 Project each shell from its own nine-orbital spin slice. For a forced nonmagnetic site, combine spin measures before forming central moments. Subtract only the incoming local VMAD from the occupied centroid. The band pass populates every site before the native PL update and mixer. Mixed occupations supply the excess electrons Δn. The electrostatic update is VMADᵢ = 2 Σⱼ Aⱼᵢ Δnⱼ + 2 Δnᵢ/Rᵢ in Ry. The driver checks this independently with an Ewald sum over the alternating B2 lattice and verifies the next incoming offset and both atomic output files. At second order, after the common seed rematch, the valence and displaced radial eigenvalue solves use 1e-13 Ry accuracy to limit noise in the finite-difference second derivative. The SCF threshold remains 5e-9. At fourth order each radial solve uses only its own mixed offset, C₃ and C₄.
 
 The original convergence gate remains active. The largest site norm divided by nine must also converge for the native history and for the extra fourth-order history when enabled. Each iteration writes one row per site to gasa.dat with local spin, population, occupied band sum and shift. The last three columns give the one-based site, unmixed electron excess and site residual. The charge error and pencil checks apply to the whole cell. The optional gasa4.dat adds the site index after each site's mixed values. The report gives final mixed charge transfer and updated VMAD. The validation compares the common input to 1e-11 and the independently converged feedback to 5e-9. The k controls measure the effect of the occupation rule separately.
+
+### Optional four-window fourth-order reconstruction
+
+To use four windows, add the following entries to the existing `&self` block of a collinear generalized ASA input.
+
+```fortran
+    gasa_solver = 'rs'
+    gasa_density_order = 4
+    gasa_density_windows = 4
+```
+
+The default window count is 1. Four windows require order 4 and either `rs` or `matched`. The latter diagonalizes the generalized pencil and evaluates each window directly on the eigenstates. The ordinary Fermi–Dirac `k` mode has no Jackson occupation to partition. All existing fourth-order restrictions, including a fresh seed and linear mixing, still apply. This option changes only the radial density closure. It has no additional Hamiltonian propagation and no separate chemical potentials. A restart from a legacy atomic namelist cannot restore the window moments or cuts.
+
+On the first electronic pass the cell trace determines three boundaries. A dynamic program minimizes the sum of the four unnormalized fourth central moments on the angular grid `x = -cos(j*pi/(2*lld+3))`, from −0.90 to the scaled Fermi level. Every selected interval initially carries at least 0.1% of cell occupation. Subsequent passes hold the three offsets relative to the current Fermi level in Ry. At each pass the native thermal step integrals are limited by successive boundaries, Jackson damped once and subtracted. The final cumulative vector is the original occupation. The sum over windows therefore retains all occupied tails by construction. At lld = 200 the occupation uses 402 coefficients and its four energy products use 406 traces in total.
+
+Each window has a measure for each site, spin and shell. The moments of degrees 0 through 4 are linear sums of powers of `E − VMAD − E_nu` using the incoming site offset and basis energy. For a forced nonmagnetic site, average the two spectral measures before translating. The symmetric two-point fourth-order seed assigns each point to one bin. Mix these unnormalized powers with the same beta as QL and PL. The normalized density Taylor series uses each mixed centroid, with its offset carried along as the atomic basis rematches. Components with occupation at most 1e-12 e are combined with the largest component of the same channel before division, retaining all powers. The existing full-band feedback continues to drive PL, electrostatics and the original convergence tests. A further stop condition requires each site's Euclidean residual over the 120 window values divided by nine to be below conv_thr.
+
+The extra `gasa_windows.dat` file contains one row per iteration and site. It starts with iteration, site, residual, three Fermi-relative cuts (Ry) and six incoming E_nu + VMAD (Ry). The three blocks of 120 entries give the old, outgoing and mixed powers in e Ryⁿ. The fastest index is degree 0–4, followed by window, shell and spin. The ordinary `gasa.dat` and `gasa4.dat` layouts are unchanged.
+
+For the five-system matrix use a new output directory. This runs one-window real space plus four-window real space and matched diagonalization for both CCOR settings. Omit `--binary` to audit stored runs without launching new calculations. The standalone tests in `check.sh` exercise both electronic projections, energy shifts, site and spin permutations, changes in the Fermi level at fixed relative cuts, nearly empty components and invalid inputs.
+
+```bash
+ulimit -s unlimited
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+V=tests/validation/gasa18
+python3 "$V/four_windows.py" runs4w --binary build-gasa/bin/rslmto.x --baseline
+python3 "$V/four_windows.py" runs4w --baseline
+```
+
+The driver uses 8³ for NiAs MnTe and 12³ for B2 FeCo, bcc Fe, fcc Cu and fcc Pt. For a smaller test use `--materials bccFe --grid 8`. The driver reuses the existing charge, spin, mixer, site and electrostatic checks and verifies the window seed, every mixer update, moment translation, Hankel positivity, and matched first and last electronic solutions. The older `multiwindow/` directory contains the external frozen tests.

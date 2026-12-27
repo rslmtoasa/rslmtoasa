@@ -2,6 +2,7 @@
 ! owns PL, mixing, electrostatics, LMTST, PREDLS and atomic output.
 submodule(self_mod) self_gasa
    use gasa_solver_mod, only: gasa_solve
+   use gasa_density_mod, only: translate_powers
    use gasa_soc_mod, only: gasa_soc_matrix, gasa_soc_radial
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 contains
@@ -9,6 +10,7 @@ contains
       class(self), intent(inout) :: this
       integer, intent(in) :: iteration
       complex(rp), allocatable :: h(:,:,:,:),o(:,:,:,:)
+      real(rp), allocatable :: windows(:,:,:)
       real(rp), allocatable :: raw(:,:),higher(:,:),extra(:,:,:,:),zspin(:),ne(:),eb(:)
       real(rp) :: mu,stats(8),val,maxk,err,old(3,2,3),beta,residual
       integer :: n,m,ns,u,ia,nsite,unit4
@@ -47,7 +49,13 @@ contains
          fourth=this%gasa_density_order==4
          if (fourth) then
             allocate(higher(18*nsite,3:4),extra(3,2,3,nsite))
-            call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher)
+            if (this%gasa_density_windows==4) then
+               allocate(windows(18*nsite,0:4,4))
+               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,this%gasa_cuts,windows)
+               call mix_windows(this,iteration,mu,windows)
+            else
+               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher)
+            end if
          else
             call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats)
          end if
@@ -117,6 +125,65 @@ contains
          this%gasa_ready=.true.
       end associate
    end subroutine gasa_moments
+
+   ! Mix linear moments, never window centroids or normalized moments.
+   ! Following the original rematch convention, store offsets relative
+   ! to the input local E_nu and carry them with the moving radial basis.
+   subroutine mix_windows(this,iteration,mu,windows)
+      class(self), intent(inout) :: this
+      integer, intent(in) :: iteration
+      real(rp), intent(in) :: mu,windows(:,0:,:)
+      real(rp) :: new(0:4,4,3,2),old(0:4,4,3,2),origin(3,2),q(0:4),beta,residual,d,pop
+      integer :: u,ia,l,s,w,i,j,m,k,signum
+      m=9*this%lattice%nbas
+      beta=this%mix%beta
+      this%gasa_window_residual=0
+      if (iteration==1) then
+         open(newunit=u,file='gasa_windows.dat',status='replace',action='write')
+         write(u,'(a)') '# it site residual cuts(3) E_nu+VMAD(6) old(120) output(120) mixed(120) [degree, window, l, spin]'
+      else
+         open(newunit=u,file='gasa_windows.dat',status='old',position='append',action='write')
+      end if
+      do ia=1,this%lattice%nbas
+         associate(p=>this%symbolic_atom(ia)%potential,mixed=>this%gasa_windows(:,:,:,:,ia))
+            origin=p%enu(0:2,:)+p%vmad
+            old=mixed
+            do s=1,2
+               do l=0,2
+                  i=9*(ia-1)+l*l+1
+                  j=i+2*l
+                  do w=1,4
+                     if (this%symbolic_atom(ia)%force_nonmagnetic) then
+                        q=0.5_rp*(sum(windows(i:j,:,w),dim=1)+sum(windows(m+i:m+j,:,w),dim=1))
+                     else
+                        q=sum(windows(i+(s-1)*m:j+(s-1)*m,:,w),dim=1)
+                     end if
+                     new(:,w,l+1,s)=translate_powers(q,origin(l+1,s))
+                  end do
+                  if (.not.this%gasa_ready) then
+                     ! Same symmetric two-point seed as the T4 closure.
+                     ! Place each point only once, using its global energy.
+                     pop=p%ql(1,l,s)
+                     if (pop<1.e-5_rp.or.p%ql(3,l,s)<0) error stop 'GASA4 invalid window seed'
+                     do signum=-1,1,2
+                        d=signum*sqrt(p%ql(3,l,s)/pop)
+                        w=1+count(this%gasa_cuts < (origin(l+1,s)-mu)+d)
+                        do k=0,4
+                           old(k,w,l+1,s)=old(k,w,l+1,s)+0.5_rp*pop*d**k
+                        end do
+                     end do
+                  end if
+               end do
+            end do
+            residual=sqrt(sum((new-old)**2))/9
+            this%gasa_window_residual=max(this%gasa_window_residual,residual)
+            mixed=(1-beta)*old+beta*new
+            if (.not.all(ieee_is_finite(mixed))) error stop 'GASA4 nonfinite window feedback'
+            write(u,'(2i6,*(1x,es25.16e3))') iteration,ia,residual,this%gasa_cuts,origin,old,new,mixed
+         end associate
+      end do
+      close(u)
+   end subroutine mix_windows
 
    subroutine project_site(this,ia,raw,zspin,ne,eb,higher,extra)
       class(self), intent(inout) :: this

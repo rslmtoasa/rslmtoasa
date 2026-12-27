@@ -150,15 +150,20 @@ contains
 
    ! Integrate Jackson-damped step coefficients against the 300 K
    ! logistic derivative, with a half-kT trapezoid mesh extending to 40 kT.
-   subroutine coeff(mu,mid,half,c)
+   subroutine coeff(mu,mid,half,c,cut)
       real(rp), intent(in) :: mu,mid,half
       real(rp), intent(out) :: c(0:)
+      real(rp), optional, intent(in) :: cut
       real(rp) :: x,theta,wt,s0,s1,s2,d,g
       integer :: n,j,k
       n=size(c)
       c=0
       do j=-80,80
          x=max(-1.0_rp,min(1.0_rp,(mu+0.5_rp*j*kt-mid)/half))
+         if (present(cut)) then
+            if (cut<=-1) return
+            x=min(x,cut)
+         end if
          theta=acos(x)
          wt=0.125_rp/cosh(0.25_rp*j)**2
          c(0)=c(0)+wt*(1-theta/pi)
@@ -178,17 +183,21 @@ contains
       end do
    end subroutine
 
-   ! Contract E^3 f and E^4 f against the same real-space trace. Each
-   ! multiplication by E = mid + half*x increases the degree by one.
-   ! The two x*T_0 contributions coincide and both belong to T_1.
-   subroutine higher_products(mid,half,c,mom,higher)
+   ! Multiply each filter by energy in the Chebyshev basis, without
+   ! damping a second time. Degrees 0:ncfs+3 are already available at T4.
+   ! For j=0, x*T_0 gives two equal contributions to T_1.
+   ! The full-band path already has degrees 0:2 and starts at 3.
+   subroutine power_sums(mid,half,c,mom,first,q)
+      integer, intent(in) :: first
       real(rp), intent(in) :: mid,half,c(0:),mom(:,0:)
-      real(rp), intent(out) :: higher(size(mom,1),3:4)
+      real(rp), intent(out) :: q(:,first:)
       real(rp) :: a(0:size(c)+3),b(0:size(c)+3),term
       integer :: j,k,d
       d=ubound(c,1)
       a(0:d)=c
-      do k=1,4
+      do k=0,4
+         if (k>=first) q(:,k)=matmul(mom(:,0:d),a(0:d))
+         if (k==4) exit
          b(0:d)=mid*a(0:d)
          b(d+1)=0
          do j=0,d
@@ -198,15 +207,86 @@ contains
          end do
          d=d+1
          a(0:d)=b(0:d)
-         if (k>=3) higher(:,k)=matmul(mom(:,0:d),a(0:d))
       end do
+   end subroutine
+
+   ! Use the whole cell and both spins. Each candidate is an occupied
+   ! prefix, not a hard truncation of a broadened DOS. Minimize the sum
+   ! of unnormalized fourth central moments over four contiguous bins.
+   subroutine select_cuts(mu,mid,half,c,mom,cuts)
+      real(rp), intent(in) :: mu,mid,half,c(0:),mom(:,0:)
+      real(rp), intent(out) :: cuts(3)
+      real(rp), allocatable :: x(:),prefix(:,:),score(:,:),filter(:)
+      real(rp) :: trace(1,0:ubound(mom,2)),q(1,0:4),w(0:4),u,cost,t
+      integer, allocatable :: parent(:,:)
+      integer :: i,j,k,n,last
+      n=size(c)
+      allocate(x(0:n+1),prefix(0:4,0:n+1),filter(0:n-1))
+      trace(1,:)=sum(mom,dim=1)
+      last=0
+      prefix(:,0)=0
+      do j=1,n
+         t=-cos(pi*j/(n+1))
+         if (t<=-0.90_rp.or.t>=(mu-mid)/half) cycle
+         last=last+1
+         x(last)=t
+         call coeff(mu,mid,half,filter,t)
+         call power_sums(0.0_rp,1.0_rp,filter,trace,0,q)
+         prefix(:,last)=q(1,:)
+      end do
+      last=last+1
+      call power_sums(0.0_rp,1.0_rp,c,trace,0,q)
+      prefix(:,last)=q(1,:)
+      allocate(score(0:4,0:last),parent(4,0:last))
+      score=huge(1.0_rp)
+      score(0,0)=0
+      parent=-1
+      do j=1,last
+         do i=0,j-1
+            w=prefix(:,j)-prefix(:,i)
+            if (w(0)<0.001_rp*prefix(0,last)) cycle
+            u=w(1)/w(0)
+            cost=w(4)-4*u*w(3)+6*u*u*w(2)-3*u**4*w(0)
+            if (cost < -1.e-11_rp) error stop 'GASA invalid window fourth moment'
+            do k=1,4
+               if (score(k-1,i)==huge(1.0_rp)) cycle
+               if (score(k-1,i)+cost>=score(k,j)) cycle
+               score(k,j)=score(k-1,i)+cost
+               parent(k,j)=i
+            end do
+         end do
+      end do
+      if (parent(4,last)<0) error stop 'GASA insufficient occupied windows'
+      j=last
+      do k=4,2,-1
+         j=parent(k,j)
+         cuts(k-1)=half*x(j)+(mid-mu)
+      end do
+   end subroutine
+
+   subroutine partition(mu,mid,half,c,mom,cuts,filters)
+      real(rp), intent(in) :: mu,mid,half,c(0:),mom(:,0:)
+      real(rp), intent(inout) :: cuts(3)
+      real(rp), intent(out) :: filters(0:,:)
+      real(rp) :: last(0:size(c)-1),prefix(0:size(c)-1)
+      integer :: i
+      if (all(cuts==0)) call select_cuts(mu,mid,half,c,mom,cuts)
+      if (.not.all(ieee_is_finite(cuts)).or.any(cuts(2:)<=cuts(:2)).or.cuts(3)>=0) &
+         error stop 'GASA invalid window boundaries'
+      last=0
+      do i=1,3
+         call coeff(mu,mid,half,prefix,(mu-mid+cuts(i))/half)
+         filters(:,i)=prefix-last
+         last=prefix
+      end do
+      filters(:,4)=c-last
    end subroutine
 
    ! A single chemical potential fills all sites and both spins in the cell.
    ! For collinear cells each output column is [sites 1..N up, sites 1..N down],
    ! with nine consecutive cubic harmonics per site. Preserve the one-site
    ! coupled-spin layout and its LAPACK leading dimensions.
-   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher)
+   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window)
       character(*), intent(in) :: mode
       integer, intent(in) :: n,lld
       real(rp), intent(in) :: target
@@ -214,6 +294,13 @@ contains
       real(rp), intent(out) :: mu,raw(:,0:),stats(8)
       ! Optional uncentered products in the same global energy gauge as raw.
       real(rp), intent(out), optional :: higher(:,3:)
+      ! Zero cuts request selection. Subsequent calls keep their offsets
+      ! relative to the chemical potential in Ry. Window powers are global.
+      real(rp), optional, intent(inout) :: cuts(3)
+      real(rp), optional, intent(out) :: window(:,0:,:)
+      real(rp), allocatable :: filters(:,:)
+      real(rp) :: f0(4),f1(4),f2(4)
+      integer :: iw
       real(rp), allocatable :: eig(:,:,:),w(:,:,:,:),mom(:,:),c(:),f(:,:,:)
       complex(rp), allocatable :: t(:,:,:,:)
       integer :: m,nc,ns,ncfs,i,j,k,s,it,p,q,ld
@@ -229,6 +316,13 @@ contains
       if (.not.((ns==2.and.m>=9.and.mod(m,9)==0).or.(ns==1.and.m==18)).or. &
           size(h,2)/=m.or.size(h,3)/=nc.or.any(shape(raw)/=[ns*m,3]).or. &
           any(shape(o)/=shape(h)).or.n<2.or.lld<2) error stop 'GASA inconsistent shape or depth'
+      if (present(window).neqv.present(cuts)) error stop 'GASA needs windows and cuts together'
+      if (present(window)) then
+         if (.not.present(higher).or.mode=='k'.or.ns/=2.or.any(shape(window)/=[ns*m,5,4])) &
+            error stop 'GASA windows require collinear rs or matched fourth order'
+         allocate(filters(0:ncfs-1,4))
+         window=0
+      end if
       if (present(higher)) then
          if (any(shape(higher)/=[ns*m,2])) error stop 'GASA inconsistent higher moment shape'
       end if
@@ -271,7 +365,7 @@ contains
                      x=(eig(i,k,s)-mid)/half
                      b0=1
                      b1=x
-                     do j=0,ncfs-1
+                     do j=0,merge(ubound(mom,2),ncfs-1,present(window))
                         mom(1,j)=mom(1,j)+b0
                         b2=2*x*b1-b0
                         b0=b1
@@ -301,6 +395,7 @@ contains
             hi=mu
          end if
       end do
+      if (present(window)) call partition(mu,mid,half,c,mom,cuts,filters)
       raw=0
       if (present(higher)) higher=0
       if (rs) then
@@ -314,7 +409,12 @@ contains
          end do
          raw(:,2)=half**2*raw(:,2)+2*mid*half*raw(:,1)+mid**2*raw(:,0)
          raw(:,1)=half*raw(:,1)+mid*raw(:,0)
-         if (present(higher)) call higher_products(mid,half,c,mom,higher)
+         if (present(higher)) call power_sums(mid,half,c,mom,3,higher)
+         if (present(window)) then
+            do iw=1,4
+               call power_sums(mid,half,filters(:,iw),mom,0,window(:,:,iw))
+            end do
+         end if
       else
          do s=1,ns
             p=(s-1)*m+1
@@ -332,6 +432,23 @@ contains
                         b1=b0
                      end do
                      f(i,k,s)=x*b1-b2+c(0)
+                     if (present(window)) then
+                        ! Independent direct projection on the matched path.
+                        f1=0
+                        f2=0
+                        do j=ncfs-1,1,-1
+                           f0=2*x*f1-f2+filters(j,:)
+                           f2=f1
+                           f1=f0
+                        end do
+                        f0=(x*f1-f2+filters(0,:))/nc
+                        do j=0,4
+                           do iw=1,4
+                              window(p:q,j,iw)=window(p:q,j,iw)+w(:,i,k,s)*f0(iw)
+                           end do
+                           f0=f0*xx
+                        end do
+                     end if
                   end if
                   do j=0,2
                      raw(p:q,j)=raw(p:q,j)+w(:,i,k,s)*(f(i,k,s)*xx**j/nc)
@@ -344,6 +461,12 @@ contains
                end do
             end do
          end do
+      end if
+      if (present(window)) then
+         if (.not.all(ieee_is_finite(window)).or.minval(window(:,0,:))< -1.e-11_rp.or. &
+             maxval(abs(sum(window(:,:2,:),dim=3)-raw))>1.e-10_rp.or. &
+             maxval(abs(sum(window(:,3:4,:),dim=3)-higher))>1.e-10_rp) &
+            error stop 'GASA inconsistent window projections'
       end if
       stats(8)=sum(raw(:,0))-target
       if (present(higher)) then

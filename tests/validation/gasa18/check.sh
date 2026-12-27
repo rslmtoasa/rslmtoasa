@@ -26,6 +26,18 @@ for m in plain fftw; do
   grep 'GASA invalid overlap' metric.log
   if ./solver bad_h >hermit.log 2>&1; then exit 2; fi
   grep 'GASA non-Hermitian' hermit.log
+  "$fc" "${opts[@]}" "$SRC/source/gasa_convolution.f90" "$SRC/source/gasa_solver.f90" "$SRC/source/gasa_density.f90" \
+    "$V/test_windows.f90" "${flags[@]}" -lopenblas -o windows
+  ./windows
+  for arg in bad_k no_higher no_cuts bad_cuts short_grid; do
+    if ./windows "$arg" >reject.log 2>&1; then exit 2; fi
+    case "$arg" in
+      bad_k|no_higher) grep 'GASA windows require collinear rs or matched fourth order' reject.log ;;
+      no_cuts) grep 'GASA needs windows and cuts together' reject.log ;;
+      bad_cuts) grep 'GASA invalid window boundaries' reject.log ;;
+      short_grid) grep 'GASA insufficient occupied windows' reject.log ;;
+    esac
+  done
 done
 "$fc" "${opts[@]}" "$V/test_gasa_soc.f90" "$B/source/librslmto.a" \
   "$B/source/include_codes/abspinlib/libabspinlib.a" "$B/source/include_codes/strux_lib/libstrux_lib.a" \

@@ -317,6 +317,10 @@ module self_mod
       logical :: cold
       character(len=16) :: gasa_solver = 'off'
       integer :: gasa_density_order = 2
+      integer :: gasa_density_windows = 1
+      real(rp) :: gasa_cuts(3) = 0.0_rp, gasa_window_residual = 0.0_rp
+      ! Mixed powers about the moving local E_nu, by window, shell, spin and site.
+      real(rp), allocatable :: gasa_windows(:,:,:,:,:)
       ! Centroid offset and central moments C3, C4 per shell, spin and independent site.
       real(rp), allocatable :: gasa_extra(:,:,:,:)
       real(rp) :: gasa_site_residual = 0.0_rp
@@ -1264,6 +1268,7 @@ contains
       cold = this%cold
       gasa_solver = this%gasa_solver
       gasa_density_order = this%gasa_density_order
+      gasa_density_windows = this%gasa_density_windows
       use_kspace = this%use_kspace
       use_bdg = this%use_bdg
       magnetic_seed_enable = this%magnetic_seed_enable
@@ -1396,6 +1401,12 @@ contains
       this%cold = cold
       this%gasa_solver = trim(gasa_solver)
       this%gasa_density_order = gasa_density_order
+      this%gasa_density_windows = gasa_density_windows
+      if (gasa_density_windows /= 1 .and. gasa_density_windows /= 4) &
+         call g_logger%fatal('gasa_density_windows must be 1 or 4.', __FILE__, __LINE__)
+      if (gasa_density_windows == 4 .and. (gasa_density_order /= 4 .or. &
+          (gasa_solver /= 'rs' .and. gasa_solver /= 'matched'))) &
+         call g_logger%fatal('Four windows require GASA order 4 with rs or matched.', __FILE__, __LINE__)
       if (gasa_density_order /= 2 .and. gasa_density_order /= 4) &
          call g_logger%fatal('gasa_density_order must be 2 or 4.', __FILE__, __LINE__)
       if (gasa_density_order == 4 .and. this%gasa_solver == 'off') &
@@ -1864,6 +1875,7 @@ contains
       this%cold = .false.
       this%gasa_solver = 'off'
       this%gasa_density_order = 2
+      this%gasa_density_windows = 1
       this%gasa_ready = .false.
       this%converged = .false.
       this%converged_iteration = 0
@@ -1985,6 +1997,7 @@ contains
       cold = this%cold
       gasa_solver = this%gasa_solver
       gasa_density_order = this%gasa_density_order
+      gasa_density_windows = this%gasa_density_windows
       magnetic_seed_enable = this%magnetic_seed_enable
       magnetic_seed_steps = this%magnetic_seed_steps
       magnetic_seed_field = this%magnetic_seed_field
@@ -2043,6 +2056,7 @@ contains
       cold = this%cold
       gasa_solver = this%gasa_solver
       gasa_density_order = this%gasa_density_order
+      gasa_density_windows = this%gasa_density_windows
       magnetic_seed_enable = this%magnetic_seed_enable
       magnetic_seed_steps = this%magnetic_seed_steps
       magnetic_seed_field = this%magnetic_seed_field
@@ -2102,6 +2116,9 @@ contains
       this%gasa_site_residual = 0
       this%gasa_residual = 0
       if (allocated(this%gasa_extra)) deallocate(this%gasa_extra)
+      if (allocated(this%gasa_windows)) deallocate(this%gasa_windows)
+      this%gasa_cuts = 0
+      this%gasa_window_residual = 0
       if (this%gasa_solver /= 'off' .and. this%lattice%nbas > 1) then
          if (this%control%nsp /= 1 .or. this%control%has_soc() .or. this%control%calctype /= 'B' .or. &
              this%lattice%nbas /= this%lattice%nrec .or. this%lattice%ntype /= this%lattice%nbas .or. &
@@ -2118,6 +2135,8 @@ contains
          if (this%control%nsp /= 1 .or. this%control%hyperfine .or. this%control%lmax /= 2) &
             error stop 'GASA4 requires collinear spd without hyperfine'
          allocate(this%gasa_extra(3,2,3,this%lattice%nrec),source=0.0_rp)
+         if (this%gasa_density_windows == 4) &
+            allocate(this%gasa_windows(0:4,4,3,2,this%lattice%nrec),source=0.0_rp)
       end if
       if (this%gasa_solver /= 'off' .and. this%fixed_u_trace_enabled) &
          call g_logger%fatal('Fixed U tracing is unavailable for GASA.', __FILE__, __LINE__)
@@ -2951,6 +2970,11 @@ contains
          write(newunit,'(a,es24.15)') 'Native mixer residual = ',this%mix%delta
          if (this%gasa_density_order == 4) then
             write(newunit,'(a)') 'GASA density order = 4'
+            if (this%gasa_density_windows == 4) then
+               write(newunit,'(a)') 'GASA density windows = 4'
+               write(newunit,'(a,es24.15)') 'Window mixer residual = ',this%gasa_window_residual
+               write(newunit,'(a,3es24.15)') 'Window cuts relative to EF (Ry) = ',this%gasa_cuts
+            end if
             write(newunit,'(a,es24.15)') 'Extra mixer residual = ',this%gasa_residual
             write(newunit,'(a,i0)') 'Fourth-order radial passes = ',this%gasa_passes
          end if
@@ -3129,6 +3153,7 @@ contains
       l = delta_en < this%conv_thr
       if (this%gasa_solver /= 'off' .and. this%lattice%nbas>1) l = l .and. this%gasa_site_residual < this%conv_thr
       if (this%gasa_density_order == 4) l = l .and. this%gasa_ready .and. this%gasa_residual < this%conv_thr
+      if (this%gasa_density_windows == 4) l = l .and. this%gasa_window_residual < this%conv_thr
       if (this%fixed_u_residual_active) l = l .and. this%fixed_u_residual_converged
       if (this%control%constraints_enable) then
          l = l .and. this%constraint_converged
@@ -3728,7 +3753,7 @@ contains
    subroutine NEWRHO(this, atom, Z, LMAX, A, B, NR, rofi, V, RHO, PL, QL, SUMEC, SUMEV, EC, EV, TOL, NSP, IPR, &
                     RHO_D_SHELL, isite)
       !  MAKES SPHERICAL CHARGE DENSITY FOR A GIVEN POTENTIAL.
-      use gasa_density_mod, only: gasa_density4
+      use gasa_density_mod, only: gasa_density4, gasa_window_density
       !  RHO IS DETERMINED BY BOUNDARY CONDITIONS PL AND MOMENTS QL.
       !  FOR RMAX GE 10 SETS PHIDOT PHIDOTDOT TO ZERO
       !  SCALAR-RELATIVISTIC VERSION
@@ -3921,6 +3946,12 @@ contains
                   c3 = this%gasa_extra(lp1,isp,2,isite)
                   c4 = this%gasa_extra(lp1,isp,3,isite)
                   q1 = dc*q0
+                  if (this%gasa_density_windows == 4) then
+                     block
+                        intrinsic sum
+                        q1 = sum(this%gasa_windows(1,:,lp1,isp,isite))
+                     end block
+                  end if
                   mom4(:,lp1,isp) = [q0, q1, q2 + dc*q1, c3 + dc*(3*q2 + dc*q1), &
                                      c4 + dc*(4*c3 + dc*(6*q2 + dc*q1))]
                end if
@@ -4048,7 +4079,11 @@ contains
          block
             intrinsic sum
             real(rp) :: valence(nr,3,2)
-            call gasa_density4(z,a,b,rofi,v,enu4,mom4,valence)
+            if (this%gasa_density_windows == 4) then
+               call gasa_window_density(z,a,b,rofi,v,enu4,this%gasa_windows(:,:,:,:,isite),mom4(0,:,:),valence)
+            else
+               call gasa_density4(z,a,b,rofi,v,enu4,mom4,valence)
+            end if
             if (minval(sum(valence,dim=2)) < -1.e-10_rp) error stop 'Negative GASA4 valence density'
             rho = rho + sum(valence,dim=2)
             if (present(rho_d_shell)) rho_d_shell = valence(:,3,:)
