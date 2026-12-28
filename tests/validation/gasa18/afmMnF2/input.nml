@@ -1,0 +1,94 @@
+&calculation
+    pre_processing = 'bravais'
+    verbose = .true.
+/
+&lattice
+    rc = 40
+    ndim = 10000
+    alat = 4.87305925
+ wav = 1.1026140123791417
+    crystal_sym = 'file'
+    ntype = 14
+    ct(1:14) = 14*5.0
+    r2 = 25.0
+    strux_backend = 'strux_lib'
+    screening = 'fitted'
+    strux_want_sdot = .true.
+    strux_solve_scale = 1.5
+    pbc = .true.
+    b1 = .true.
+    b2 = .true.
+    b3 = .true.
+    n1 = 4
+    n2 = 4
+    n3 = 4
+/
+&atoms
+    database = './'
+    label(1:14) = 'Mn1', 'Mn2', 'F1', 'F2', 'F3', 'F4', 'E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8'
+/
+&self
+    gasa_solver = 'matched'
+    gasa_density_order = 4
+    gasa_density_windows = 4
+    cold = .true.
+    ws_all = .true.
+    nstep = 220
+    use_kspace = .false.
+    force_nonmagnetic(1:14) = 6*.false., 8*.true.
+    conv_thr = 5.0e-09
+/
+&charge
+    madelung_backend = 'generalized'
+    vmix = 1.0
+/
+&energy
+    fermi = -0.248415
+    energy_min = -4.25
+    energy_max = 3.0
+    fix_fermi = .false.
+    channels_ldos = 100
+/
+&reciprocal
+    kspace_ham_order = 'second'
+    nk1 = 4
+    nk2 = 4
+    nk3 = 4
+    k_offset_x = 0.0
+    k_offset_y = 0.0
+    k_offset_z = 0.0
+    use_symmetry_reduction = .false.
+    use_time_reversal = .false.
+    dos_method = 'gaussian'
+    gaussian_sigma = 0.005
+    temperature = 300.0
+    n_energy_points = 2500
+    dos_energy_min = -4.25
+    dos_energy_max = 3.0
+    auto_find_fermi = .true.
+/
+&symmetry
+    use_symmetry_reduction = .false.
+/
+&control
+    calctype = 'B'
+    lmax = 2
+    nsp = 4
+    txc = 1
+    lld = 200
+    recur = 'chebyshev'
+    cheb_backend = 'legacy'
+    cheb_kernel = 'jackson'
+    cheb_lp = .false.
+    fresh_start = .true.
+    keep_input = .true.
+/
+&mix
+    magbeta(1:14) = 14*0.0
+    beta = 0.2
+    mixtype = 'linear'
+/
+&hamiltonian
+    hoh = .false.
+    ccor_2c = .false.
+/

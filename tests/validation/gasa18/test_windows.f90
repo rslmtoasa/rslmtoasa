@@ -1,7 +1,7 @@
 ! Two inequivalent spd sites in a nonorthogonal periodic pencil.
 program test_windows
    use precision_mod, only: rp
-   use gasa_solver_mod, only: gasa_solve
+   use gasa_solver_mod, only: gasa_solve, project_rows
    use gasa_density_mod, only: gasa_density4, gasa_window_density
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    implicit none
@@ -132,8 +132,9 @@ contains
    ! have no z sum and the windowed projections keep all 36 spinor rows.
    subroutine spinor_layer_check()
       complex(rp) :: hs(nt,nt,n*n,1),os(nt,nt,n*n,1),flip
+      complex(rp) :: frame(2,2,2),u(nt,nt),ud(2),pair(2)
       real(rp) :: a(3),b(3)
-      integer :: ik,is,lo,hi
+      integer :: ik,is,lo,hi,j
       hs=0
       os=0
       do is=1,2
@@ -148,10 +149,33 @@ contains
          hs(m+14,5,ik,1)=conjg(flip)
       end do
       a=0
-      call gasa_solve('matched',n,lld,target,hs,os,mu,x,st,hx,a,w,nz=1)
+      call gasa_solve('matched',n,lld,target,hs,os,mu,x,st,hx,a,w,nz=1,rho_ud=ud)
       b=a
       call gasa_solve('rs',n,lld,target,hs,os,mu1,y,stats,hy,b,v,nz=1)
       call check('layer spinor window moments',max(maxval(abs(w-v)),maxval(abs(x-y)),maxval(abs(hx-hy)),abs(mu-mu1)))
+
+      ! Rotate this same nonorthogonal pencil into laboratory coordinates.
+      ! Complex and inequivalent spinors exercise both ends of every link.
+      frame(:,:,1)=reshape([(1,0),(0,1),(0,1),(1,0)],[2,2])/sqrt(2.0_rp)
+      frame(:,:,2)=reshape([(2,0),(1,2),(-1,2),(2,0)],[2,2])/3.0_rp
+      u=0
+      do j=1,m
+         u([j,m+j],[j,m+j])=frame(:,:,(j-1)/9+1)
+      end do
+      do ik=1,n*n
+         hs(:,:,ik,1)=matmul(u,matmul(hs(:,:,ik,1),conjg(transpose(u))))
+         os(:,:,ik,1)=matmul(u,matmul(os(:,:,ik,1),conjg(transpose(u))))
+      end do
+      if (arg=='bad_rot') frame(1,1,1)=0
+      if (arg=='bad_rows') call project_rows(frame,u(:nt-1,:))
+      b=0
+      call gasa_solve('rs',n,lld,target,hs,os,mu1,y,stats,hy,b,v,1,pair,frame)
+      call check('laboratory RS projectors',max(maxval(abs(w-v)),maxval(abs(x-y)),maxval(abs(hx-hy)), &
+         abs(mu-mu1),maxval(abs(ud-pair)),maxval(abs(a-b))))
+      b=0
+      call gasa_solve('matched',n,lld,target,hs,os,mu1,y,stats,hy,b,v,1,pair,frame)
+      call check('laboratory state projectors',max(maxval(abs(w-v)),maxval(abs(x-y)),maxval(abs(hx-hy)), &
+         abs(mu-mu1),maxval(abs(ud-pair)),maxval(abs(a-b))))
    end subroutine
 
    subroutine radial_check()

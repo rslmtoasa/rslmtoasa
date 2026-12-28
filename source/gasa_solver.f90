@@ -7,17 +7,40 @@ module gasa_solver_mod
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    implicit none
    private
-   public :: gasa_solve
+   public :: gasa_solve, project_rows
    real(rp), parameter :: pi=acos(-1.0_rp), kt=0.0258519998_rp/13.605703976_rp
 contains
+   ! Apply the local spinor bra to each *orbital* before contracting
+   ! populations. A single transverse trace per site would lose the
+   ! differences between the s, p and d channels.
+   subroutine project_rows(u,x)
+      complex(rp), intent(in) :: u(:,:,:)
+      complex(rp), intent(inout) :: x(:,:)
+      integer :: i,j,a,m
+      complex(rp) :: up,dn
+      if (size(u,1)/=2.or.size(u,2)/=2.or.size(x,1)/=18*size(u,3)) &
+         error stop 'GASA inconsistent spin row dimensions'
+      m=size(x,1)/2
+      do j=1,size(x,2)
+         do i=1,m
+            a=(i-1)/9+1
+            up=x(i,j)
+            dn=x(i+m,j)
+            x(i,j)=conjg(u(1,1,a))*up+conjg(u(2,1,a))*dn
+            x(i+m,j)=conjg(u(1,2,a))*up+conjg(u(2,2,a))*dn
+         end do
+      end do
+   end subroutine
+
    ! Map metric to the identity, retaining the positive square root for
    ! the physical projection in the independent generalized eigenproblem.
-   subroutine one_block(h,o,t,ld,stats,e,w,ud)
+   subroutine one_block(h,o,t,ld,stats,e,w,ud,rot)
       complex(rp), intent(in) :: h(:,:),o(:,:)
       complex(rp), intent(out) :: t(:,:)
       integer, intent(in) :: ld
       real(rp), intent(out), optional :: e(:),w(:,:)
       complex(rp), intent(out), optional :: ud(:,:)
+      complex(rp), intent(in), optional :: rot(:,:,:)
       real(rp), intent(inout) :: stats(:)
       complex(rp) :: a(ld,ld),b(ld,ld),v(ld,ld),rt(ld,ld),r(ld,ld),work(max(2048,33*ld))
       real(rp) :: ow(ld),rw(max(128,3*ld))
@@ -55,6 +78,7 @@ contains
             end do
             stats(5)=max(stats(5),maxval(abs(matmul(h,aa)-u)))
             x=matmul(y,aa)
+            if (present(rot)) call project_rows(rot,x)
             w=abs(x)**2
             if (present(ud)) then
                do ia=1,size(ud,1)
@@ -70,14 +94,30 @@ contains
 
    ! Bracket extremal energies by definiteness tests on translated blocks.
    ! Only O is diagonalized in the RS branch. No energy eigenpairs enter it.
-   subroutine enclosure(t,mid,half)
+   subroutine enclosure(t,mid,half,rot)
       complex(rp), intent(in) :: t(:,:,:,:)
       real(rp), intent(out) :: mid,half
+      complex(rp), optional, intent(in) :: rot(:,:,:)
+      complex(rp) :: cols(size(t,1),2)
       real(rp) :: bound,lo,hi,z,edge(2)
       complex(rp) :: q(max(18,size(t,1)),max(18,size(t,1)))
       integer :: m,j,s,k,i,info,signum,step
       m=size(t,1)
-      bound=maxval(sum(abs(t),dim=1))+0.01_rp
+      if (present(rot)) then
+         ! Keep the previous finite-depth filter under spin rotations.
+         ! Only the starting norm of the bisection needs a local frame.
+         bound=0
+         do k=1,size(t,3)
+            do i=1,m/2
+               cols=matmul(t(:,[i,i+m/2],k,1),rot(:,:,(i-1)/9+1))
+               call project_rows(rot,cols)
+               bound=max(bound,maxval(sum(abs(cols),dim=1)))
+            end do
+         end do
+         bound=bound+0.01_rp
+      else
+         bound=maxval(sum(abs(t),dim=1))+0.01_rp
+      end if
       if (.not.ieee_is_finite(bound)) error stop 'GASA invalid spectrum'
       do j=1,2
          signum=2*j-3
@@ -111,12 +151,13 @@ contains
 
    ! Seed every orbital of every site in the origin cell. Double the
    ! recurrence using 2*T_j*T_k = T_(j+k)+T_|j-k| in real space.
-   subroutine propagate(t,n,mom,ud)
+   subroutine propagate(t,n,mom,ud,rot)
       complex(rp), intent(in) :: t(:,:,:)
       integer, intent(in) :: n
       real(rp), intent(out) :: mom(:,0:)
       complex(rp), allocatable :: u(:,:,:),v(:,:,:),z(:,:,:),tmp(:,:,:)
       complex(rp), optional, intent(out) :: ud(:,0:)
+      complex(rp), optional, intent(in) :: rot(:,:,:)
       complex(rp) :: pair_even,pair_odd
       integer :: m,nc,i,k,j,d,ia
       real(rp) :: even,odd
@@ -127,19 +168,31 @@ contains
       allocate(u(m,m,nc),v(m,m,nc),z(m,m,nc))
       call conv_init(plan,m,n,nc/(n*n))
       u=0
-      do i=1,m
-         u(i,i,1)=1
-      end do
+      if (present(rot)) then
+         ! Seed U|i,s> in the laboratory basis. The double-moment
+         ! contractions below then give U^dagger T_j(H) U directly.
+         do i=1,m/2
+            u([i,i+m/2],[i,i+m/2],1)=rot(:,:,(i-1)/9+1)
+         end do
+      else
+         do i=1,m
+            u(i,i,1)=1
+         end do
+      end if
       call conv_apply(plan,t,u,v)
+      ! T1 needs the left projector explicitly. Use the idle third
+      ! buffer to keep both recursion vectors in laboratory coordinates.
+      z(:,:,1)=v(:,:,1)
+      if (present(rot)) call project_rows(rot,z(:,:,1))
       mom(:,0)=1
       do i=1,m
-         mom(i,1)=real(v(i,i,1),rp)
+         mom(i,1)=real(z(i,i,1),rp)
       end do
       if (present(ud)) then
          ud=0
          do i=1,m/2
             ia=(i-1)/9+1
-            ud(ia,1)=ud(ia,1)+v(i,i+m/2,1)
+            ud(ia,1)=ud(ia,1)+z(i,i+m/2,1)
          end do
       end if
       do j=1,d/2
@@ -319,7 +372,7 @@ contains
    ! For collinear cells each output column is [sites 1..N up, sites 1..N down],
    ! with nine consecutive cubic harmonics per site. Preserve the one-site
    ! coupled-spin layout and its LAPACK leading dimensions.
-   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window,nz,rho_ud)
+   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window,nz,rho_ud,rot)
       character(*), intent(in) :: mode
       integer, intent(in) :: n,lld
       integer, optional, intent(in) :: nz
@@ -332,7 +385,9 @@ contains
       ! relative to the chemical potential in Ry. Window powers are global.
       real(rp), optional, intent(inout) :: cuts(3)
       real(rp), optional, intent(out) :: window(:,0:,:)
-      ! Optional site trace of the up-down block in the orthogonal frame.
+      ! Lab-frame inputs use rot to request local spinor projections of
+      ! every moment. The optional site coherence uses the same frame.
+      complex(rp), optional, intent(in) :: rot(:,:,:)
       ! This diagnostic is independent of the radial feedback.
       complex(rp), optional, intent(out) :: rho_ud(:)
       complex(rp), allocatable :: pair(:,:),states(:,:,:)
@@ -358,6 +413,14 @@ contains
       if (.not.((ns==2.and.m>=9.and.mod(m,9)==0).or.(ns==1.and.m>=18.and.mod(m,18)==0)).or. &
           size(h,2)/=m.or.size(h,3)/=nc.or.any(shape(raw)/=[ns*m,3]).or. &
           any(shape(o)/=shape(h)).or.n<2.or.lld<2) error stop 'GASA inconsistent shape or depth'
+      if (present(rot)) then
+         if (ns/=1.or.any(shape(rot)/=[2,2,m/18]).or..not.all(ieee_is_finite(abs(rot)))) &
+            error stop 'GASA invalid spin projectors'
+         do i=1,m/18
+            if (maxval(abs(matmul(conjg(transpose(rot(:,:,i))),rot(:,:,i))- &
+                  reshape([1,0,0,1],[2,2])))>1.e-12_rp) error stop 'GASA nonunitary spin projectors'
+         end do
+      end if
       if (present(window).neqv.present(cuts)) error stop 'GASA needs windows and cuts together'
       if (present(window)) then
          if (.not.present(higher).or.mode=='k'.or.any(shape(window)/=[ns*m,5,4])) &
@@ -388,13 +451,13 @@ contains
             if (rs) then
                call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats)
             else if (present(rho_ud)) then
-               call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats,eig(:,k,s),w(:,:,k,s),states(:,:,k))
+               call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats,eig(:,k,s),w(:,:,k,s),states(:,:,k),rot)
             else
-               call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats,eig(:,k,s),w(:,:,k,s))
+               call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats,eig(:,k,s),w(:,:,k,s),rot=rot)
             end if
          end do
       end do
-      call enclosure(t,mid,half)
+      call enclosure(t,mid,half,rot)
       stats(6:7)=[mid,half]
       if (rs) then
          do s=1,ns
@@ -404,7 +467,7 @@ contains
                end do
             end do
             t(:,:,:,s)=t(:,:,:,s)/half
-            call propagate(t(:,:,:,s),n,mom(1+(s-1)*m:s*m,:),pair)
+            call propagate(t(:,:,:,s),n,mom(1+(s-1)*m:s*m,:),pair,rot)
          end do
       else
          if (maxval(abs(eig-mid))/half>0.850001_rp) error stop 'GASA spectral enclosure failed'

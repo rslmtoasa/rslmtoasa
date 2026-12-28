@@ -3378,6 +3378,7 @@ contains
    end function lmtst
 
    subroutine atomsc(this, atom, v, rofi, job, isite)
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
       integer, optional, intent(in) :: isite
       class(self), intent(inout) :: this
       class(symbolic_atom), intent(inout) :: atom
@@ -3659,7 +3660,12 @@ contains
             end do
          end do
          if (atom%force_nonmagnetic) call average_spin_channels(rho_in)
-         if (LAST) exit
+         if (LAST) then
+            ! The final evaluation can rebound above tolerance after a
+            ! successful penultimate step. Keep the original iteration cap.
+            if (this%gasa_solver=='off'.or.DRHO_CONTROL<TOL.or.ITER==NITER) exit
+            LAST=.false.
+         end if
          if (IPR >= 3 .or. (IPR >= 2 .and. (DRHO_CONTROL < TOL .or. ITER == 1 .or. ITER == NITER - 1))) then
             write (6, 10004) ITER, SUM, DRHO_CONTROL, VNUCL, RHO0T, VSUM, BETA1
          end if
@@ -3667,8 +3673,13 @@ contains
             LAST = .true.
          end if
       end do
-      if (this%gasa_density_order == 4 .and. drho_control >= tol) &
-         error stop 'GASA4 atomic density did not converge'
+      if (this%gasa_solver/='off') then
+         if (.not.ieee_is_finite(drho_control).or.drho_control>=tol) then
+            write(*,'(a,1x,a,1x,i0,3es17.8)') 'GASA atomic density failure (site, calls, residual, tolerance, L1)', &
+               trim(atom%element%symbol),iter,drho_control,tol,drho_integrated
+            error stop 'GASA atomic density did not converge'
+         end if
+      end if
       ! -----------------------------
       atom%potential%RHOEPS = 0.d0
       RHOMU = 0.d0

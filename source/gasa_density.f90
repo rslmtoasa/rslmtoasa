@@ -57,6 +57,27 @@ contains
       end do
    end subroutine derivative
 
+   ! Regular origin of an empty sphere. G ~ r**(l+1), F ~ r**l.
+   ! Factor out r**(l+1) from G and r**l from F. With M=c+(E-V)/c
+   ! this removes both the Coulomb initializer and the angular 1/r term.
+   pure subroutine regular_step(ang,nu,r,eta,y,dy)
+      real(rp), intent(in) :: ang,nu,r,eta,y(0:4,2)
+      real(rp), intent(out) :: dy(0:4,2)
+      real(rp) :: mass,q,u,w
+      integer :: j
+      mass=c+eta/r
+      q=0
+      u=0
+      w=0
+      do j=0,4
+         q=(y(j,1)-q/c)/mass
+         dy(j,1)=(1-nu)*y(j,1)+mass*y(j,2)+w/c
+         dy(j,2)=ang*q-r*(eta*y(j,1)+r*u/c)-nu*y(j,2)
+         u=y(j,1)
+         w=y(j,2)
+      end do
+   end subroutine regular_step
+
    ! Return 4*pi*r**2 times the occupied valence density for each shell.
    ! Energies and V use a common local zero. mom(j,l+1,s) is the occupied
    ! moment of (E_local - enu(l+1,s))**j, including its sign for odd j.
@@ -67,9 +88,9 @@ contains
       real(rp), allocatable :: radius(:),pot(:,:),coef(:,:),dr(:)
       integer :: i,j,k,l,s,m,nr,lo,nstep,stop(size(r))
       real(rp) :: dt(size(r)),left,h0,ang,nu,cr(3),eta(3),p(3),step,h,q(0:4),d,norm(0:4)
-      real(rp) :: y(0:4,2),k1(0:4,2),k2(0:4,2),k3(0:4,2),k4(0:4,2)
+      real(rp) :: small(0:4),y(0:4,2),k1(0:4,2),k2(0:4,2),k3(0:4,2),k4(0:4,2)
       nr=size(r)
-      if (nr<7 .or. mod(nr,2)==0 .or. a<=0 .or. b<=0 .or. z<=0 .or. 2*z>=c) &
+      if (nr<7 .or. mod(nr,2)==0 .or. a<=0 .or. b<=0 .or. .not.ieee_is_finite(z) .or. z<0 .or. 2*z>=c) &
          error stop 'GASA fourth order: invalid mesh or nuclear charge'
       if (.not.all(ieee_is_finite(r)) .or. r(1)/=0 .or. any(r(2:)<=r(:nr-1))) &
          error stop 'GASA fourth order: invalid radial knots'
@@ -111,7 +132,17 @@ contains
             nu=sqrt(1+ang-h0**2)
             y=0
             y(0,1)=1
-            y(0,2)=(nu-1)/h0
+            if (z==0) then
+               nu=real(l,rp)
+               h=c+(enu(l,s)-pot(s,0))/c
+               if (h<=0) error stop 'GASA nonpositive initial mass'
+               y(0,2)=(l-1)/h
+               do j=1,4
+                  y(j,2)=-y(j-1,2)/(c*h)
+               end do
+            else
+               y(0,2)=(nu-1)/h0
+            end if
             coef(1,:)=0
             do m=2,nr
                step=dt(m)
@@ -120,10 +151,17 @@ contains
                   p=radius(i:i+2)/c
                   eta=h0+(enu(l,s)-pot(s,i:i+2))*p
                   if (any(cr+eta<=0)) error stop 'GASA fourth order: nonpositive scalar mass'
-                  call derivative(ang,nu,cr(1),eta(1),p(1),y,k1)
-                  call derivative(ang,nu,cr(2),eta(2),p(2),y+0.5_rp*step*k1,k2)
-                  call derivative(ang,nu,cr(2),eta(2),p(2),y+0.5_rp*step*k2,k3)
-                  call derivative(ang,nu,cr(3),eta(3),p(3),y+step*k3,k4)
+                  if (z==0) then
+                     call regular_step(ang,nu,radius(i),eta(1),y,k1)
+                     call regular_step(ang,nu,radius(i+1),eta(2),y+0.5_rp*step*k1,k2)
+                     call regular_step(ang,nu,radius(i+1),eta(2),y+0.5_rp*step*k2,k3)
+                     call regular_step(ang,nu,radius(i+2),eta(3),y+step*k3,k4)
+                  else
+                     call derivative(ang,nu,cr(1),eta(1),p(1),y,k1)
+                     call derivative(ang,nu,cr(2),eta(2),p(2),y+0.5_rp*step*k1,k2)
+                     call derivative(ang,nu,cr(2),eta(2),p(2),y+0.5_rp*step*k2,k3)
+                     call derivative(ang,nu,cr(3),eta(3),p(3),y+step*k3,k4)
+                  end if
                   y=y+(step/6)*(k1+2*(k2+k3)+k4)
                end do
                ! Include both components and the full energy-dependent
@@ -133,11 +171,13 @@ contains
                do j=1,4
                   q(j)=(y(j,1)-p(3)*q(j-1))/h
                end do
+               small=y(:,2)
+               if (z==0) small=small/r(m)
                d=r(m)**(2*nu)
                do j=0,4
                   coef(m,j)=0
                   do k=0,j
-                     coef(m,j)=coef(m,j)+y(k,1)*y(j-k,1)+y(k,2)*y(j-k,2)+ang*q(k)*q(j-k)
+                     coef(m,j)=coef(m,j)+y(k,1)*y(j-k,1)+small(k)*small(j-k)+ang*q(k)*q(j-k)
                   end do
                   coef(m,j)=d*coef(m,j)
                end do

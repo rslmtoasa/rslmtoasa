@@ -29,12 +29,14 @@ for m in plain fftw; do
   "$fc" "${opts[@]}" "$SRC/source/gasa_convolution.f90" "$SRC/source/gasa_solver.f90" "$SRC/source/gasa_density.f90" \
     "$V/test_windows.f90" "${flags[@]}" -lopenblas -o windows
   ./windows
-  for arg in bad_k no_higher no_cuts bad_cuts short_grid; do
+  for arg in bad_k no_higher no_cuts bad_cuts short_grid bad_rot bad_rows; do
     if ./windows "$arg" >reject.log 2>&1; then exit 2; fi
     case "$arg" in
       bad_k|no_higher) grep 'GASA windows require rs or matched fourth order' reject.log ;;
       no_cuts) grep 'GASA needs windows and cuts together' reject.log ;;
       bad_cuts) grep 'GASA invalid window boundaries' reject.log ;;
+      bad_rot) grep 'GASA nonunitary spin projectors' reject.log ;;
+      bad_rows) grep 'GASA inconsistent spin row dimensions' reject.log ;;
       short_grid) grep 'GASA insufficient occupied windows' reject.log ;;
     esac
   done

@@ -1,10 +1,10 @@
 ! One independent radial problem per periodic spd site. The native driver
 ! owns PL, mixing, electrostatics, LMTST, PREDLS and atomic output.
 submodule(self_mod) self_gasa
-   use gasa_solver_mod, only: gasa_solve
+   use gasa_solver_mod, only: gasa_solve, project_rows
    use gasa_density_mod, only: translate_powers
    use gasa_soc_mod, only: gasa_soc_matrix, gasa_soc_spinor, gasa_spin_frame
-   use gasa_soc_mod, only: gasa_local_frame, gasa_spin_links, gasa_soc_local
+   use gasa_soc_mod, only: gasa_local_frame, gasa_soc_local
    use magnetic_representation_mod, only: periodic_nc
    use spin_density_mod, only: sd_cartesian_from_matrix
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
@@ -127,13 +127,13 @@ contains
             allocate(higher(18*nsite,3:4),extra(3,2,3,nsite))
             if (this%gasa_density_windows==4) then
                allocate(windows(18*nsite,0:4,4))
-               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,this%gasa_cuts,windows,lat%n3,rho_ud)
+               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,this%gasa_cuts,windows,lat%n3,rho_ud,this%gasa_rot)
                call mix_windows(this,iteration,mu,windows)
             else
-               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,nz=lat%n3,rho_ud=rho_ud)
+               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,nz=lat%n3,rho_ud=rho_ud,rot=this%gasa_rot)
             end if
          else
-            call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,nz=lat%n3,rho_ud=rho_ud)
+            call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,nz=lat%n3,rho_ud=rho_ud,rot=this%gasa_rot)
          end if
          call record_spin(this,iteration,raw,rho_ud)
          this%en%fermi=mu
@@ -415,31 +415,121 @@ contains
       end associate
    end subroutine project_site
 
-   ! Assemble one coupled H,O pencil in site-local spin bases. Spin-major
-   ! ordering lets the existing Lowdin solver and all moment paths project
-   ! directly onto the incoming local radial channels, even without SOC.
-   subroutine local_pencil(this,s,sd,cc,soc,vshift,h,o,maxk)
+   ! In the laboratory basis the two radial channels of an orbital are
+   ! f0 I + f1 n.sigma, as in the real-space HoH bond construction.
+   pure function lab_factor(f,spin) result(block)
+      real(rp), intent(in) :: f(2)
+      complex(rp), intent(in) :: spin(2,2)
+      complex(rp) :: block(2,2)
+      block=0.5_rp*((f(1)+f(2))*sigma_0+(f(1)-f(2))*spin)
+   end function lab_factor
+
+   ! Spin-major laboratory H,O for both NC modes. S and Sdot are scalar
+   ! in spin, including the sum over intermediate sites in three-centre K.
+   subroutine lab_pencil(this,s,sd,cc,soc,vshift,h,o,maxk)
       class(self), intent(inout) :: this
       complex(rp), intent(in) :: s(:,:),sd(:,:)
       logical, intent(in) :: cc,soc
       real(rp), intent(in) :: vshift
       complex(rp), intent(out) :: h(:,:),o(:,:)
       real(rp), intent(inout) :: maxk
-      complex(rp), allocatable :: ss(:,:),ds(:,:),b(:,:),a(:,:),h0(:,:),o0(:,:),k2(:,:),k3(:,:)
-      integer :: m
-      m=2*size(s,1)
-      allocate(ss(m,m),ds(m,m),b(m,m),a(m,m),h0(m,m),o0(m,m),k2(m,m),k3(m,m))
-      call gasa_spin_links(this%gasa_rot,s,sd,ss,ds)
-      call this%hamiltonian%build_ccor_scalar(0,ss,ds,b,a,h0,o0,k2,k3,h,o,asa_only=.not.cc)
-      if (cc) then
-         maxk=max(maxk,maxval(abs(k2+k3)))
-         h=h+vshift*(k2+k3)
-      end if
+      complex(rp), allocatable :: w(:,:,:),d(:,:,:),e(:,:,:),q(:,:,:),p(:,:,:)
+      complex(rp), allocatable :: a(:,:),b(:,:),pb(:,:),ba(:,:),epb(:,:),k2(:,:),k3(:,:)
+      complex(rp) :: spin(2,2),ww(2,2),ai(2,2),bi(2,2),pi_b(2,2),ki(2,2)
+      real(rp), allocatable :: unit_width(:),ccd(:,:)
+      real(rp) :: vmt
+      integer :: m,n,i,j,ia,ja,it,l,first,last
+
+      m=size(s,1)
+      n=2*m
+      if (m/=9*size(this%gasa_rot,3).or.any(shape(s)/=[m,m]).or.any(shape(sd)/=[m,m]).or. &
+          any(shape(h)/=[n,n]).or.any(shape(o)/=[n,n])) error stop 'GASA laboratory pencil dimensions'
+      allocate(w(2,2,m),d(2,2,m),e(2,2,m),q(2,2,m),p(2,2,m))
+      allocate(a(n,n),b(n,n),pb(n,n),ba(n,n),epb(n,n))
+      associate(ham=>this%hamiltonian,lat=>this%hamiltonian%charge%lattice)
+         if (lat%nbas*9/=m) error stop 'GASA inconsistent laboratory site count'
+         if (cc) then
+            if (.not.ham%ccor_2c.or..not.ham%ccor_strict.or.ham%ccor_vmt_mode/='surface_scalar') &
+               error stop 'GASA CCOR requires strict surface_scalar data'
+            if (.not.allocated(lat%alpha_dot).or..not.allocated(lat%num)) error stop 'GASA missing CCOR screening'
+            if (size(lat%num)<lat%nbas.or.size(lat%alpha_dot,1)<9.or.size(lat%alpha_dot,3)<lat%nbas) &
+               error stop 'GASA incomplete CCOR screening domain'
+            allocate(unit_width(m),ccd(m,0:2),k2(m,m),k3(m,m))
+            unit_width=1
+            vmt=ham%ccor_vmt_scalar()+vshift
+            if (.not.ieee_is_finite(vmt)) error stop 'GASA nonfinite CCOR reference'
+         end if
+         do ia=1,lat%nbas
+            it=lat%iz(ia)
+            first=9*(ia-1)
+            associate(axis=>this%gasa_axes(:,3,ia),par=>lat%symbolic_atoms(it)%potential)
+               spin=axis(1)*sigma_x+axis(2)*sigma_y+axis(3)*sigma_z
+               if (cc) then
+                  if (.not.allocated(par%screening_alpha).or.lat%num(ia)<1.or.lat%num(ia)>size(lat%alpha_dot,2)) &
+                     error stop 'GASA missing site CCOR screening'
+                  call ham%build_ccor_coefficients(ia,it,ccd(first+1:first+9,:))
+               end if
+               do l=0,2
+                  if (any(par%ppar(l,:)<=0).or..not.all(ieee_is_finite(par%ppar(l,:)))) &
+                     error stop 'GASA requires positive PPAR'
+                  last=first+(l+1)**2
+                  do i=first+l*l+1,last
+                     w(:,:,i)=lab_factor(par%width_band(l+1,:),spin)
+                     d(:,:,i)=lab_factor(par%shifted_band(l+1,:),spin)
+                     e(:,:,i)=lab_factor(par%center_band(l+1,:)-par%shifted_band(l+1,:),spin)
+                     q(:,:,i)=lab_factor(par%obar(l+1,:),spin)
+                     p(:,:,i)=lab_factor(par%ppar(l,:)**(-2),spin)
+                  end do
+               end do
+            end associate
+         end do
+         ! Reuse the scalar CCOR machinery. The endpoint widths are
+         ! spin matrices, so they multiply the finished orbital kernel.
+         if (cc) call ham%build_ccor_overlap(s,sd,unit_width,ccd(:,0),ccd(:,1),s,ccd(:,2),s,k2,k3)
+      end associate
+
+      h=czero
+      o=czero
+      do j=1,m
+         ja=(j-1)/9+1
+         do i=1,m
+            ww=matmul(w(:,:,i),w(:,:,j))
+            bi=s(i,j)*ww
+            if (i==j) bi=bi+d(:,:,i)
+            ai=matmul(q(:,:,i),bi)
+            if (i==j) ai=ai+sigma_0
+            pi_b=matmul(p(:,:,i),bi)
+            b(i:i+m:m,j:j+m:m)=bi
+            a(i:i+m:m,j:j+m:m)=ai
+            pb(i:i+m:m,j:j+m:m)=pi_b
+            ba(i:i+m:m,j:j+m:m)=bi+matmul(e(:,:,i),ai)
+            epb(i:i+m:m,j:j+m:m)=matmul(e(:,:,i),pi_b)
+            if (cc) then
+               ki=(k2(i,j)+k3(i,j))*ww
+               h(i:i+m:m,j:j+m:m)=vmt*ki
+               o(i:i+m:m,j:j+m:m)=ki
+               ! Retain the original channel-resolved maxK diagnostic.
+               ia=(i-1)/9+1
+               ki=matmul(conjg(transpose(this%gasa_rot(:,:,ia))),matmul(ki,this%gasa_rot(:,:,ja)))
+               maxk=max(maxk,maxval(abs(ki)))
+            end if
+         end do
+      end do
+      ! O = A^dag A + B^dag p B + K
+      ! H = A^dag (B + E A) + B^dag E p B + Vref K
+      call zgemm('C','N',n,n,n,cone,a,n,a,n,cone,o,n)
+      call zgemm('C','N',n,n,n,cone,b,n,pb,n,cone,o,n)
+      call zgemm('C','N',n,n,n,cone,a,n,ba,n,cone,h,n)
+      call zgemm('C','N',n,n,n,cone,b,n,epb,n,cone,h,n)
       if (soc) then
-         call gasa_soc_local(a,b,this%gasa_xi,this%gasa_axes,h0)
-         h=h+this%soc_scale*h0
+         ! The projected operator X^dag U_i [U_i^dag L.S U_i] U_i^dag X
+         ! includes the radial xi_{s,u;t,v} between the two local channels.
+         call project_rows(this%gasa_rot,a)
+         call project_rows(this%gasa_rot,b)
+         call gasa_soc_local(a,b,this%gasa_xi,this%gasa_axes,pb)
+         h=h+this%soc_scale*pb
       end if
-   end subroutine local_pencil
+   end subroutine lab_pencil
 
    subroutine single_pencil(this,n,cc,soc,h,o,maxk)
       class(self), intent(inout) :: this
@@ -478,7 +568,7 @@ contains
                if (cc) sd=sd+phase*transpose(lat%sdot(1:9,1:9,j,1))
             end do
             if (this%control%is_noncollinear()) then
-               call local_pencil(this,sb,sd,cc,soc,0.0_rp,h(:,:,k,1),o(:,:,k,1),maxk)
+               call lab_pencil(this,sb,sd,cc,soc,0.0_rp,h(:,:,k,1),o(:,:,k,1),maxk)
                cycle
             end if
             do s=1,2
@@ -584,7 +674,7 @@ contains
                end do
             end do
             if (this%control%is_noncollinear()) then
-               call local_pencil(this,sb,sd,cc,soc,vshift,h(:,:,k,1),o(:,:,k,1),maxk)
+               call lab_pencil(this,sb,sd,cc,soc,vshift,h(:,:,k,1),o(:,:,k,1),maxk)
                cycle
             end if
             ! Contract the full symbol, retaining all intermediate sites in K3.
