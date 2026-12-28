@@ -29,6 +29,10 @@ for m in plain fftw; do
   "$fc" "${opts[@]}" "$SRC/source/gasa_convolution.f90" "$SRC/source/gasa_solver.f90" "$SRC/source/gasa_density.f90" \
     "$V/test_windows.f90" "${flags[@]}" -lopenblas -o windows
   ./windows
+  "$fc" "${opts[@]}" "$SRC/source/gasa_convolution.f90" "$SRC/source/gasa_solver.f90" "$V/test_onsite.f90" \
+    "$B/source/librslmto.a" "$B/source/include_codes/abspinlib/libabspinlib.a" \
+    "$B/source/include_codes/strux_lib/libstrux_lib.a" -lopenblas -fopenmp -ldl "${flags[@]}" -o onsite
+  ./onsite
   for arg in bad_k no_higher no_cuts bad_cuts short_grid bad_rot bad_rows; do
     if ./windows "$arg" >reject.log 2>&1; then exit 2; fi
     case "$arg" in

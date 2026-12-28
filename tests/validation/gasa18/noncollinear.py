@@ -57,7 +57,20 @@ def case(args, tag, directions, nsp=4, solver='matched', scale=1., beta=(0., 0.)
         if steps > 1:
             close(tag+' reuse', old[1:], new[:-1])
         z = (v*old).sum(axis=-1)
-        close(tag+' projection', spin[:, :, 2], z)
+        close(tag+' incoming', spin[:, :, 2], z)
+        projected = (v*new).sum(axis=-1)
+        if forced:
+            projected[:, 1] = 0.
+        close(tag+' radial', data[:, :, 2], projected)
+        q0 = data[:, :, 16:22].reshape(steps, 2, 2, 3)
+        close(tag+' signed population', (q0[:, :, 0]-q0[:, :, 1]).sum(axis=-1), projected)
+        windows = read('gasa_windows')[:, :, 132:252].reshape(steps, 2, 2, 3, 4, 5)
+        close(tag+' window populations', windows[..., 0].sum(axis=-1), q0)
+        orbital = np.loadtxt(d/'gasa_orbital.dat', ndmin=2)
+        close(tag+' final site', orbital[:, :2], np.array([[steps, 1], [steps, 2]]))
+        check(np.isfinite(orbital).all(), 'nonfinite orbital')
+        if tag == 'mix':
+            check(np.max(np.abs(projected-z)) > 1.e-8, 'missing axis change')
         transverse = np.linalg.norm(v-old*z[..., None], axis=-1)
         if forced:
             check(np.max(np.abs(v[:, 1])) > 1.e-6, 'missing raw hybridization spin')
@@ -67,7 +80,10 @@ def case(args, tag, directions, nsp=4, solver='matched', scale=1., beta=(0., 0.)
             transverse[:, 1] = 0.
         close(tag+' transverse', axes[:, :, 9], transverse)
         b = np.array(beta)[:, None]
-        expected = normalize((1-b)*old + b*np.sign(z[..., None])*normalize(v))
+        target = old.copy()
+        active = np.linalg.norm(v, axis=-1) > 1.e-11
+        target[active] = np.where(z[active,None] < 0, -1., 1.)*normalize(v[active])
+        expected = normalize((1-b)*old + b*target)
         if forced:
             expected[:, 1] = initial[1]
         close(tag+' mixing', new, expected)
@@ -75,6 +91,8 @@ def case(args, tag, directions, nsp=4, solver='matched', scale=1., beta=(0., 0.)
             saved = []
             for label in ('Fe', 'Co'):
                 text = (d/f'{label}_{suffix}.nml').read_text()
+                lmom = np.fromstring(text.split(' lmom = ')[1].splitlines()[0], sep=',')
+                close(tag+' orbital '+label+' '+suffix, lmom, orbital[len(saved), 2:])
                 saved.append(np.fromstring(text.split(' mom = ')[1].splitlines()[0], sep=','))
             close(tag+' '+suffix, np.asarray(saved), new[-1])
         if steps > 1 and max(beta) > 0 and not forced:
@@ -117,7 +135,16 @@ def suite(args):
     b, n = case(args, 'recursion', u, solver='rs')
     close('real-space moments', a, b)
     close('real-space spin', m, n)
-    case(args, 'mix', u, beta=(.35, 0.), steps=2)
+    def orbital(tag):
+        return np.loadtxt(args.dest/(args.cc+'_'+tag)/'gasa_orbital.dat')[:, 2:]
+    close('orbital reversal', orbital('magnetic'), -orbital('reversed'))
+    close('orbital rs', orbital('magnetic'), orbital('recursion'))
+    close('scalar orbital', orbital('zero'), 0.)
+    a, m = case(args, 'mix', u, beta=(.35, 0.), steps=2)
+    b, n = case(args, 'mix_rs', u, solver='rs', beta=(.35, 0.), steps=2)
+    close('rematched radial moments', a, b, tol=1.e-9)
+    close('rematched spin', m, n, tol=1.e-9)
+    close('rematched orbital', orbital('mix'), orbital('mix_rs'), tol=1.e-9)
     case(args, 'forced', u, beta=(.35, 1.), steps=2, forced=True)
     case(args, 'bad', u, beta=(1.1, 0.), reject=True)
 

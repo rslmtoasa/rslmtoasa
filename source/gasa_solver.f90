@@ -7,7 +7,7 @@ module gasa_solver_mod
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    implicit none
    private
-   public :: gasa_solve, project_rows
+   public :: gasa_solve, project_rows, gasa_onsite
    real(rp), parameter :: pi=acos(-1.0_rp), kt=0.0258519998_rp/13.605703976_rp
 contains
    ! Apply the local spinor bra to each *orbital* before contracting
@@ -34,17 +34,17 @@ contains
 
    ! Map metric to the identity, retaining the positive square root for
    ! the physical projection in the independent generalized eigenproblem.
-   subroutine one_block(h,o,t,ld,stats,e,w,ud,rot)
+   subroutine one_block(h,o,t,ld,stats,e,w,ud,rot,vec)
       complex(rp), intent(in) :: h(:,:),o(:,:)
       complex(rp), intent(out) :: t(:,:)
       integer, intent(in) :: ld
       real(rp), intent(out), optional :: e(:),w(:,:)
-      complex(rp), intent(out), optional :: ud(:,:)
+      complex(rp), intent(out), optional :: ud(:,:),vec(:,:)
       complex(rp), intent(in), optional :: rot(:,:,:)
       real(rp), intent(inout) :: stats(:)
       complex(rp) :: a(ld,ld),b(ld,ld),v(ld,ld),rt(ld,ld),r(ld,ld),work(max(2048,33*ld))
       real(rp) :: ow(ld),rw(max(128,3*ld))
-      integer :: m,info,i,ia,l
+      integer :: m,info,i,ia,l,ell,last
       m=size(o,1)
       if (.not.all(ieee_is_finite(abs(h))).or..not.all(ieee_is_finite(abs(o)))) error stop 'GASA nonfinite pencil'
       stats(1)=max(stats(1),maxval(abs(h-conjg(transpose(h)))))
@@ -78,12 +78,15 @@ contains
             end do
             stats(5)=max(stats(5),maxval(abs(matmul(h,aa)-u)))
             x=matmul(y,aa)
+            if (present(vec)) vec=x
             if (present(rot)) call project_rows(rot,x)
             w=abs(x)**2
             if (present(ud)) then
                do ia=1,size(ud,1)
-                  l=9*(ia-1)+1
-                  ud(ia,:)=sum(x(l:l+8,:)*conjg(x(l+m/2:l+m/2+8,:)),dim=1)
+                  ell=mod(ia-1,3)
+                  l=9*((ia-1)/3)+ell*ell+1
+                  last=l+2*ell
+                  ud(ia,:)=sum(x(l:last,:)*conjg(x(l+m/2:last+m/2,:)),dim=1)
                end do
             end if
             if (maxval(abs(sum(w,dim=1)-1))>1.e-11_rp.or.stats(5)>1.e-10_rp) &
@@ -159,7 +162,7 @@ contains
       complex(rp), optional, intent(out) :: ud(:,0:)
       complex(rp), optional, intent(in) :: rot(:,:,:)
       complex(rp) :: pair_even,pair_odd
-      integer :: m,nc,i,k,j,d,ia
+      integer :: m,nc,i,k,j,d,ia,ell,lo
       real(rp) :: even,odd
       type(gasa_plan) :: plan
       m=size(t,1)
@@ -190,14 +193,18 @@ contains
       end do
       if (present(ud)) then
          ud=0
-         do i=1,m/2
-            ia=(i-1)/9+1
-            ud(ia,1)=ud(ia,1)+z(i,i+m/2,1)
+         do ia=1,size(ud,1)
+            ell=mod(ia-1,3)
+            lo=9*((ia-1)/3)+ell*ell+1
+            do i=lo,lo+2*ell
+               ud(ia,1)=ud(ia,1)+z(i,i+m/2,1)
+            end do
          end do
       end if
       do j=1,d/2
          call conv_apply(plan,t,v,z)
          z=2*z-u
+         !$omp parallel do private(even,odd,k) schedule(static) if(m>=72.and.nc>=8)
          do i=1,m
             even=0
             odd=0
@@ -208,14 +215,18 @@ contains
             mom(i,2*j)=2*even-1
             mom(i,2*j+1)=2*odd-mom(i,1)
          end do
+         !$omp end parallel do
          ! Same propagated columns as the longitudinal moments. For a
          ! spin-flip matrix element the zeroth Chebyshev moment is zero.
          if (present(ud)) then
+            !$omp parallel do private(ell,lo,pair_even,pair_odd,k,i) schedule(static) if(m>=72.and.nc>=8)
             do ia=1,size(ud,1)
+               ell=mod(ia-1,3)
+               lo=9*((ia-1)/3)+ell*ell+1
                pair_even=0
                pair_odd=0
                do k=1,nc
-                  do i=9*ia-8,9*ia
+                  do i=lo,lo+2*ell
                      pair_even=pair_even+dot_product(v(:,i,k),v(:,i+m/2,k))
                      pair_odd=pair_odd+dot_product(v(:,i,k),z(:,i+m/2,k))
                   end do
@@ -223,6 +234,7 @@ contains
                ud(ia,2*j)=2*pair_even
                ud(ia,2*j+1)=2*pair_odd-ud(ia,1)
             end do
+            !$omp end parallel do
          end if
          ! Rotate the three buffers without copying two full cell matrices.
          call move_alloc(u,tmp)
@@ -281,9 +293,9 @@ contains
       integer :: j,k,d
       d=ubound(c,1)
       a(0:d)=c
-      do k=0,4
+      do k=0,ubound(q,2)
          if (k>=first) q(:,k)=matmul(mom(:,0:d),a(0:d))
-         if (k==4) exit
+         if (k==ubound(q,2)) exit
          b(0:d)=mid*a(0:d)
          b(d+1)=0
          do j=0,d
@@ -372,7 +384,7 @@ contains
    ! For collinear cells each output column is [sites 1..N up, sites 1..N down],
    ! with nine consecutive cubic harmonics per site. Preserve the one-site
    ! coupled-spin layout and its LAPACK leading dimensions.
-   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window,nz,rho_ud,rot)
+   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window,nz,rho_ud,rot,cross)
       character(*), intent(in) :: mode
       integer, intent(in) :: n,lld
       integer, optional, intent(in) :: nz
@@ -390,7 +402,12 @@ contains
       complex(rp), optional, intent(in) :: rot(:,:,:)
       ! This diagnostic is independent of the radial feedback.
       complex(rp), optional, intent(out) :: rho_ud(:)
+      ! Off-diagonal shell moments in the same frame as the diagonals.
+      ! (3*(site-1)+l+1, energy power, 0 for full band or 1:4 for windows)
+      complex(rp), optional, intent(out) :: cross(:,0:,0:)
       complex(rp), allocatable :: pair(:,:),states(:,:,:)
+      real(rp), allocatable :: xy(:,:),temp(:,:)
+      integer :: sh,deg
       real(rp), allocatable :: filters(:,:)
       real(rp) :: f0(4),f1(4),f2(4)
       integer :: iw
@@ -435,10 +452,19 @@ contains
       if (present(rho_ud)) then
          if (ns/=1.or.size(rho_ud)/=m/18) error stop 'GASA invalid spin trace dimensions'
          rho_ud=0
+      end if
+      sh=m/6
+      deg=merge(4,2,present(higher))
+      if (present(cross)) then
+         if (ns/=1.or.any(shape(cross)/=[sh,deg+1,merge(5,1,present(window))])) &
+            error stop 'GASA inconsistent shell coherence'
+         cross=0
+      end if
+      if (present(rho_ud).or.present(cross)) then
          if (rs) then
-            allocate(pair(m/18,0:ncfs-1+merge(4,2,present(higher))))
+            allocate(pair(sh,0:ncfs-1+deg))
          else
-            allocate(states(m/18,m,nc))
+            allocate(states(sh,m,nc))
          end if
       end if
       allocate(t(m,m,nc,ns),c(0:ncfs-1))
@@ -450,7 +476,7 @@ contains
          do k=1,nc
             if (rs) then
                call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats)
-            else if (present(rho_ud)) then
+            else if (allocated(states)) then
                call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats,eig(:,k,s),w(:,:,k,s),states(:,:,k),rot)
             else
                call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats,eig(:,k,s),w(:,:,k,s),rot=rot)
@@ -518,7 +544,6 @@ contains
          ! Form E and E^2 times the same degree-(ncfs-1) occupation.
          ! Two extra product moments do not change its Jackson resolution.
          do j=0,ncfs-1
-            if (present(rho_ud)) rho_ud=rho_ud+c(j)*pair(:,j)
             base=c(j)*mom(:,j)
             raw(:,0)=raw(:,0)+base
             raw(:,1)=raw(:,1)+0.5_rp*c(j)*(mom(:,abs(j-1))+mom(:,j+1))
@@ -526,10 +551,28 @@ contains
          end do
          raw(:,2)=half**2*raw(:,2)+2*mid*half*raw(:,1)+mid**2*raw(:,0)
          raw(:,1)=half*raw(:,1)+mid*raw(:,0)
+         if (present(cross)) then
+            ! Reuse the real diagonal filter, including its E and E^2 tails.
+            allocate(xy(2*sh,0:ubound(pair,2)),temp(2*sh,0:deg))
+            xy(1:sh,:)=real(pair,rp)
+            xy(sh+1:,:)=aimag(pair)
+            call power_sums(mid,half,c,xy,0,temp)
+            cross(:,:,0)=cmplx(temp(:sh,:),temp(sh+1:,:),rp)
+         else if (present(rho_ud)) then
+            do i=1,m/18
+               do j=0,ncfs-1
+                  rho_ud(i)=rho_ud(i)+c(j)*sum(pair(3*i-2:3*i,j))
+               end do
+            end do
+         end if
          if (present(higher)) call power_sums(mid,half,c,mom,3,higher)
          if (present(window)) then
             do iw=1,4
                call power_sums(mid,half,filters(:,iw),mom,0,window(:,:,iw))
+               if (present(cross)) then
+                  call power_sums(mid,half,filters(:,iw),xy,0,temp)
+                  cross(:,:,iw)=cmplx(temp(:sh,:),temp(sh+1:,:),rp)
+               end if
             end do
          end if
       else
@@ -541,14 +584,7 @@ contains
                   xx=eig(i,k,s)
                   if (mode=='matched') then
                      x=(xx-mid)/half
-                     b1=0
-                     b2=0
-                     do j=ncfs-1,1,-1
-                        b0=2*x*b1-b2+c(j)
-                        b2=b1
-                        b1=b0
-                     end do
-                     f(i,k,s)=x*b1-b2+c(0)
+                     f(i,k,s)=occupation_clenshaw(x,c)
                      if (present(window)) then
                         ! Independent direct projection on the matched path.
                         f1=0
@@ -562,12 +598,21 @@ contains
                         do j=0,4
                            do iw=1,4
                               window(p:q,j,iw)=window(p:q,j,iw)+w(:,i,k,s)*f0(iw)
+                              if (present(cross)) cross(:,j,iw)=cross(:,j,iw)+states(:,i,k)*f0(iw)
                            end do
                            f0=f0*xx
                         end do
                      end if
                   end if
-                  if (present(rho_ud)) rho_ud=rho_ud+states(:,i,k)*(f(i,k,s)/nc)
+                  if (present(cross)) then
+                     do j=0,deg
+                        cross(:,j,0)=cross(:,j,0)+states(:,i,k)*(f(i,k,s)*xx**j/nc)
+                     end do
+                  else if (present(rho_ud)) then
+                     do j=1,m/18
+                        rho_ud(j)=rho_ud(j)+sum(states(3*j-2:3*j,i,k))*(f(i,k,s)/nc)
+                     end do
+                  end if
                   do j=0,2
                      raw(p:q,j)=raw(p:q,j)+w(:,i,k,s)*(f(i,k,s)*xx**j/nc)
                   end do
@@ -586,6 +631,18 @@ contains
              maxval(abs(sum(window(:,3:4,:),dim=3)-higher))>1.e-10_rp) &
             error stop 'GASA inconsistent window projections'
       end if
+      if (present(cross)) then
+         if (.not.all(ieee_is_finite(abs(cross)))) error stop 'GASA nonfinite shell coherence'
+         if (present(window)) then
+            if (maxval(abs(sum(cross(:,:,1:4),dim=3)-cross(:,:,0)))>1.e-10_rp) &
+               error stop 'GASA inconsistent window coherence'
+         end if
+         if (present(rho_ud)) then
+            do i=1,m/18
+               rho_ud(i)=sum(cross(3*i-2:3*i,0,0))
+            end do
+         end if
+      end if
       stats(8)=sum(raw(:,0))-target
       if (present(higher)) then
          if (.not.all(ieee_is_finite(higher))) error stop 'GASA nonfinite higher moments'
@@ -593,4 +650,98 @@ contains
       if (.not.all(ieee_is_finite(raw)).or.abs(stats(8))>1.e-11_rp.or. &
           minval(raw(:,0))< -1.e-11_rp.or.maxval(raw(:,0))>1+1.e-11_rp) error stop 'GASA invalid population'
    end subroutine
+   ! One diagnostic pass on the last electronic pencil. Return the complete
+   ! origin-cell block in the laboratory, spin-major symmetric Lowdin basis.
+   ! The incoming chemical potential and scale belong to this same pencil.
+   subroutine gasa_onsite(mode,n,lld,h,o,mu,mid,half,density)
+      character(*), intent(in) :: mode
+      integer, intent(in) :: n,lld
+      complex(rp), intent(in) :: h(:,:,:,:),o(:,:,:,:)
+      real(rp), intent(in) :: mu,mid,half
+      complex(rp), intent(out) :: density(:,:)
+      type(gasa_plan) :: plan
+      integer :: m,nc,i,j,k
+      real(rp) :: stats(8),occ
+      real(rp), allocatable :: c(:),e(:),w(:,:)
+      complex(rp), allocatable :: t(:,:,:),u(:,:,:),v(:,:,:),z(:,:,:),tmp(:,:,:)
+      complex(rp), allocatable :: vec(:,:),weighted(:,:)
+      complex(rp), parameter :: one=(1.0_rp,0.0_rp)
+
+      m=size(h,1)
+      nc=size(h,3)
+      if (m<18.or.mod(m,18)/=0.or.size(h,2)/=m.or.size(h,4)/=1.or. &
+          any(shape(o)/=shape(h)).or.any(shape(density)/=[m,m]).or. &
+          n<2.or.(nc/=n*n.and.nc/=n**3).or.lld<2) error stop 'GASA invalid onsite dimensions'
+      if (.not.all(ieee_is_finite([mu,mid,half])).or.half<=0) error stop 'GASA invalid onsite scale'
+      stats=0
+      stats(3)=huge(1.0_rp)
+      if (mode/='k') then
+         allocate(c(0:2*lld+1))
+         call coeff(mu,mid,half,c)
+      end if
+      density=0
+      select case (mode)
+      case ('rs')
+         allocate(t(m,m,nc),u(m,m,nc),v(m,m,nc),z(m,m,nc))
+         do k=1,nc
+            call one_block(h(:,:,k,1),o(:,:,k,1),t(:,:,k),m,stats)
+            do i=1,m
+               t(i,i,k)=t(i,i,k)-mid
+            end do
+         end do
+         t=t/half
+         call conv_init(plan,m,n,nc/(n*n))
+         u=0
+         do i=1,m
+            u(i,i,1)=one
+         end do
+         ! conv_apply already includes 1/nc. Use the full origin matrix
+         ! of each Chebyshev vector, without the diagonal doubling trick.
+         call conv_apply(plan,t,u,v)
+         density=c(0)*u(:,:,1)+c(1)*v(:,:,1)
+         do j=2,ubound(c,1)
+            call conv_apply(plan,t,v,z)
+            z=2*z-u
+            density=density+c(j)*z(:,:,1)
+            call move_alloc(u,tmp)
+            call move_alloc(v,u)
+            call move_alloc(z,v)
+            call move_alloc(tmp,z)
+         end do
+         call conv_free(plan)
+      case ('matched','k')
+         allocate(t(m,m,1),e(m),w(m,m),vec(m,m),weighted(m,m))
+         do k=1,nc
+            call one_block(h(:,:,k,1),o(:,:,k,1),t(:,:,1),m,stats,e,w,vec=vec)
+            if (maxval(abs(e-mid))/half>0.850001_rp) error stop 'GASA onsite spectral enclosure failed'
+            do i=1,m
+               if (mode=='matched') then
+                  occ=occupation_clenshaw((e(i)-mid)/half,c)
+               else
+                  occ=1/(1+exp(min(600.0_rp,(e(i)-mu)/kt)))
+               end if
+               weighted(:,i)=(occ/nc)*vec(:,i)
+            end do
+            call zgemm('N','C',m,m,m,one,weighted,m,vec,m,one,density,m)
+         end do
+      case default
+         error stop 'GASA invalid onsite solver'
+      end select
+      if (.not.all(ieee_is_finite(abs(density)))) error stop 'GASA nonfinite onsite density'
+      if (maxval(abs(density-conjg(transpose(density))))>1.e-10_rp) error stop 'GASA non-Hermitian onsite density'
+   end subroutine gasa_onsite
+
+   pure real(rp) function occupation_clenshaw(x,c) result(f)
+      real(rp), intent(in) :: x,c(0:)
+      real(rp) :: b0,b1,b2
+      integer :: j
+      b1=0
+      b2=0
+      do j=ubound(c,1),1,-1
+         b0=2*x*b1-b2+c(j)
+         b2=b1
+         b1=b0
+      end do
+      f=x*b1-b2+c(0)
+   end function occupation_clenshaw
 end module

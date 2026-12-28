@@ -109,7 +109,7 @@ module spin_density_mod
    end interface spin_density
 
    public :: sd_matrix_from_cartesian
-   public :: sd_cartesian_from_matrix
+   public :: sd_cartesian_from_matrix, sd_project_block
 
 contains
 
@@ -261,13 +261,24 @@ contains
       class(spin_density), intent(in) :: this
       integer, intent(in) :: isite, il, iorder
       real(rp), intent(out) :: up, down
-      real(rp) :: n, m(3), axis(3)
+      real(rp) :: axis(3)
 
       call this%get_axis(isite, axis)
-      call this%cartesian(isite, il, iorder, n, m)
+      call check_index(this, isite, il, iorder, 'project_radial')
+      call sd_project_block(this%rho(:, :, il, isite, iorder), axis, up, down)
+   end subroutine project_radial
+
+   !> Linear radial projection on a unit axis. Also applies to individual
+   !> window and higher energy moments outside the three-order SCF object.
+   pure subroutine sd_project_block(block, axis, up, down)
+      complex(rp), intent(in) :: block(2,2)
+      real(rp), intent(in) :: axis(3)
+      real(rp), intent(out) :: up, down
+      real(rp) :: n, m(3)
+      call sd_cartesian_from_matrix(block, n, m)
       up = 0.5_rp*(n + dot_product(m, axis))
       down = 0.5_rp*(n - dot_product(m, axis))
-   end subroutine project_radial
+   end subroutine sd_project_block
 
    !---------------------------------------------------------------------------
    !> @brief The three radial band moments the SCF consumes for one (site,l,spin).

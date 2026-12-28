@@ -121,9 +121,11 @@ contains
       end if
 #endif
       ! Combine inverse normalization with each block multiply.
+      !$omp parallel do schedule(static) if(m>=72.and.plan%nc>=8)
       do j=1,plan%nc
          call zgemm('N','N',m,m,m,scale,symbol(1,1,j),m,plan%a(1,1,j),m,zero,plan%b(1,1,j),m)
       end do
+      !$omp end parallel do
 #ifdef USE_GASA_FFTW
       call execute(plan%backward,b,b)
       y = plan%b

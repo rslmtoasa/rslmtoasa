@@ -332,6 +332,9 @@ module self_mod
       ! nsp=3,4 use independent local channel axes in a periodic cell.
       real(rp), allocatable :: gasa_axes(:,:,:)
       complex(rp), allocatable :: gasa_rot(:,:,:)
+      ! Last coupled pencil, retained only until the final orbital trace.
+      complex(rp), allocatable :: gasa_h(:,:,:,:),gasa_o(:,:,:,:)
+      real(rp) :: gasa_scale(3)
       real(rp) :: gasa_transverse = 0.0_rp
       real(rp) :: gasa_site_residual = 0.0_rp
       real(rp) :: gasa_residual = 0.0_rp
@@ -479,6 +482,9 @@ module self_mod
          class(self), intent(inout) :: this
          integer, intent(in) :: iteration
       end subroutine gasa_moments
+      module subroutine gasa_orbitals(this)
+         class(self), intent(inout) :: this
+      end subroutine gasa_orbitals
 
       module subroutine update_gbt_constraint_field(this)
          class(self), intent(inout) :: this
@@ -2350,6 +2356,7 @@ contains
             niter = niter + 1
          end if
       end do
+      if (allocated(this%gasa_h)) call gasa_orbitals(this)
       if (this%use_bdg) then
          call this%finalize_bdg_scf()
       else
@@ -3011,6 +3018,12 @@ contains
          if (this%control%is_noncollinear()) then
             write(newunit,'(a,es24.15)') 'Free-site transverse residual (muB) = ',this%gasa_transverse
             write(newunit,'(a)') 'See gasa_axes.dat for local input and mixed spin axes.'
+            do ia=1,this%lattice%nrec
+               lmom(ia,:)=this%symbolic_atom(ia)%potential%lmom
+            end do
+            write(newunit,'(a,3es24.15)') 'Lowdin orbital xyz (hbar) = ', &
+               sum(lmom,dim=1)
+            write(newunit,'(a)') 'See gasa_orbital.dat for final site orbital projections in laboratory axes.'
          else
             write(newunit,'(a,3es24.15)') 'Common spin axis = ',this%gasa_frame(:,3)
          end if

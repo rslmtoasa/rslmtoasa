@@ -1,12 +1,12 @@
 ! One independent radial problem per periodic spd site. The native driver
 ! owns PL, mixing, electrostatics, LMTST, PREDLS and atomic output.
 submodule(self_mod) self_gasa
-   use gasa_solver_mod, only: gasa_solve, project_rows
+   use gasa_solver_mod, only: gasa_solve, project_rows, gasa_onsite
    use gasa_density_mod, only: translate_powers
    use gasa_soc_mod, only: gasa_soc_matrix, gasa_soc_spinor, gasa_spin_frame
    use gasa_soc_mod, only: gasa_local_frame, gasa_soc_local
    use magnetic_representation_mod, only: periodic_nc
-   use spin_density_mod, only: sd_cartesian_from_matrix
+   use spin_density_mod, only: sd_cartesian_from_matrix, sd_project_block, spin_density
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 contains
    ! Accept both a shared spin marker with signed PL/QL (legacy GASA)
@@ -75,12 +75,14 @@ contains
    module subroutine gasa_moments(this,iteration)
       class(self), intent(inout) :: this
       integer, intent(in) :: iteration
-      complex(rp), allocatable :: h(:,:,:,:),o(:,:,:,:),rho_ud(:)
+      complex(rp), allocatable :: h(:,:,:,:),o(:,:,:,:),rho_ud(:),coherence(:,:,:)
+      type(spin_density), allocatable :: sd
       real(rp), allocatable :: windows(:,:,:)
       real(rp), allocatable :: raw(:,:),higher(:,:),extra(:,:,:,:),zspin(:),ne(:),eb(:)
       real(rp) :: mu,stats(8),val,maxk,err,old(3,2,3),beta,residual
       integer :: n,m,ns,u,ia,nsite,unit4
-      logical :: soc,cc,fourth,nc
+      logical :: soc,cc,fourth,nc,physical
+      character(256) :: reason
       associate(lat=>this%lattice,ham=>this%hamiltonian)
          nsite=lat%nbas
          if (this%control%calctype/='B'.or.nsite<1.or.lat%nrec/=nsite.or.lat%nbulk/=0.or.lat%ntype/=nsite.or. &
@@ -104,6 +106,7 @@ contains
          nc=this%control%is_noncollinear()
          m=merge(18,9,soc.or.nc)*nsite
          ns=merge(1,2,soc.or.nc)
+         if (allocated(this%gasa_h)) deallocate(this%gasa_h,this%gasa_o)
          allocate(h(m,m,n*n*lat%n3,ns),o(m,m,n*n*lat%n3,ns),raw(18*nsite,0:2),zspin(nsite),ne(nsite),eb(nsite))
          val=0
          do ia=1,nsite
@@ -118,7 +121,10 @@ contains
          end if
          if (cc.and.maxk<1.e-12_rp) error stop 'GASA empty combined correction'
          if (nc) then
-            allocate(rho_ud(nsite))
+            allocate(coherence(3*nsite,0:this%gasa_density_order,0:merge(4,0,this%gasa_density_windows==4)))
+            allocate(sd)
+            sd=spin_density(nsite,3)
+            sd%policy=this%control%density_policy
          else if (soc) then
             if (size(this%gasa_xi,1)==4) allocate(rho_ud(nsite))
          end if
@@ -127,15 +133,36 @@ contains
             allocate(higher(18*nsite,3:4),extra(3,2,3,nsite))
             if (this%gasa_density_windows==4) then
                allocate(windows(18*nsite,0:4,4))
-               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,this%gasa_cuts,windows,lat%n3,rho_ud,this%gasa_rot)
-               call mix_windows(this,iteration,mu,windows)
+               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,this%gasa_cuts,windows,lat%n3, &
+                               rho_ud,this%gasa_rot,coherence)
             else
-               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,nz=lat%n3,rho_ud=rho_ud,rot=this%gasa_rot)
+               call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,nz=lat%n3, &
+                            rho_ud=rho_ud,rot=this%gasa_rot,cross=coherence)
             end if
          else
-            call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,nz=lat%n3,rho_ud=rho_ud,rot=this%gasa_rot)
+            call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,nz=lat%n3, &
+                            rho_ud=rho_ud,rot=this%gasa_rot,cross=coherence)
          end if
-         call record_spin(this,iteration,raw,rho_ud)
+         if (nc) then
+            call move_alloc(h,this%gasa_h)
+            call move_alloc(o,this%gasa_o)
+            this%gasa_scale=[mu,stats(6:7)]
+            call collect_shells(sd,raw,coherence)
+            call sd%check_physicality(1.e-10_rp,physical,reason,val)
+            if (.not.physical) error stop 'GASA raw density: '//trim(reason)
+         end if
+         call record_spin(this,iteration,raw,rho_ud,sd)
+         if (nc) then
+            ! Keep the measured moment in the lab. Express the new axis
+            ! in the incoming spinor coordinates of *all* spectral blocks.
+            call update_gasa_axes(this,iteration)
+            do ia=1,nsite
+               call sd%set_axis(ia,matmul(transpose(this%gasa_axes(:,:,ia)),this%mix%mag_mix(ia,:)))
+               if (this%symbolic_atom(ia)%force_nonmagnetic) call unpolarize(sd,ia)
+            end do
+         end if
+         ! Take window seeds before project_site overwrites the input QL.
+         if (allocated(windows)) call mix_windows(this,iteration,mu,windows,sd,coherence)
          this%en%fermi=mu
          this%bands%qqv=val
          this%bands%eband=sum(raw(:,1))
@@ -143,12 +170,11 @@ contains
          ! Spin-major cell traces. Project all sites before PL and the native mixer.
          do ia=1,nsite
             if (fourth) then
-               call project_site(this,ia,raw,zspin(ia),ne(ia),eb(ia),higher,extra(:,:,:,ia))
+               call project_site(this,ia,raw,zspin(ia),ne(ia),eb(ia),sd,coherence,higher,extra(:,:,:,ia))
             else
-               call project_site(this,ia,raw,zspin(ia),ne(ia),eb(ia))
+               call project_site(this,ia,raw,zspin(ia),ne(ia),eb(ia),sd,coherence)
             end if
          end do
-         if (nc) call update_gasa_axes(this,iteration)
          call this%bands%calculate_pl(iteration=iteration)
          call this%mix%save_to('new',iteration=iteration,guard_collinear=.true.)
          if (fourth) then
@@ -165,6 +191,7 @@ contains
          if (iteration==1) then
             open(newunit=u,file='gasa.dat',status='replace',action='write')
             write(u,'(a)') '# it mu mz valence band Ry_offset maxK maxResidual Hdef Odef minO metric eigResidual center half chargeError Q0(6) Q2(6) PL(6) centers(6)'
+            if (nc) write(u,'(a)') '# mz = signed radial Q+ minus Q- on the mixed marker after constraints'
             if (nsite>1) write(u,'(a)') '# mz, valence, band and feedback per site. Final columns are site, electron excess, site residual'
          else
             open(newunit=u,file='gasa.dat',position='append',status='old',action='write')
@@ -204,50 +231,106 @@ contains
       end associate
    end subroutine gasa_moments
 
-   ! Use the same Pauli
-   ! convention as the other spin-density paths, including the sign of y.
-   subroutine record_spin(this,iteration,raw,rho_ud)
+   ! Trace the real harmonics of one shell, retaining the complex spin
+   ! coherence. All three inputs use the same incoming frame and gauge.
+   pure function shell_block(d,ud,ia,l) result(block)
+      real(rp), intent(in) :: d(:)
+      complex(rp), intent(in) :: ud(:)
+      integer, intent(in) :: ia,l
+      complex(rp) :: block(2,2)
+      integer :: i,j,m
+      i=9*(ia-1)+l*l+1
+      j=i+2*l
+      m=size(d)/2
+      block(1,1)=sum(d(i:j))
+      block(2,2)=sum(d(i+m:j+m))
+      block(1,2)=ud(3*(ia-1)+l+1)
+      block(2,1)=conjg(block(1,2))
+   end function shell_block
+
+   subroutine collect_shells(sd,raw,coherence)
+      type(spin_density), intent(inout) :: sd
+      real(rp), intent(in) :: raw(:,0:)
+      complex(rp), intent(in) :: coherence(:,0:,0:)
+      integer :: ia,l,k
+      do ia=1,sd%nsite
+         do l=0,2
+            do k=0,2
+               call sd%accumulate_block(ia,l+1,k+1,shell_block(raw(:,k),coherence(:,k,0),ia,l))
+            end do
+         end do
+      end do
+   end subroutine collect_shells
+
+   ! Suppress spin feedback only after measuring the raw valence spin.
+   subroutine unpolarize(sd,ia)
+      type(spin_density), intent(inout) :: sd
+      integer, intent(in) :: ia
+      associate(b=>sd%rho(:,:,:,ia,:))
+         b(1,1,:,:)=0.5_rp*(b(1,1,:,:)+b(2,2,:,:))
+         b(2,2,:,:)=b(1,1,:,:)
+         b(1,2,:,:)=0
+         b(2,1,:,:)=0
+      end associate
+   end subroutine unpolarize
+
+   subroutine record_spin(this,iteration,raw,rho_ud,sd)
       class(self), intent(inout) :: this
       integer, intent(in) :: iteration
       real(rp), intent(in) :: raw(:,0:)
       complex(rp), optional, intent(in) :: rho_ud(:)
+      type(spin_density), optional, intent(in) :: sd
       complex(rp) :: block(2,2)
       real(rp) :: pop,spin(3)
       integer :: ia,i,m,u
       m=size(raw,1)/2
       if (iteration==1) then
          open(newunit=u,file='gasa_spin.dat',status='replace',action='write')
-         write(u,'(a)') '# it site longitudinal Mx My Mz (muB), raw Lowdin valence spin before constraints'
+         write(u,'(a)') '# it site longitudinal Mx My Mz (muB), incoming axis, raw Lowdin valence spin before constraints'
       else
          open(newunit=u,file='gasa_spin.dat',status='old',position='append',action='write')
       end if
       do ia=1,this%lattice%nbas
-         i=9*ia
-         block=0
-         block(1,1)=sum(raw(i-8:i,0))
-         block(2,2)=sum(raw(m+i-8:m+i,0))
-         if (present(rho_ud)) then
-            block(1,2)=rho_ud(ia)
-            block(2,1)=conjg(rho_ud(ia))
+         if (present(sd)) then
+            call sd%site_cartesian(ia,1,pop,spin)
+         else
+            i=9*ia
+            block=0
+            block(1,1)=sum(raw(i-8:i,0))
+            block(2,2)=sum(raw(m+i-8:m+i,0))
+            if (present(rho_ud)) then
+               block(1,2)=rho_ud(ia)
+               block(2,1)=conjg(rho_ud(ia))
+            end if
+            call sd_cartesian_from_matrix(block,pop,spin)
          end if
-         call sd_cartesian_from_matrix(block,pop,spin)
          if (.not.all(ieee_is_finite(spin)).or.norm2(spin)>pop+1.e-10_rp) error stop 'GASA invalid spin density'
          this%gasa_spin(:,ia)=matmul(this%gasa_axes(:,:,ia),spin)
+         if (present(sd)) then
+            associate(p=>this%symbolic_atom(ia)%potential)
+               p%mom0=this%gasa_spin(:,ia)
+               if (this%symbolic_atom(ia)%force_nonmagnetic) p%mom0=0
+               p%mtot=norm2(p%mom0)
+            end associate
+         end if
          write(u,'(2i6,4(1x,es25.16e3))') iteration,ia,spin(3),this%gasa_spin(:,ia)
       end do
       close(u)
    end subroutine record_spin
 
-   ! The radial measures are diagonal projections on the incoming axis.
-   ! Rotate the site for the next rematch, using the existing Cartesian
+   ! Measure the residual on the incoming axis before using the Cartesian
    ! mixer. A signed negative longitudinal spin belongs to the down
    ! channel, so follow the nearest parallel/antiparallel axis without
    ! flipping the radial labels. A zero magbeta pins this axis only.
    subroutine update_gasa_axes(this,iteration)
       class(self), intent(inout) :: this
       integer, intent(in) :: iteration
-      real(rp) :: axis(3),v(3),z,trans(this%lattice%nrec)
+      real(rp) :: axis(3),v(3),z,trans(this%lattice%nrec),axis_floor
       integer :: ia,u
+      ! A normalized roundoff vector rotates even a spin-degenerate
+      ! sphere and perturbs the finite-depth enclosure. Keep the marker
+      ! below the population tolerance. Never zero the measured spin.
+      axis_floor=max(1.e-12_rp,min(1.e-11_rp,0.1_rp*this%conv_thr))
       this%gasa_transverse=0
       do ia=1,this%lattice%nrec
          axis=this%gasa_axes(:,3,ia)
@@ -258,7 +341,7 @@ contains
          this%mix%mag_new(ia,:)=axis
          if (this%symbolic_atom(ia)%force_nonmagnetic.or.this%mix%magbeta(ia)==0) cycle
          this%gasa_transverse=max(this%gasa_transverse,trans(ia))
-         if (norm2(v)>1.e-12_rp) this%mix%mag_new(ia,:)=sign(1.0_rp,z)*v/norm2(v)
+         if (norm2(v)>axis_floor) this%mix%mag_new(ia,:)=merge(-1.0_rp,1.0_rp,z<0)*v/norm2(v)
       end do
       call this%mix_magnetic_state()
       if (iteration==1) then
@@ -281,16 +364,38 @@ contains
       close(u)
    end subroutine update_gasa_axes
 
+   ! Project uncentered T4 and window moments using the same operation
+   ! as spin_density%project_radial. Keep the collinear sum unchanged.
+   function shell_pair(d,ia,l,forced,sd,coherence,k,w) result(pair)
+      real(rp), intent(in) :: d(:)
+      integer, intent(in) :: ia,l,k,w
+      logical, intent(in) :: forced
+      type(spin_density), optional, intent(in) :: sd
+      complex(rp), optional, intent(in) :: coherence(:,0:,0:)
+      real(rp) :: pair(2)
+      integer :: i,j,m
+      if (present(sd).and..not.forced) then
+         call sd_project_block(shell_block(d,coherence(:,k,w),ia,l),sd%axis(:,ia),pair(1),pair(2))
+      else
+         i=9*(ia-1)+l*l+1
+         j=i+2*l
+         m=size(d)/2
+         pair=[sum(d(i:j)),sum(d(i+m:j+m))]
+         if (forced) pair=0.5_rp*sum(pair)
+      end if
+   end function shell_pair
+
    ! Mix linear moments, never window centroids or normalized moments.
    ! Following the original rematch convention, store offsets relative
    ! to the input local E_nu and carry them with the moving radial basis.
-   subroutine mix_windows(this,iteration,mu,windows)
+   subroutine mix_windows(this,iteration,mu,windows,sd,coherence)
+      type(spin_density), optional, intent(in) :: sd
+      complex(rp), optional, intent(in) :: coherence(:,0:,0:)
       class(self), intent(inout) :: this
       integer, intent(in) :: iteration
       real(rp), intent(in) :: mu,windows(:,0:,:)
-      real(rp) :: new(0:4,4,3,2),old(0:4,4,3,2),origin(3,2),q(0:4),beta,residual,d,pop
-      integer :: u,ia,l,s,w,i,j,m,k,signum
-      m=9*this%lattice%nbas
+      real(rp) :: new(0:4,4,3,2),old(0:4,4,3,2),origin(3,2),q(0:4,2),beta,residual,d,pop
+      integer :: u,ia,l,s,w,k,signum
       beta=this%mix%beta
       this%gasa_window_residual=0
       if (iteration==1) then
@@ -303,18 +408,16 @@ contains
          associate(p=>this%symbolic_atom(ia)%potential,mixed=>this%gasa_windows(:,:,:,:,ia))
             origin=p%enu(0:2,:)+p%vmad
             old=mixed
-            do s=1,2
-               do l=0,2
-                  i=9*(ia-1)+l*l+1
-                  j=i+2*l
-                  do w=1,4
-                     if (this%symbolic_atom(ia)%force_nonmagnetic) then
-                        q=0.5_rp*(sum(windows(i:j,:,w),dim=1)+sum(windows(m+i:m+j,:,w),dim=1))
-                     else
-                        q=sum(windows(i+(s-1)*m:j+(s-1)*m,:,w),dim=1)
-                     end if
-                     new(:,w,l+1,s)=translate_powers(q,origin(l+1,s))
+            do l=0,2
+               do w=1,4
+                  do k=0,4
+                     q(k,:)=shell_pair(windows(:,k,w),ia,l,this%symbolic_atom(ia)%force_nonmagnetic,sd,coherence,k,w)
                   end do
+                  do s=1,2
+                     new(:,w,l+1,s)=translate_powers(q(:,s),origin(l+1,s))
+                  end do
+               end do
+               do s=1,2
                   if (.not.this%gasa_ready) then
                      ! Same symmetric two-point seed as the T4 closure.
                      ! Place each point only once, using its global energy.
@@ -340,35 +443,22 @@ contains
       close(u)
    end subroutine mix_windows
 
-   subroutine project_site(this,ia,raw,zspin,ne,eb,higher,extra)
+   subroutine project_site(this,ia,raw,zspin,ne,eb,sd,coherence,higher,extra)
+      type(spin_density), optional, intent(in) :: sd
+      complex(rp), optional, intent(in) :: coherence(:,0:,0:)
       class(self), intent(inout) :: this
       integer, intent(in) :: ia
       real(rp), intent(in) :: raw(:,0:)
       real(rp), intent(out) :: zspin,ne,eb
       real(rp), optional, intent(in) :: higher(:,3:)
       real(rp), optional, intent(out) :: extra(3,2,3)
-      real(rp) :: local(18,0:2),high(18,3:4),seed(3,2),mom(0:2),shift,total,centre,var,c3,c4
-      integer :: l,s,i1,i2,j
-      logical :: fourth
+      real(rp) :: high(3:4,2),seed(3,2),mom(0:2,2),shift,total,centre,var,c3,c4
+      integer :: l,s,k
+      logical :: fourth,forced
 
       fourth=present(higher)
       associate(atom=>this%symbolic_atom(ia),p=>this%symbolic_atom(ia)%potential)
-         do s=1,2
-            i1=9*(s-1)+1
-            j=9*(ia-1+(s-1)*this%lattice%nbas)+1
-            local(i1:i1+8,:)=raw(j:j+8,:)
-            if (fourth) high(i1:i1+8,:)=higher(j:j+8,:)
-         end do
-         ! For a constrained site hybridizing with a magnetic neighbour,
-         ! combine spin measures before computing the central moments.
-         if (atom%force_nonmagnetic.and.(fourth.or.this%lattice%nbas>1)) then
-            local(:9,:)=0.5_rp*(local(:9,:)+local(10:,:))
-            local(10:,:)=local(:9,:)
-            if (fourth) then
-               high(:9,:)=0.5_rp*(high(:9,:)+high(10:,:))
-               high(10:,:)=high(:9,:)
-            end if
-         end if
+         forced=atom%force_nonmagnetic.and.(present(sd).or.fourth.or.this%lattice%nbas>1)
          if (fourth) then
             if (.not.this%gasa_ready) then
                ! A legacy seed contains no higher moments. Use a symmetric
@@ -380,40 +470,95 @@ contains
                this%gasa_extra(:,:,3,ia)=p%ql(3,0:2,:)**2/seed
             end if
          end if
-         ne=sum(local(:,0))
-         eb=sum(local(:,1))
-         ! Native ASA spectral closure. Keep the site energy zero out of
-         ! the centered variance and subtract VMAD just once in the PL input.
+         ne=0
+         eb=0
+         zspin=0
          shift=p%vmad
-         do s=1,2
-            do l=0,2
-               i1=(s-1)*9+l*l+1
-               i2=(s-1)*9+(l+1)**2
-               mom=sum(local(i1:i2,:),dim=1)
-               total=mom(0)
+         do l=0,2
+            if (.not.present(sd)) then
+               do k=0,2
+                  mom(k,:)=shell_pair(raw(:,k),ia,l,forced,k=k,w=0)
+               end do
+            end if
+            if (fourth) then
+               do k=3,4
+                  high(k,:)=shell_pair(higher(:,k),ia,l,forced,sd,coherence,k,0)
+               end do
+            end if
+            do s=1,2
+               if (present(sd)) then
+                  call sd%radial_band_moments(ia,l+1,s,total,centre,var)
+                  mom(1,s)=centre*total
+               else
+                  total=mom(0,s)
+                  if (total<1.e-12_rp) error stop 'GASA empty radial channel'
+                  centre=mom(1,s)/total
+                  var=mom(2,s)-centre*mom(1,s)
+               end if
                if (total<1.e-12_rp) error stop 'GASA empty radial channel'
-               centre=mom(1)/total
-               var=mom(2)-centre*mom(1)
+               ne=ne+total
+               eb=eb+mom(1,s)
+               zspin=zspin+(3-2*s)*total
                if (var< -1.e-11_rp) error stop 'GASA negative second moment'
                p%gravity_center(l+1,s)=centre-shift
                p%ql(:,l,s)=[total,0.0_rp,max(0.0_rp,var)]
                if (fourth) then
                   ! Center the global moments before shifting to the atomic zero.
-                  c3=sum(high(i1:i2,3))-centre*(3*var+centre*mom(1))
-                  c4=sum(high(i1:i2,4))-centre*(4*c3+centre*(6*var+centre*mom(1)))
+                  c3=high(3,s)-centre*(3*var+centre*mom(1,s))
+                  c4=high(4,s)-centre*(4*c3+centre*(6*var+centre*mom(1,s)))
                   if (c4 < -1.e-11_rp .or. var*(c4-var**2/total) < c3**2-1.e-12_rp) &
                      error stop 'GASA4 invalid central moments'
                   extra(l+1,s,:)=[centre-shift-p%enu(l,s),c3,c4]
                end if
             end do
          end do
-         zspin=sum(local(:9,0))-sum(local(10:,0))
-         p%mom0=this%gasa_axes(:,3,ia)*zspin
-         if (this%control%is_noncollinear().and..not.atom%force_nonmagnetic) p%mom0=this%gasa_spin(:,ia)
-         p%mtot=norm2(p%mom0)
+         if (.not.present(sd)) then
+            p%mom0=this%gasa_axes(:,3,ia)*zspin
+            p%mtot=norm2(p%mom0)
+         end if
          call p%copy_mom_to_scal()
       end associate
    end subroutine project_site
+
+   ! Like HoH lmom, report +Tr(L D) in the real cubic basis. Take the
+   ! orbital trace independently of spin and of the radial marker.
+   module subroutine gasa_orbitals(this)
+      class(self), intent(inout) :: this
+      complex(rp), allocatable :: d(:,:)
+      complex(rp) :: orb(9,9),block(2,2)
+      integer :: ia,i,j,m,u
+      real(rp) :: pop,spin(3),total
+      m=9*this%lattice%nbas
+      allocate(d(2*m,2*m))
+      associate(scale=>this%gasa_scale)
+         call gasa_onsite(this%gasa_solver,this%lattice%n1,this%control%lld,this%gasa_h,this%gasa_o, &
+                          scale(1),scale(2),scale(3),d)
+      end associate
+      deallocate(this%gasa_h,this%gasa_o)
+      open(newunit=u,file='gasa_orbital.dat',status='replace',action='write')
+      write(u,'(a)') '# it site Lx Ly Lz (hbar), laboratory Lowdin valence, HoH sign'
+      total=0
+      do ia=1,this%lattice%nbas
+         j=9*ia
+         orb=d(j-8:j,j-8:j)+d(m+j-8:m+j,m+j-8:m+j)
+         block=0
+         do i=j-8,j
+            block=block+d([i,i+m],[i,i+m])
+         end do
+         call sd_cartesian_from_matrix(block,pop,spin)
+         if (norm2(spin-this%gasa_spin(:,ia))>1.e-9_rp) error stop 'GASA onsite spin mismatch'
+         total=total+pop
+         associate(v=>this%symbolic_atom(ia)%potential%lmom)
+            v=real([sum(L_x*transpose(orb)),sum(L_y*transpose(orb)),sum(L_z*transpose(orb))],rp)
+            if (.not.all(ieee_is_finite(v))) error stop 'GASA nonfinite orbital moment'
+            write(u,'(2i6,3(1x,es25.16e3))') this%converged_iteration,ia,v
+         end associate
+         call this%symbolic_atom(ia)%potential%copy_mom_to_scal()
+      end do
+      close(u)
+      if (abs(total-this%bands%qqv)>1.e-9_rp) error stop 'GASA onsite charge mismatch'
+      call save_state_scf(this%lattice%symbolic_atoms(:))
+   end subroutine gasa_orbitals
 
    ! In the laboratory basis the two radial channels of an orbital are
    ! f0 I + f1 n.sigma, as in the real-space HoH bond construction.
