@@ -1,7 +1,7 @@
 ! One independent radial problem per periodic spd site. The native driver
 ! owns PL, mixing, electrostatics, LMTST, PREDLS and atomic output.
 submodule(self_mod) self_gasa
-   use gasa_solver_mod, only: gasa_solve, project_rows, gasa_onsite
+   use gasa_solver_mod, only: gasa_solve, project_rows, gasa_onsite, gasa_scalar_dos
    use gasa_density_mod, only: translate_powers
    use gasa_soc_mod, only: gasa_soc_matrix, gasa_soc_spinor, gasa_spin_frame
    use gasa_soc_mod, only: gasa_local_frame, gasa_soc_local
@@ -25,6 +25,13 @@ contains
       allocate(this%gasa_spin(3,this%lattice%nrec),source=0.0_rp)
       allocate(this%gasa_axes(3,3,this%lattice%nrec))
       this%gasa_transverse=0
+      ! The input may have come from an SOC run. A scalar collinear
+      ! pencil has zero onsite L on the full periodic grid. Coupled
+      ! modes compute their own value once at the final density pass.
+      do ia=1,this%lattice%nrec
+         this%symbolic_atom(ia)%potential%lmom=0
+         call this%symbolic_atom(ia)%potential%copy_mom_to_scal()
+      end do
       if (this%control%is_noncollinear()) then
          if (this%control%do_comom.or.this%hamiltonian%magnetic_representation/=periodic_nc.or. &
              this%control%density_policy/=sd_relaxed_reference) error stop 'GASA needs periodic local moments without fields'
@@ -35,6 +42,9 @@ contains
          ! is no common quantization axis or implicit AFM spin swap.
          return
       end if
+      ! Restore the signed channels and common frame together, including
+      ! sites that have fallen below the initial magnetic seed threshold.
+      if (this%gasa_density_order==4.and..not.this%control%fresh_start) return
       axis=[0.0_rp,0.0_rp,1.0_rp]
       found=.false.
       opposite=.false.
@@ -72,6 +82,162 @@ contains
       end do
    end subroutine initialize_gasa_axis
 
+   ! T4 uses the native linear mixer. PL, QL, VMAD and the higher mixed
+   ! powers determine the next radial rematch. Keep them together with the
+   ! signed spin markers, independently of the legacy atomic files.
+   module subroutine read_gasa_restart(this,iteration)
+      class(self), intent(inout) :: this
+      integer, intent(out) :: iteration
+      integer :: u,ios
+      open(newunit=u,file='gasa_restart.bin',form='unformatted',access='stream', &
+           status='old',action='read',iostat=ios)
+      if (ios/=0) error stop 'GASA4 restart needs gasa_restart.bin or fresh_start=.true. for a new run'
+      call gasa_checkpoint(this,u,iteration,.true.)
+      close(u)
+      if (iteration<1.or.this%nstep<1.or.iteration>=huge(iteration)-this%nstep) &
+         error stop 'GASA4 restart invalid iteration count'
+      ! The electronic logs precede the radial rematch. A stopped job can
+      ! have rows beyond the last complete checkpoint. Replay those steps.
+      call resume_history('gasa.dat',iteration)
+      call resume_history('gasa4.dat',iteration)
+      call resume_history('gasa_spin.dat',iteration)
+      call resume_history('gasa_energy.dat',iteration)
+      if (this%control%is_noncollinear()) call resume_history('gasa_axes.dat',iteration)
+      if (allocated(this%gasa_windows)) call resume_history('gasa_windows.dat',iteration)
+      this%gasa_ready=.true.
+      call g_logger%info('GASA4 continuing from iteration '//int2str(iteration),__FILE__,__LINE__)
+   end subroutine read_gasa_restart
+
+   subroutine resume_history(file,completed)
+      character(*), intent(in) :: file
+      integer, intent(in) :: completed
+      character(32) :: row
+      integer :: u,it,ios
+      logical :: exists
+      inquire(file=file,exist=exists)
+      if (.not.exists) return
+      open(newunit=u,file=file,status='old',action='readwrite')
+      do
+         read(u,'(a)',iostat=ios) row
+         if (is_iostat_end(ios)) exit
+         if (ios/=0) error stop 'GASA4 cannot read diagnostic log on restart'
+         if (row(1:1)=='#') cycle
+         read(row,*,iostat=ios) it
+         if (ios==0) then
+            if (it<=completed) cycle
+         end if
+         backspace(u)
+         endfile(u)
+         exit
+      end do
+      close(u)
+   end subroutine resume_history
+
+   module subroutine write_gasa_restart(this,iteration)
+      use hamiltonian_effective_mod, only: publish_hamiltonian_file
+      class(self), intent(inout) :: this
+      integer, intent(in) :: iteration
+      integer :: u,ios,step
+      character(*), parameter :: name='gasa_restart.bin'
+      step=iteration
+      open(newunit=u,file=name//'.tmp',form='unformatted',access='stream', &
+           status='replace',action='readwrite',iostat=ios)
+      if (ios/=0) error stop 'GASA4 cannot create temporary restart file'
+      call gasa_checkpoint(this,u,step,.false.)
+      close(u,iostat=ios)
+      if (ios/=0) error stop 'GASA4 cannot close temporary restart file'
+      if (publish_hamiltonian_file(name//'.tmp',name)/=0) error stop 'GASA4 cannot publish restart file'
+   end subroutine write_gasa_restart
+
+   subroutine gasa_checkpoint(this,u,step,loading)
+      class(self), intent(inout) :: this
+      integer, intent(in) :: u
+      integer, intent(inout) :: step
+      logical, intent(in) :: loading
+      character(1024) :: config,saved_config
+      character(512) :: site,saved_site
+      character(:), allocatable :: bytes
+      integer :: ia,i,n,after,total,digest(2),saved_digest(2)
+      real(rp) :: alpha(3)
+
+      ! Compare the fixed physical and numerical inputs. Never use sizes
+      ! read from the checkpoint to allocate or index the current problem.
+      associate(lat=>this%lattice,ham=>this%hamiltonian,c=>this%control,q=>this%charge)
+         n=lat%nrec
+         write(config,'(*(g0,1x))') 'GASA4-v1',storage_size(0.0_rp),n,c%nsp,c%lld,c%lmax,c%txc,c%do_comom, &
+            this%gasa_solver,this%gasa_density_windows,this%soc_scale,this%fix_soc,this%mix%beta,this%conv_thr, &
+            ham%ccor_2c,ham%ccor_vmt_mode,ham%ccor_elin,ham%ccor_sum,ham%ccor_strict, &
+            lat%n1,lat%n2,lat%n3,lat%pbc,lat%b1,lat%b2,lat%b3,lat%a,lat%alat,lat%wav,lat%r2, &
+            lat%strux_backend,lat%screening,lat%strux_solve_scale,lat%strux_want_sdot, &
+            q%madelung_backend,q%vmix,q%gx,q%gy,q%gz,q%gt
+         if (loading) then
+            read(u,err=900,end=900) saved_config
+            if (config/=saved_config) error stop 'GASA4 restart incompatible version, controls or lattice'
+         else
+            write(u,err=900) config
+         end if
+         do ia=1,n
+            associate(atom=>this%symbolic_atom(ia),e=>this%symbolic_atom(ia)%element,p=>this%symbolic_atom(ia)%potential)
+               alpha=0
+               if (allocated(p%screening_alpha)) alpha=p%screening_alpha(0:2)
+               write(site,'(*(g0,1x))') ia,e%symbol,e%atomic_number,e%core,e%valence,e%f_core, &
+                  e%num_quant_s,e%num_quant_p,e%num_quant_d,p%ws_r,atom%a,atom%force_nonmagnetic, &
+                  this%mix%magbeta(ia),lat%iz(ia),lat%crd(:,ia),lat%ct(ia),alpha
+               if (loading) then
+                  read(u,err=900,end=900) saved_site
+                  if (site/=saved_site) error stop 'GASA4 restart incompatible site or mixing settings'
+                  read(u,err=900,end=900) p%pl,p%ql,p%vmad,p%mom,p%mom0,p%mtot
+                  call p%copy_mom_to_scal()
+               else
+                  write(u,err=900) site,p%pl,p%ql,p%vmad,p%mom,p%mom0,p%mtot
+               end if
+            end associate
+         end do
+         if (loading) then
+            read(u,err=900,end=900) step,this%gasa_passes,this%en%fermi,q%dq(:n),this%gasa_extra
+            if (.not.c%is_noncollinear()) then
+               read(u,err=900,end=900) this%gasa_frame
+               this%gasa_axes=spread(this%gasa_frame,3,n)
+            end if
+            if (allocated(this%gasa_windows)) read(u,err=900,end=900) this%gasa_cuts,this%gasa_windows
+         else
+            write(u,err=900) step,this%gasa_passes,this%en%fermi,q%dq(:n),this%gasa_extra
+            if (.not.c%is_noncollinear()) write(u,err=900) this%gasa_frame
+            if (allocated(this%gasa_windows)) write(u,err=900) this%gasa_cuts,this%gasa_windows
+         end if
+      end associate
+
+      ! Adler-32 over the exact stream prefix, including iteration, labels
+      ! and shape. Store its two halves without signed integer overflow.
+      inquire(unit=u,pos=after,err=900)
+      allocate(character(after-1)::bytes)
+      read(u,pos=1,err=900,end=900) bytes
+      digest=[1,0]
+      do i=1,len(bytes)
+         digest(1)=mod(digest(1)+iachar(bytes(i:i)),65521)
+         digest(2)=mod(digest(2)+digest(1),65521)
+      end do
+      if (loading) then
+         read(u,err=900,end=900) saved_digest
+         inquire(unit=u,pos=after,size=total,err=900)
+         if (any(saved_digest/=digest).or.after/=total+1) error stop 'GASA4 restart checksum or size mismatch'
+      else
+         write(u,err=900) digest
+      end if
+      return
+900   error stop 'GASA4 restart incomplete or I/O error'
+   end subroutine gasa_checkpoint
+
+   ! A continuation can run in a clean directory with the checkpoint
+   ! and the physical inputs alone. Diagnostic logs are never state.
+   logical function new_gasa_history(file,iteration)
+      character(*), intent(in) :: file
+      integer, intent(in) :: iteration
+      integer :: length
+      inquire(file=file,size=length)
+      new_gasa_history=iteration==1.or.length<=0
+   end function new_gasa_history
+
    module subroutine gasa_moments(this,iteration)
       class(self), intent(inout) :: this
       integer, intent(in) :: iteration
@@ -107,6 +273,7 @@ contains
          m=merge(18,9,soc.or.nc)*nsite
          ns=merge(1,2,soc.or.nc)
          if (allocated(this%gasa_h)) deallocate(this%gasa_h,this%gasa_o)
+         this%gasa_scalar=gasa_scalar_spectrum()
          allocate(h(m,m,n*n*lat%n3,ns),o(m,m,n*n*lat%n3,ns),raw(18*nsite,0:2),zspin(nsite),ne(nsite),eb(nsite))
          val=0
          do ia=1,nsite
@@ -134,23 +301,27 @@ contains
             if (this%gasa_density_windows==4) then
                allocate(windows(18*nsite,0:4,4))
                call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,this%gasa_cuts,windows,lat%n3, &
-                               rho_ud,this%gasa_rot,coherence)
+                               rho_ud,this%gasa_rot,coherence,scalar=this%gasa_scalar)
             else
                call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,higher,nz=lat%n3, &
-                            rho_ud=rho_ud,rot=this%gasa_rot,cross=coherence)
+                            rho_ud=rho_ud,rot=this%gasa_rot,cross=coherence,scalar=this%gasa_scalar)
             end if
          else
             call gasa_solve(this%gasa_solver,n,this%control%lld,val,h,o,mu,raw,stats,nz=lat%n3, &
-                            rho_ud=rho_ud,rot=this%gasa_rot,cross=coherence)
+                            rho_ud=rho_ud,rot=this%gasa_rot,cross=coherence,scalar=this%gasa_scalar)
          end if
-         if (nc) then
+         this%gasa_scale=[mu,stats(6:7)]
+         if (nc.or.soc) then
             call move_alloc(h,this%gasa_h)
             call move_alloc(o,this%gasa_o)
-            this%gasa_scale=[mu,stats(6:7)]
+         end if
+         if (nc) then
             call collect_shells(sd,raw,coherence)
             call sd%check_physicality(1.e-10_rp,physical,reason,val)
             if (.not.physical) error stop 'GASA raw density: '//trim(reason)
          end if
+         this%bands%eband=sum(raw(:,1))
+         call record_energy(this,iteration)
          call record_spin(this,iteration,raw,rho_ud,sd)
          if (nc) then
             ! Keep the measured moment in the lab. Express the new axis
@@ -165,8 +336,6 @@ contains
          if (allocated(windows)) call mix_windows(this,iteration,mu,windows,sd,coherence)
          this%en%fermi=mu
          this%bands%qqv=val
-         this%bands%eband=sum(raw(:,1))
-
          ! Spin-major cell traces. Project all sites before PL and the native mixer.
          do ia=1,nsite
             if (fourth) then
@@ -180,7 +349,7 @@ contains
          if (fourth) then
             beta=this%mix%beta
             this%gasa_residual=0
-            if (iteration==1) then
+            if (new_gasa_history('gasa4.dat',iteration)) then
                open(newunit=unit4,file='gasa4.dat',status='replace',action='write')
                write(unit4,'(a)') '# it residual input(18) output(18) mixed(18)  [local centroid minus E_nu, central Q3, central Q4]'
                if (nsite>1) write(unit4,'(a)') '# final column is primitive site'
@@ -188,7 +357,7 @@ contains
                open(newunit=unit4,file='gasa4.dat',position='append',status='old',action='write')
             end if
          end if
-         if (iteration==1) then
+         if (new_gasa_history('gasa.dat',iteration)) then
             open(newunit=u,file='gasa.dat',status='replace',action='write')
             write(u,'(a)') '# it mu mz valence band Ry_offset maxK maxResidual Hdef Odef minO metric eigResidual center half chargeError Q0(6) Q2(6) PL(6) centers(6)'
             if (nc) write(u,'(a)') '# mz = signed radial Q+ minus Q- on the mixed marker after constraints'
@@ -230,6 +399,59 @@ contains
          this%gasa_ready=.true.
       end associate
    end subroutine gasa_moments
+
+   ! Use the same input density for all double-counting terms. ATOMSC
+   ! already includes the radial valence sum in ETOT. Replace that sum
+   ! with the filtered trace of H in the local electrostatic gauge.
+   ! POISS0 sets the total Coulomb potential to zero at the sphere edge.
+   ! The missing boundary and lattice energy is 1/2 sum_i dq_i VMAD_i.
+   subroutine record_energy(this,iteration)
+      class(self), intent(inout) :: this
+      integer, intent(in) :: iteration
+      integer :: ia,u
+      real(rp) :: nv,dq,core,valence,kinetic,coulomb,xc,terms(15)
+      character(*), parameter :: filename='gasa_energy.dat'
+
+      core=0
+      valence=0
+      kinetic=0
+      coulomb=0
+      xc=0
+      this%gasa_e=gasa_energy()
+      associate(e=>this%gasa_e)
+         do ia=1,this%lattice%nbas
+            associate(atom=>this%symbolic_atom(ia),p=>this%symbolic_atom(ia)%potential)
+               nv=sum(p%ql(1,0:2,:))
+               dq=nv-atom%element%valence
+               e%net_charge=e%net_charge+dq
+               e%core_ok=e%core_ok.and.abs(atom%qc+atom%element%valence-atom%element%atomic_number)<1.e-8_rp &
+                         .and.all(int(p%pl(0:2,1))==int(p%pl(0:2,2)))
+               e%shift=e%shift+nv*p%vmad
+               e%madelung=e%madelung+0.5_rp*dq*p%vmad
+               e%spheres=e%spheres+p%etot
+               core=core+p%sumec
+               valence=valence+p%sumev
+               kinetic=kinetic+p%ekin
+               coulomb=coulomb+p%utot
+               xc=xc+p%rhoeps
+            end associate
+         end do
+         e%closure=this%bands%eband-e%shift-valence
+         e%total=e%spheres+e%madelung+e%closure
+         terms=[this%bands%eband,e%shift,valence,core,kinetic,coulomb,xc,e%spheres,e%madelung,e%closure,e%total, &
+                e%net_charge,this%gasa_radial_integrals]
+         if (.not.all(ieee_is_finite(terms))) error stop 'GASA nonfinite energy contribution'
+         if (new_gasa_history(filename,iteration)) then
+            open(newunit=u,file=filename,status='replace',action='write')
+            write(u,'(a)') '# Last electronic input per iteration. Cell energies in Ry. See report.out for convergence.'
+            write(u,'(a)') '# it band N_Vmad SUMEV SUMEC EKIN UTOT RHOEPS spheres madelung closure total excess_e RHOVH RHOMU ZVNUCL core_ok'
+         else
+            open(newunit=u,file=filename,status='old',position='append',action='write')
+         end if
+         write(u,'(i0,15(1x,es25.16e3),1x,i1)') iteration,terms,merge(1,0,e%core_ok)
+         close(u)
+      end associate
+   end subroutine record_energy
 
    ! Trace the real harmonics of one shell, retaining the complex spin
    ! coherence. All three inputs use the same incoming frame and gauge.
@@ -284,7 +506,7 @@ contains
       real(rp) :: pop,spin(3)
       integer :: ia,i,m,u
       m=size(raw,1)/2
-      if (iteration==1) then
+      if (new_gasa_history('gasa_spin.dat',iteration)) then
          open(newunit=u,file='gasa_spin.dat',status='replace',action='write')
          write(u,'(a)') '# it site longitudinal Mx My Mz (muB), incoming axis, raw Lowdin valence spin before constraints'
       else
@@ -344,7 +566,7 @@ contains
          if (norm2(v)>axis_floor) this%mix%mag_new(ia,:)=merge(-1.0_rp,1.0_rp,z<0)*v/norm2(v)
       end do
       call this%mix_magnetic_state()
-      if (iteration==1) then
+      if (new_gasa_history('gasa_axes.dat',iteration)) then
          open(newunit=u,file='gasa_axes.dat',status='replace',action='write')
          write(u,'(a)') '# it site input_xyz next_xyz magbeta transverse_muB forced'
       else
@@ -398,7 +620,7 @@ contains
       integer :: u,ia,l,s,w,k,signum
       beta=this%mix%beta
       this%gasa_window_residual=0
-      if (iteration==1) then
+      if (new_gasa_history('gasa_windows.dat',iteration)) then
          open(newunit=u,file='gasa_windows.dat',status='replace',action='write')
          write(u,'(a)') '# it site residual cuts(3) E_nu+VMAD(6) old(120) output(120) mixed(120) [degree, window, l, spin]'
       else
@@ -525,16 +747,32 @@ contains
    module subroutine gasa_orbitals(this)
       class(self), intent(inout) :: this
       complex(rp), allocatable :: d(:,:)
-      complex(rp) :: orb(9,9),block(2,2)
+      real(rp), allocatable :: channels(:,:,:)
+      complex(rp) :: orb(9,9),block(2,2),basis(9,9)
       integer :: ia,i,j,m,u
       real(rp) :: pop,spin(3),total
       m=9*this%lattice%nbas
-      allocate(d(2*m,2*m))
+      ! Transform |j><s| with hcpx. Its first column gives <lm|j>
+      ! because the s orbital is identical in both representations.
+      do j=1,9
+         orb=0
+         orb(j,1)=1
+         call hcpx(orb,'cart2sph')
+         basis(:,j)=orb(:,1)
+      end do
+      allocate(channels(4,m,0:2*this%control%lld+1))
       associate(scale=>this%gasa_scale)
+         if (this%control%nsp==1) then
+            call gasa_scalar_dos(this%gasa_scalar,scale(2),scale(3),basis,channels)
+            call write_gasa_spectra(this,channels)
+            return
+         end if
+         allocate(d(2*m,2*m))
          call gasa_onsite(this%gasa_solver,this%lattice%n1,this%control%lld,this%gasa_h,this%gasa_o, &
-                          scale(1),scale(2),scale(3),d)
+                          scale(1),scale(2),scale(3),d,basis,channels)
       end associate
       deallocate(this%gasa_h,this%gasa_o)
+      call write_gasa_spectra(this,channels)
       open(newunit=u,file='gasa_orbital.dat',status='replace',action='write')
       write(u,'(a)') '# it site Lx Ly Lz (hbar), laboratory Lowdin valence, HoH sign'
       total=0
@@ -546,6 +784,7 @@ contains
             block=block+d([i,i+m],[i,i+m])
          end do
          call sd_cartesian_from_matrix(block,pop,spin)
+         if (.not.this%control%is_noncollinear()) spin=matmul(this%gasa_frame,spin)
          if (norm2(spin-this%gasa_spin(:,ia))>1.e-9_rp) error stop 'GASA onsite spin mismatch'
          total=total+pop
          associate(v=>this%symbolic_atom(ia)%potential%lmom)
@@ -559,6 +798,107 @@ contains
       if (abs(total-this%bands%qqv)>1.e-9_rp) error stop 'GASA onsite charge mismatch'
       call save_state_scf(this%lattice%symbolic_atoms(:))
    end subroutine gasa_orbitals
+
+   ! Reconstruct only the spectral projections requested by the legacy
+   ! DOS files. Keep energy blocks small and use the final electronic
+   ! scale. Neither the plotting mesh nor its tails enter the SCF.
+   subroutine write_gasa_spectra(this,channels)
+      class(self), intent(in) :: this
+      real(rp), intent(inout) :: channels(:,:,0:)
+      integer, parameter :: batch=128
+      real(rp), allocatable :: damping(:),kernel(:,:),dos(:,:,:),grid(:)
+      integer, allocatable :: site_unit(:),orb_unit(:)
+      integer :: n,ns,m,npts,first,last,i,j,ia,lo,hi,ut,um
+      real(rp) :: mu,mid,half,step,x,energy,site(4),total(4),up(9),dn(9)
+      character(256), allocatable :: labels(:)
+      mu=this%gasa_scale(1)
+      mid=this%gasa_scale(2)
+      half=this%gasa_scale(3)
+      ns=this%lattice%nbas
+      n=size(channels,3)
+      m=9*ns
+      ! Same uniform mesh as energy%e_mesh, now tied to the final mu.
+      ! Keep the nominal step if the lower edge rounds to the Fermi point.
+      associate(en=>this%en)
+         if (en%channels_ldos<2.or.en%energy_max<=en%energy_min) error stop 'GASA invalid DOS grid'
+         npts=en%channels_ldos+10
+         allocate(grid(npts))
+         step=(en%energy_max-en%energy_min)/en%channels_ldos
+         i=nint((mu-en%energy_min)/step)
+         if (i/=0) step=(mu-en%energy_min)/i
+         grid=[(en%energy_min+(i-1)*step,i=1,npts)]
+      end associate
+      if (.not.all(ieee_is_finite(grid))) error stop 'GASA nonfinite DOS grid'
+      ! NC spinors already have laboratory coordinates. The two collinear
+      ! solvers supply moments in their common spin frame.
+      if (.not.this%control%is_noncollinear()) then
+         do j=0,n-1
+            channels(2:4,:,j)=matmul(this%gasa_frame,channels(2:4,:,j))
+         end do
+      end if
+      allocate(damping(0:n-1),kernel(0:n-1,batch),dos(4,m,batch))
+      call jackson_kernel(n,damping)
+      damping(1:)=2*damping(1:)
+      open(newunit=ut,file='totaldos.out',status='replace',action='write')
+      open(newunit=um,file='magneticdos.out',status='replace',action='write')
+      write(um,'(a)') '# energy dos_up dos_dw dos_mx dos_my dos_mz dos_nmag'
+      ! Follow the site_output_stem convention. If two stems coincide,
+      ! index every file in this set to prevent clobbering another site.
+      allocate(site_unit(ns),orb_unit(ns),labels(ns))
+      do ia=1,ns
+         labels(ia)=this%symbolic_atom(ia)%element%symbol
+         if (len_trim(labels(ia))==0) write(labels(ia),'(a,i0)') 'atom',ia
+      end do
+      if (any([(count(labels==labels(ia))>1,ia=1,ns)])) then
+         do ia=1,ns
+            labels(ia)=trim(labels(ia))//'_'//trim(adjustl(int2str(ia)))
+         end do
+      end if
+      do ia=1,ns
+         open(newunit=site_unit(ia),file=trim(labels(ia))//'_dos.out',status='replace',action='write')
+         open(newunit=orb_unit(ia),file=trim(labels(ia))//'_orbital_dos.out',status='replace',action='write')
+         write(site_unit(ia),'(a)') '# energy site_dos_total site_dos_up site_dos_dw'
+      end do
+      do first=1,npts,batch
+         last=min(batch,npts-first+1)
+         do i=1,last
+            x=(grid(first+i-1)-mid)/half
+            kernel(:,i)=0
+            if (abs(x)>=1-64*spacing(1.0_rp)) cycle
+            kernel(0,i)=1/(pi*half*sqrt((1-x)*(1+x)))
+            kernel(1,i)=x*kernel(0,i)
+            do j=2,n-1
+               kernel(j,i)=2*x*kernel(j-1,i)-kernel(j-2,i)
+            end do
+            kernel(:,i)=kernel(:,i)*damping
+         end do
+         call dgemm('N','N',4*m,last,n,1.0_rp,channels,4*m,kernel,n,0.0_rp,dos,4*m)
+         if (.not.all(ieee_is_finite(dos(:,:,:last)))) error stop 'GASA nonfinite spectral projections'
+         do i=1,last
+            energy=grid(first+i-1)-mu
+            total=0
+            do ia=1,ns
+               hi=9*ia
+               lo=hi-8
+               up=0.5_rp*(dos(1,lo:hi,i)+dos(4,lo:hi,i))
+               dn=0.5_rp*(dos(1,lo:hi,i)-dos(4,lo:hi,i))
+               site=sum(dos(:,lo:hi,i),dim=2)
+               total=total+site
+               write(site_unit(ia),'(*(1x,es24.15e3))') energy,site(1),sum(up),sum(dn)
+               write(orb_unit(ia),'(*(1x,es24.15e3))') energy,up,dn
+            end do
+            write(ut,'(*(1x,es24.15e3))') energy,total(1)
+            write(um,'(*(1x,es24.15e3))') energy,0.5_rp*(total(1)+total(4)),0.5_rp*(total(1)-total(4)), &
+               0.5_rp*total(2:4),0.5_rp*total(1)
+         end do
+      end do
+      do ia=1,ns
+         close(site_unit(ia))
+         close(orb_unit(ia))
+      end do
+      close(ut)
+      close(um)
+   end subroutine write_gasa_spectra
 
    ! In the laboratory basis the two radial channels of an orbital are
    ! f0 I + f1 n.sigma, as in the real-space HoH bond construction.
@@ -713,11 +1053,13 @@ contains
                if (cc) sd=sd+phase*transpose(lat%sdot(1:9,1:9,j,1))
             end do
             if (this%control%is_noncollinear()) then
-               call lab_pencil(this,sb,sd,cc,soc,0.0_rp,h(:,:,k,1),o(:,:,k,1),maxk)
+               call lab_pencil(this,sb,sd,cc,soc,atom%potential%vmad,h(:,:,k,1),o(:,:,k,1),maxk)
                cycle
             end if
             do s=1,2
                call ham%build_ccor_scalar(s,sb,sd,hh(:,:,s),aa(:,:,s),h0,o0,k2,k3,hs,os,asa_only=.not.cc)
+               ! Same surface reference as multisite_pencil, here with one weight.
+               if (cc) hs=hs+atom%potential%vmad*(k2+k3)
                maxk=max(maxk,maxval(abs(k2+k3)))
                if (soc) then
                   i1=(s-1)*9+1

@@ -43,6 +43,7 @@ module self_mod
    use hamiltonian_mod
    use magnetic_representation_mod, only: gbt_single_q
    use spin_density_mod, only: sd_constrained_spiral, sd_relaxed_reference
+   use gasa_solver_mod, only: gasa_scalar_spectrum
    use mix_mod
    use reciprocal_mod
    use bdg_mod, only: bdg, bdg_reciprocal_source
@@ -82,6 +83,14 @@ module self_mod
    real(rp), parameter :: fixed_u_m0_a11_v(fixed_u_m0_a11_nshift) = &
       [-2.0e-2_rp, -1.0e-2_rp, -5.0e-3_rp, -2.5e-3_rp, &
         2.5e-3_rp,  5.0e-3_rp,  1.0e-2_rp,  2.0e-2_rp]
+
+   ! Energies per cell in Ry. Every term belongs to the *input* of the
+   ! last electronic solve, before QL, PL and the site potentials change.
+   type :: gasa_energy
+      real(rp) :: spheres = 0, madelung = 0, shift = 0, closure = 0, total = 0
+      real(rp) :: net_charge = 0
+      logical :: core_ok = .true.
+   end type
 
    !> Module´s main structure
    type, public :: self
@@ -316,6 +325,8 @@ module self_mod
       ! potential parameters are calculated from moments
       logical :: cold
       character(len=16) :: gasa_solver = 'off'
+      type(gasa_energy) :: gasa_e
+      real(rp) :: gasa_radial_integrals(3) = 0
       integer :: gasa_density_order = 2
       integer :: gasa_density_windows = 1
       real(rp) :: gasa_cuts(3) = 0.0_rp, gasa_window_residual = 0.0_rp
@@ -334,6 +345,7 @@ module self_mod
       complex(rp), allocatable :: gasa_rot(:,:,:)
       ! Last coupled pencil, retained only until the final orbital trace.
       complex(rp), allocatable :: gasa_h(:,:,:,:),gasa_o(:,:,:,:)
+      type(gasa_scalar_spectrum) :: gasa_scalar
       real(rp) :: gasa_scale(3)
       real(rp) :: gasa_transverse = 0.0_rp
       real(rp) :: gasa_site_residual = 0.0_rp
@@ -478,6 +490,14 @@ module self_mod
       module subroutine initialize_gasa_axis(this)
          class(self), intent(inout) :: this
       end subroutine initialize_gasa_axis
+      module subroutine read_gasa_restart(this, iteration)
+         class(self), intent(inout) :: this
+         integer, intent(out) :: iteration
+      end subroutine read_gasa_restart
+      module subroutine write_gasa_restart(this, iteration)
+         class(self), intent(inout) :: this
+         integer, intent(in) :: iteration
+      end subroutine write_gasa_restart
       module subroutine gasa_moments(this,iteration)
          class(self), intent(inout) :: this
          integer, intent(in) :: iteration
@@ -2115,6 +2135,7 @@ contains
    subroutine run(this)
       class(self), intent(inout) :: this
       integer :: i, ia, plusbulk, niter, k
+      integer :: completed, previous_passes
       real(rp), dimension(6) :: QSL
       real(rp), dimension(:), allocatable :: pot_arr
          complex(rp), allocatable :: fixed_u_m1(:, :, :, :, :)
@@ -2124,6 +2145,7 @@ contains
       complex(rp), allocatable :: fixed_u_vin(:, :, :)
 
       if (this%gasa_solver /= 'off') then
+         if (this%nstep<1) error stop 'GASA requires at least one SCF step'
          if (numprocs /= 1 .or. this%use_kspace .or. this%use_bdg .or. this%control%constraints_enable .or. &
              this%hamiltonian%hubbard_u_general_check .or. this%hamiltonian%hubbard_u_sc_check .or. &
              this%hamiltonian%hubbard_v_check .or. this%hamiltonian%hoh .or. this%magnetic_seed_enable) &
@@ -2159,7 +2181,6 @@ contains
       if (this%gasa_density_order == 4) then
          if (this%mix%mixtype /= 'linear' .or. .not. (this%mix%beta > 0 .and. this%mix%beta <= 1)) &
             error stop 'GASA4 needs linear mixing with 0 < beta <= 1'
-         if (.not. this%control%fresh_start) error stop 'GASA4 requires fresh_start for a second-order atomic seed'
          if (this%control%nsp < 1 .or. this%control%nsp > 4 .or. this%control%hyperfine .or. this%control%lmax /= 2) &
             error stop 'GASA4 requires spd without hyperfine'
          allocate(this%gasa_extra(3,2,3,this%lattice%nrec),source=0.0_rp)
@@ -2169,21 +2190,22 @@ contains
       if (this%gasa_solver /= 'off' .and. this%fixed_u_trace_enabled) &
          call g_logger%fatal('Fixed U tracing is unavailable for GASA.', __FILE__, __LINE__)
 
+      completed = 0
       if (this%gasa_solver /= 'off') call initialize_gasa_axis(this)
+      if (this%gasa_density_order == 4 .and. .not. this%control%fresh_start) call read_gasa_restart(this, completed)
 
       !===========================================================================
       !                              BEGIN SCF LOOP
       !===========================================================================
       niter = 0
-      do i = 1, this%nstep
+      do i = completed+1, completed+this%nstep
          call this%set_magnetic_seed_state(i)
-         ! Generalized ASA needs consistently rematched PPAR and radial SOC on entry.
-         if ((this%cold .or. this%gasa_solver /= 'off') .and. i==1) then
-            if (this%use_kspace) then
-               call run_scf(this)
-            else
-               call run_scf(this)
-            end if
+         ! On continuation replay the last rematch with the restored T4 moments.
+         ! This rebuilds the radial state and SOC without another mixer update.
+         if ((this%cold .or. this%gasa_solver /= 'off') .and. i==completed+1) then
+            previous_passes = this%gasa_passes
+            call run_scf(this)
+            if (completed > 0) this%gasa_passes = previous_passes
          end if
          !=========================================================================
          !                        PERFORM THE RECURSION
@@ -2305,6 +2327,7 @@ contains
          !                       MAKE SFC ATOMIC SPHERE
          !=========================================================================
          call run_scf(this)
+         if (this%gasa_density_order == 4) call write_gasa_restart(this, i)
    
          !=========================================================================
          !             UPDATE FILES AND INFORMATION IN THE DIRECTORY
@@ -2328,8 +2351,12 @@ contains
          end if
          if (rank == 0) call save_state_scf(this%lattice%symbolic_atoms(:))
 
-         this%physical_total_energy = sum(this%symbolic_atom(:)%potential%etot)
-         this%physical_total_energy = this%physical_total_energy + this%fixed_hubbard_energy_pout()
+         if (this%gasa_solver /= 'off') then
+            this%physical_total_energy = this%gasa_e%total
+         else
+            this%physical_total_energy = sum(this%symbolic_atom(:)%potential%etot)
+            this%physical_total_energy = this%physical_total_energy + this%fixed_hubbard_energy_pout()
+         end if
          call this%write_fixed_u_total_energy()
          call this%write_hubbard_moment_energy_diagnostics()
          call this%write_gbt_scf_diagnostics(i)
@@ -2356,7 +2383,8 @@ contains
             niter = niter + 1
          end if
       end do
-      if (allocated(this%gasa_h)) call gasa_orbitals(this)
+      if (allocated(this%gasa_h).or.allocated(this%gasa_scalar%mom).or.allocated(this%gasa_scalar%eig)) &
+         call gasa_orbitals(this)
       if (this%use_bdg) then
          call this%finalize_bdg_scf()
       else
@@ -2929,6 +2957,7 @@ contains
       !                       MAKE SFC ATOMIC SPHERE
       !=========================================================================
       call alloc_rad_fun(this)
+      if (this%gasa_solver /= 'off') this%gasa_radial_integrals = 0
       do ia = start_atom, end_atom
          this%fixed_u_trace_current_site = ia
          if (allocated(this%rad_fun)) this%rad_slot = g2l_map(ia)
@@ -2991,7 +3020,6 @@ contains
       ! site moments; retain the report’s zero-field convention instead.  The
       ! cache is the authoritative post-run marker too: it remains allocated
       ! through reporting even if a copied/stale self%use_kspace flag is not.
-      ! No conventional DOS, torque, or total energy exists for this path.
       if (this%gasa_solver/='off') then
          open(newunit=newunit,file='report.out',status='replace',action='write')
          write(newunit,'(a,a)') 'Generalized ASA 18, solver = ',trim(this%gasa_solver)
@@ -3015,18 +3043,37 @@ contains
          end if
          write(newunit,'(a,es24.15)') 'Fermi energy (Ry) = ',this%en%fermi
          write(newunit,'(a,es24.15)') 'Occupied band sum (Ry) = ',this%bands%eband
+         associate(e=>this%gasa_e)
+            write(newunit,'(a)') 'G-ASA energy per cell at the last electronic input (see gasa_energy.dat)'
+            write(newunit,'(a,es25.16e3)') 'Radial sphere sum (Ry) = ',e%spheres
+            write(newunit,'(a,es25.16e3)') 'Valence potential shift (Ry) = ',e%shift
+            write(newunit,'(a,es25.16e3)') 'Madelung contribution (Ry) = ',e%madelung
+            write(newunit,'(a,es25.16e3)') 'Local band sum minus radial SUMEV (Ry) = ',e%closure
+            if (.not.this%converged) then
+               write(newunit,'(a)') 'Energy diagnostic only. SCF has not converged.'
+            else if (.not.e%core_ok.or.abs(e%net_charge)>2.e-8_rp.or.this%control%do_comom) then
+               write(newunit,'(a)') 'Energy diagnostic only. Check core partition, neutrality and applied field.'
+            else
+               write(newunit,'(a,es25.16e3)') 'G-ASA total energy (Ry) = ',e%total
+               write(newunit,'(a)') 'Spherical ASA internal energy with monopole electrostatics. No entropy term.'
+            end if
+         end associate
          if (this%control%is_noncollinear()) then
             write(newunit,'(a,es24.15)') 'Free-site transverse residual (muB) = ',this%gasa_transverse
             write(newunit,'(a)') 'See gasa_axes.dat for local input and mixed spin axes.'
+         else
+            write(newunit,'(a,3es24.15)') 'Common spin axis = ',this%gasa_frame(:,3)
+         end if
+         if (this%control%nsp>=2) then
             do ia=1,this%lattice%nrec
                lmom(ia,:)=this%symbolic_atom(ia)%potential%lmom
             end do
             write(newunit,'(a,3es24.15)') 'Lowdin orbital xyz (hbar) = ', &
                sum(lmom,dim=1)
             write(newunit,'(a)') 'See gasa_orbital.dat for final site orbital projections in laboratory axes.'
-         else
-            write(newunit,'(a,3es24.15)') 'Common spin axis = ',this%gasa_frame(:,3)
          end if
+         write(newunit,'(a,i0)') 'Final Lowdin DOS (E-EF in Ry), Jackson coefficients = ',2*this%control%lld+2
+         write(newunit,'(a)') 'totaldos.out, magneticdos.out, *_dos.out, *_orbital_dos.out (spherical, lab spin).'
          write(newunit,'(a,3es24.15)') 'Projected valence spin xyz (muB) = ',sum(this%gasa_spin,dim=2)
          if (this%control%is_noncollinear()) then
             write(newunit,'(a,es24.15)') 'Net spin norm (muB) = ',norm2(sum(this%gasa_spin,dim=2))
@@ -3715,6 +3762,10 @@ contains
       atom%potential%UTOT = .5d0*(RHOVH + ZVNUCL)
       atom%potential%EKIN = atom%potential%SUMEV + atom%potential%SUMEC - RHOVH - RHOMU
       atom%potential%ETOT = atom%potential%EKIN + atom%potential%UTOT + atom%potential%RHOEPS
+      ! G-ASA is serial. Preserve the accepted sphere integrals for a
+      ! separate check of double counting at the next electronic solve.
+      if (this%gasa_solver /= 'off') &
+         this%gasa_radial_integrals = this%gasa_radial_integrals + [RHOVH, RHOMU, ZVNUCL]
       if (this%fixed_u_trace_enabled .and. rank == 0 .and. this%fixed_u_trace_current_site >= 1 .and. &
           this%fixed_u_trace_iteration > 0 .and. &
           (this%fixed_u_trace_selected_iteration <= 0 .or. &

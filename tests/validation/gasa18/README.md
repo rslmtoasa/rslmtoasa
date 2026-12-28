@@ -2,6 +2,12 @@
 
 This opt-in native benchmark uses nine cubic s, p and d harmonics for each of two spin projections. The collinear scalar implementation processes two independent 9 × 9 blocks per site. Local noncollinear axes require all 18 components even without SOC. Spin–orbit coupling (SOC) couples all 18 components for magnetic and nonmagnetic inputs. Each independent site contributes six channel populations, six centered second moments and six PL values. The 18 entries per site happen to equal the spin-orbital basis size. See [Multisite charge transfer](#multisite-charge-transfer) for the two-species test.
 
+## SCF outputs and continuation
+
+- [Restart a T4 run](restart.md) with the mixed higher moments, spin state and window cuts from `gasa_restart.bin`.
+- [Read the DOS, PDOS and orbital moments](spectra.md) generated directly at the last electronic solve. Leave `processing` and `post_processing` set to `'none'`.
+- [Audit the total energy](energy.md) from the occupied band sum, radial terms and monopole electrostatics. Use `gasa_energy.dat` for iteration diagnostics and `report.out` for the converged result.
+
 ## Reproduction
 
 The CPU reference uses GNU Fortran, CMake, Ninja, OpenBLAS, one process, one thread and double precision. FFTW3 is optional. The fallback uses separable direct Fourier transforms with BLAS. From the project root run
@@ -20,7 +26,7 @@ python3 "$V/run.py" runs --binary build-gasa/bin/rslmto.x --grid 8 12 --dense-fe
 python3 "$V/run.py" runs --verify-only --grid 8 12 --dense-fe
 ```
 
-Adjust FFTW_LIB to the local shared library, or omit it and disable USE_GASA_FFTW. The standalone tests check cyclic convolution against direct summation, generalized Chebyshev against diagonalization for both layouts, energy-zero covariance, rejection of indefinite O and non-Hermitian H, and the radial and angular SOC contractions. Each backend prints seven expected ERROR STOP messages from two matrix checks and five window input checks. The Python driver requires NumPy. It creates a new output directory, refuses to overwrite it and runs every solver from a fresh atomic seed. Verification only rewrites summary.csv and comparison.csv. For a smaller run use `--grid 8 --materials bccFe` in both Python commands.
+Adjust FFTW_LIB to the local shared library, or omit it and disable USE_GASA_FFTW. The standalone tests check cyclic convolution against direct summation, generalized Chebyshev against diagonalization for both layouts, energy-zero covariance, rejection of indefinite O and non-Hermitian H, and the radial and angular SOC contractions. Each backend prints nine expected ERROR STOP messages from two matrix checks and seven window input checks. The Python driver requires NumPy. It creates a new output directory, refuses to overwrite it and runs every solver from a fresh atomic seed. Verification only rewrites summary.csv and comparison.csv. For a smaller run use `--grid 8 --materials bccFe` in both Python commands.
 
 ## One-site input and scope
 
@@ -39,7 +45,7 @@ All paths rebuild the scalar pencil and determine a chemical potential at fixed 
 
 The electronic projection uses symmetric orthogonalization. In reciprocal space, site-orbital weights are the squared moduli of O^(1/2) times each O-normalized eigenvector. The real-space operator is O^(-1/2) H O^(-1/2). It diagonalizes the overlap, uses translated Cholesky tests for the spectral bounds and propagates a site-local identity. The E and E² products use two additional moments. No band eigenvectors are used for recursion. The real-space action requires a periodic Fourier symbol, so these tests do not establish open-boundary performance or locality.
 
-The native mixer, bulk electrostatics, radial solver, XC, potential parameters and PL update remain in the SCF loop. For each spin and l, the native ASA closure uses the population, the centroid minus the incoming Madelung shift, and the unnormalized centered variance. This is a spectral closure. Full spatial X,Y,Z, augmented interior functions, interstitial and overlap charge reconstruction are outside this benchmark. All benchmarks run on one MPI rank. Collinear magnetism is supported with and without SOC. Magnetic SOC keeps a common z axis and excludes orbital polarization. No HOH, U, BdG, magnetic constraints, fixed Fermi level or legacy DOS postprocessing are supported. Occupied band sums are diagnostics only. No generalized total energy is supplied.
+The native mixer, bulk electrostatics, radial solver, XC, potential parameters and PL update remain in the SCF loop. For each spin and l, the native ASA closure uses the population, the centroid minus the incoming Madelung shift, and the unnormalized centered variance. This is a spectral closure. Full spatial X,Y,Z, augmented interior functions, interstitial and overlap charge reconstruction are outside this benchmark. All benchmarks run on one MPI rank. Collinear magnetism is supported with and without SOC. Collinear SOC supports a common axis and excludes orbital polarization. HOH, U, BdG, magnetic constraints, fixed Fermi level and separate legacy processing are unsupported in this path. The reported internal energy uses the same spherical spectral approximation as SCF.
 
 Element seeds are from revision ba6262e619ee3c96b702f1e0774e928130c71d2b. Whitespace at line ends was removed.
 
@@ -75,7 +81,7 @@ Use the existing scalar-relativistic fixtures and set the following in the exist
 /
 ```
 
-The default is 2. Order 4 is available to rs, matched and k with CCOR off or on. It requires spd states, linear mixing with 0 < beta ≤ 1, six occupied radial channels and full-sphere radial waves. Hyperfine and multipole wave derivative outputs are unsupported. A fresh atomic seed is required because the legacy atomic namelists do not store all higher moments. The usual output namelists still contain the rematched potential parameters. They cannot resume an interrupted order-four trajectory.
+The default is 2. Order 4 is available to rs, matched and k with CCOR off or on. It requires spd states, linear mixing with 0 < beta ≤ 1, six occupied radial channels and full-sphere radial waves. Hyperfine and multipole wave derivative outputs are unsupported. Start from a fresh atomic seed or resume with `fresh_start = .false.` and the T4 checkpoint. The usual output namelists contain the rematched potential parameters. A checkpoint supplies the additional state for an exact continuation.
 
 For a separate fourth-order campaign and independent replay of all mixer steps, use the same build as above.
 
@@ -177,7 +183,7 @@ To use four windows, add the following entries to the existing `&self` block of 
     gasa_density_windows = 4
 ```
 
-The default window count is 1. Four windows require order 4 and either `rs` or `matched`. The latter diagonalizes the generalized pencil and evaluates each window directly on the eigenstates. The ordinary Fermi–Dirac `k` mode has no Jackson occupation to partition. All existing fourth-order restrictions, including a fresh seed and linear mixing, still apply. This option changes only the radial density closure. It has no additional Hamiltonian propagation and no separate chemical potentials. A restart from a legacy atomic namelist cannot restore the window moments or cuts.
+The default window count is 1. Four windows require order 4 and either `rs` or `matched`. The latter diagonalizes the generalized pencil and evaluates each window directly on the eigenstates. The ordinary Fermi–Dirac `k` mode has no Jackson occupation to partition. Use linear mixing throughout and keep the same settings on restart. This option changes only the radial density closure. It has no additional Hamiltonian propagation and no separate chemical potentials. On continuation the checkpoint supplies the mixed window powers and all three cuts.
 
 On the first electronic pass the cell trace determines three boundaries. A dynamic program minimizes the sum of the four unnormalized fourth central moments on the angular grid `x = -cos(j*pi/(2*lld+3))`, from −0.90 to the scaled Fermi level. Every selected interval initially carries at least 0.1% of cell occupation. Subsequent passes hold the three offsets relative to the current Fermi level in Ry. At each pass the native thermal step integrals are limited by successive boundaries, Jackson damped once and subtracted. The final cumulative vector is the original occupation. The sum over windows therefore retains all occupied tails by construction. At lld = 200 the occupation uses 402 coefficients and its four energy products use 406 traces in total.
 
@@ -231,7 +237,7 @@ M(r) = 1 + (mean(Eν) − mean(V(r))) / c²
 
 The mixed 2 × 2 blocks transpose into each other. Their two wave–derivative elements can differ. For spin s, take the shell rows of both Aₛ and hₛ with every cell column, denoted by Xₛ₀ and Xₛ₁. For each spin pair (s,t), sum Xₛᵢ† (L·σ/2)ₛₜ Xₜⱼ times the corresponding radial integral over sites, shells and both radial indices. Build the down–down projection independently even though its angular factor is −(L·n)/2 for common axis n. The negative of the projected up–up term is valid only in the equal-channel limit.
 
-Keep both scalar pencils, including their own overlap and optional K₂ + K₃ terms. Add the scaled SOC projection once to H. The electronic solver uses one spinor block, one chemical potential and symmetric orthogonalization with the full block-diagonal metric. Feed the two separate longitudinal measures back into the radial solver and mixer on magnetic sites. A forced nonmagnetic site still uses their average. The all-forced case retains the 2 × 2 radial path. No off-diagonal spin density is mixed. Read the signed longitudinal valence spin moments from `report.out` or `gasa.dat`. The `mom` vector in an atomic namelist can retain the common-axis direction even for a negative site moment. The collinear solver does not give canting or orbital moments.
+Keep both scalar pencils, including their own overlap and optional K₂ + K₃ terms. Add the scaled SOC projection once to H. The electronic solver uses one spinor block, one chemical potential and symmetric orthogonalization with the full block-diagonal metric. Feed the two separate longitudinal measures back into the radial solver and mixer on magnetic sites. A forced nonmagnetic site still uses their average. The all-forced case retains the 2 × 2 radial path. No off-diagonal spin density is mixed. Read the signed longitudinal valence spin moments from `report.out` or `gasa.dat`. The `mom` vector in an atomic namelist can retain the common-axis direction even for a negative site moment. The collinear solver keeps the direction fixed and reports the full orbital vector at the endpoint.
 
 Run the magnetic four-window tests in a new directory. Omit `--binary` to audit existing output. The script defaults to bcc Fe, B2 FeCo and AFM NiAs MnTe for this flag. It checks both CCOR settings, both solvers, the SOC mode and the complete mixer histories.
 
@@ -251,11 +257,11 @@ The first unforced site with an initial net spin above 1e−8 μB in magnitude d
 
 - If all polarized sites use the same marker, their signed PL and QL channels are preserved. This includes legacy inputs with omitted `mom` and reversed channels on the second Mn.
 - If antiparallel markers are present, the signed seeds are aligned with those directions once before the first radial rematch. A local majority-first seed and an already reversed seed then give the same AFM initialization. The SCF can change magnitudes and signs within the common frame.
-- Saved potential files use the **same reference axis** for the unconstrained sites. The signs are carried by their two ordered radial channels. To rotate such files together, set the same new `mom` on every polarized site, including any induced moments. Retain the channel order. The four-window driver still requires `fresh_start = .true.` and initializes its higher moments from the input seed.
+- Saved potential files use the **same reference axis** for the unconstrained sites. The signs are carried by their two ordered radial channels. To rotate such files together, set the same new `mom` on every polarized site, including any induced moments. Retain the channel order. Use `fresh_start = .true.` for a new direction. A T4 continuation restores the saved direction and mixed higher moments.
 
 The rotated spin basis changes only the angular factors in the projected SOC. The lattice and orbitals stay fixed. In the common frame H, O, CCOR and the radial reconstruction all use the same channel ordering. The spin-independent limit is invariant under a common rotation.
 
-`gasa.dat` column 3 is the signed longitudinal population difference. `gasa_spin.dat` contains one row per iteration and site with columns `iteration, site, longitudinal, Mx, My, Mz` in μB. The last three components are in laboratory coordinates. They are computed from the occupied Löwdin valence spin density before any forced-site averaging. `report.out` includes the axis and the vector sum. The transverse components are diagnostics. Neither canting relaxation nor orbital magnetization is included.
+`gasa.dat` column 3 is the signed longitudinal population difference. `gasa_spin.dat` contains one row per iteration and site with columns `iteration, site, longitudinal, Mx, My, Mz` in μB. The last three components are in laboratory coordinates. They are computed from the occupied Löwdin valence spin density before any forced-site averaging. `report.out` includes the axis and the vector sum. The transverse components are diagnostics. The collinear path holds the spin axis fixed. Onsite angular momentum is available with SOC. It excludes itinerant orbital magnetization.
 
 To check the interface, run the following in a fresh output directory.
 
@@ -294,7 +300,7 @@ For a six-Mn, two-Sn cell with the Mn types first, the following entries hold th
 
 ### Onsite orbital diagnostic
 
-At the end of a noncollinear run, `gasa_orbital.dat` records the final electronic iteration, site, Lx, Ly and Lz in units of ℏ. Verify `Converged = T` in `report.out` before interpreting an endpoint as self-consistent. The last input H and O, chemical potential and scale are retained to make the spin and orbital traces refer to the same electronic state. This includes a diagnostic endpoint on exhaustion of the iteration budget.
+At the end of a collinear SOC or noncollinear run, `gasa_orbital.dat` records the final electronic iteration, site, Lx, Ly and Lz in units of ℏ. Verify `Converged = T` in `report.out` before interpreting an endpoint as self-consistent. The last input H and O, chemical potential and scale are retained to make the spin and orbital traces refer to the same electronic state. This includes a diagnostic endpoint on exhaustion of the iteration budget.
 
 The RS path reconstructs the full origin block of the occupied density D using the undoubled Chebyshev recursion with the very same coefficients. The matched path uses the independent generalized eigenvectors and scalar Clenshaw occupations. The direct k control uses Fermi–Dirac occupations. The site charge and laboratory spin provide trace checks. The orbital vector uses the native real cubic operators and +Tr(L D) summed over spin as in HoH. The electron orbital magnetic moment in μB would have the opposite sign. This is a local Löwdin projection, with no alignment to spin, orbital-polarization feedback or itinerant orbital term. The two atomic output sets store `lmom`, and `report.out` includes the sum. The extra pass happens once per run.
 

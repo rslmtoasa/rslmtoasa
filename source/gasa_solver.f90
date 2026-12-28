@@ -7,7 +7,12 @@ module gasa_solver_mod
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    implicit none
    private
-   public :: gasa_solve, project_rows, gasa_onsite
+   public :: gasa_solve, project_rows, gasa_onsite, gasa_scalar_dos
+   ! Keep the last scalar solve for final output only. Coupled spinors
+   ! collect spectral projections in the existing final orbital pass.
+   type, public :: gasa_scalar_spectrum
+      real(rp), allocatable :: mom(:,:),eig(:,:,:),weights(:,:,:,:)
+   end type
    real(rp), parameter :: pi=acos(-1.0_rp), kt=0.0258519998_rp/13.605703976_rp
 contains
    ! Apply the local spinor bra to each *orbital* before contracting
@@ -102,25 +107,42 @@ contains
       real(rp), intent(out) :: mid,half
       complex(rp), optional, intent(in) :: rot(:,:,:)
       complex(rp) :: cols(size(t,1),2)
-      real(rp) :: bound,lo,hi,z,edge(2)
+      real(rp) :: bound,lo,hi,z,edge(2),origin
       complex(rp) :: q(max(18,size(t,1)),max(18,size(t,1)))
       integer :: m,j,s,k,i,info,signum,step
       m=size(t,1)
+      ! A fixed number of bisections about zero changes the Jackson
+      ! width under H -> H + delta O. Centre the search and its norm on
+      ! the spin and orbital mean at Gamma, which shifts by exactly delta.
+      origin=0
+      do i=1,m
+         origin=origin+real(sum(t(i,i,1,:)),rp)
+      end do
+      origin=origin/(m*size(t,4))
+      bound=0
       if (present(rot)) then
-         ! Keep the previous finite-depth filter under spin rotations.
-         ! Only the starting norm of the bisection needs a local frame.
-         bound=0
+         ! Only the starting norm needs the local spin frame.
          do k=1,size(t,3)
             do i=1,m/2
                cols=matmul(t(:,[i,i+m/2],k,1),rot(:,:,(i-1)/9+1))
                call project_rows(rot,cols)
+               cols(i,1)=cols(i,1)-origin
+               cols(i+m/2,2)=cols(i+m/2,2)-origin
                bound=max(bound,maxval(sum(abs(cols),dim=1)))
             end do
          end do
-         bound=bound+0.01_rp
       else
-         bound=maxval(sum(abs(t),dim=1))+0.01_rp
+         do s=1,size(t,4)
+            do k=1,size(t,3)
+               q(:m,:m)=t(:,:,k,s)
+               do i=1,m
+                  q(i,i)=q(i,i)-origin
+               end do
+               bound=max(bound,maxval(sum(abs(q(:m,:m)),dim=1)))
+            end do
+         end do
       end if
+      bound=bound+0.01_rp
       if (.not.ieee_is_finite(bound)) error stop 'GASA invalid spectrum'
       do j=1,2
          signum=2*j-3
@@ -132,7 +154,7 @@ contains
                do k=1,size(t,3)
                   q(:m,:m)=-signum*t(:,:,k,s)
                   do i=1,m
-                     q(i,i)=q(i,i)+z
+                     q(i,i)=q(i,i)+(z+signum*origin)
                   end do
                   call zpotrf('L',m,q,size(q,1),info)
                   if (info<0) error stop 'GASA bound test'
@@ -147,7 +169,7 @@ contains
          end do
          edge(j)=signum*hi
       end do
-      mid=sum(edge)/2
+      mid=origin+sum(edge)/2
       half=(edge(2)-edge(1))/1.70_rp
       if (half<1.e-5_rp) error stop 'GASA degenerate spectrum'
    end subroutine
@@ -384,7 +406,7 @@ contains
    ! For collinear cells each output column is [sites 1..N up, sites 1..N down],
    ! with nine consecutive cubic harmonics per site. Preserve the one-site
    ! coupled-spin layout and its LAPACK leading dimensions.
-   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window,nz,rho_ud,rot,cross)
+   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window,nz,rho_ud,rot,cross,scalar)
       character(*), intent(in) :: mode
       integer, intent(in) :: n,lld
       integer, optional, intent(in) :: nz
@@ -405,6 +427,7 @@ contains
       ! Off-diagonal shell moments in the same frame as the diagonals.
       ! (3*(site-1)+l+1, energy power, 0 for full band or 1:4 for windows)
       complex(rp), optional, intent(out) :: cross(:,0:,0:)
+      type(gasa_scalar_spectrum), optional, intent(out) :: scalar
       complex(rp), allocatable :: pair(:,:),states(:,:,:)
       real(rp), allocatable :: xy(:,:),temp(:,:)
       integer :: sh,deg
@@ -649,16 +672,131 @@ contains
       end if
       if (.not.all(ieee_is_finite(raw)).or.abs(stats(8))>1.e-11_rp.or. &
           minval(raw(:,0))< -1.e-11_rp.or.maxval(raw(:,0))>1+1.e-11_rp) error stop 'GASA invalid population'
+      if (present(scalar).and.ns==2) then
+         if (rs) then
+            call move_alloc(mom,scalar%mom)
+         else
+            call move_alloc(eig,scalar%eig)
+            call move_alloc(w,scalar%weights)
+         end if
+      end if
    end subroutine
+
+   ! Columns contain T_j(x_b) for all states b at one k point, including
+   ! the uniform k weight. Both eigensolvers use the same plotted width.
+   subroutine spectral_polynomials(x,nk,poly)
+      real(rp), intent(in) :: x(:)
+      integer, intent(in) :: nk
+      real(rp), intent(out) :: poly(:,0:)
+      integer :: j
+      poly(:,0)=1.0_rp/nk
+      poly(:,1)=x/nk
+      do j=2,ubound(poly,2)
+         poly(:,j)=2*x*poly(:,j-1)-poly(:,j-2)
+      end do
+   end subroutine
+
+   ! Scalar channels have real symmetric onsite blocks on the complete
+   ! inversion-paired periodic grid. Each complex m pair mixes real
+   ! harmonics in quadrature, so its cross terms cancel in the diagonal.
+   subroutine gasa_scalar_dos(cache,mid,half,basis,channels)
+      type(gasa_scalar_spectrum), intent(inout) :: cache
+      real(rp), intent(in) :: mid,half
+      complex(rp), intent(in) :: basis(9,9)
+      real(rp), intent(out) :: channels(:,:,0:)
+      real(rp), allocatable :: poly(:,:),up(:,:),dn(:,:)
+      integer :: m,last,i,k,nk,s,lo
+      m=size(channels,2)
+      last=ubound(channels,3)
+      if (allocated(cache%eig)) then
+         nk=size(cache%eig,2)
+         allocate(cache%mom(2*m,0:last),source=0.0_rp)
+         allocate(poly(m,0:last))
+         do s=1,2
+            lo=(s-1)*m+1
+            do k=1,nk
+               call spectral_polynomials((cache%eig(:,k,s)-mid)/half,nk,poly)
+               cache%mom(lo:lo+m-1,:)=cache%mom(lo:lo+m-1,:)+matmul(cache%weights(:,:,k,s),poly)
+            end do
+         end do
+         deallocate(cache%eig,cache%weights)
+      end if
+      channels=0
+      allocate(up(9,0:last),dn(9,0:last))
+      do i=1,m,9
+         up=matmul(abs(basis)**2,cache%mom(i:i+8,0:last))
+         dn=matmul(abs(basis)**2,cache%mom(i+m:i+m+8,0:last))
+         channels(1,i:i+8,:)=up+dn
+         channels(4,i:i+8,:)=up-dn
+      end do
+      deallocate(cache%mom)
+   end subroutine
+
+   ! Charge and Pauli traces of one orbital, with c = rho(up,down).
+   pure function pauli_channel(up,dn,c) result(a)
+      real(rp), intent(in) :: up,dn
+      complex(rp), intent(in) :: c
+      real(rp) :: a(4)
+      a=[up+dn,2*real(c,rp),-2*aimag(c),up-dn]
+   end function
+
+   ! Take the spherical diagonal from the full origin block before the
+   ! recurrence buffers rotate. No further Hamiltonian action is needed.
+   subroutine spinor_moment(block,basis,channels)
+      complex(rp), intent(in) :: block(:,:),basis(9,9)
+      real(rp), intent(out) :: channels(:,:)
+      complex(rp) :: up(9,9),dn(9,9),ud(9,9)
+      integer :: i,j,q,m
+      m=size(block,1)/2
+      do i=1,m,9
+         q=i+m
+         up=matmul(basis,block(i:i+8,i:i+8))
+         dn=matmul(basis,block(q:q+8,q:q+8))
+         ud=matmul(basis,block(i:i+8,q:q+8))
+         do j=1,9
+            channels(:,i+j-1)=pauli_channel(real(dot_product(basis(j,:),up(j,:)),rp), &
+                                  real(dot_product(basis(j,:),dn(j,:)),rp),dot_product(basis(j,:),ud(j,:)))
+         end do
+      end do
+   end subroutine
+
+   ! Independent eigensolver projection, before occupations are applied.
+   subroutine spinor_states(vec,basis,x,nk,channels)
+      complex(rp), intent(in) :: vec(:,:),basis(9,9)
+      real(rp), intent(in) :: x(:)
+      integer, intent(in) :: nk
+      real(rp), intent(inout) :: channels(:,:,0:)
+      real(rp), allocatable :: poly(:,:),weights(:,:)
+      complex(rp), allocatable :: up(:,:),dn(:,:)
+      integer :: i,j,k,m
+      m=size(vec,1)/2
+      allocate(poly(2*m,0:ubound(channels,3)),weights(36,2*m),up(9,2*m),dn(9,2*m))
+      call spectral_polynomials(x,nk,poly)
+      do i=1,m,9
+         up=matmul(basis,vec(i:i+8,:))
+         dn=matmul(basis,vec(i+m:i+m+8,:))
+         do k=1,2*m
+            do j=1,9
+               weights(4*j-3:4*j,k)=pauli_channel(abs(up(j,k))**2,abs(dn(j,k))**2,up(j,k)*conjg(dn(j,k)))
+            end do
+         end do
+         associate(bin=>channels(:,i:i+8,:))
+            bin=bin+reshape(matmul(weights,poly),shape(bin))
+         end associate
+      end do
+   end subroutine
+
    ! One diagnostic pass on the last electronic pencil. Return the complete
    ! origin-cell block in the laboratory, spin-major symmetric Lowdin basis.
    ! The incoming chemical potential and scale belong to this same pencil.
-   subroutine gasa_onsite(mode,n,lld,h,o,mu,mid,half,density)
+   subroutine gasa_onsite(mode,n,lld,h,o,mu,mid,half,density,basis,channels)
       character(*), intent(in) :: mode
       integer, intent(in) :: n,lld
       complex(rp), intent(in) :: h(:,:,:,:),o(:,:,:,:)
       real(rp), intent(in) :: mu,mid,half
       complex(rp), intent(out) :: density(:,:)
+      complex(rp), optional, intent(in) :: basis(9,9)
+      real(rp), optional, intent(out) :: channels(:,:,0:)
       type(gasa_plan) :: plan
       integer :: m,nc,i,j,k
       real(rp) :: stats(8),occ
@@ -680,6 +818,11 @@ contains
          call coeff(mu,mid,half,c)
       end if
       density=0
+      if (present(channels).neqv.present(basis)) error stop 'GASA missing spectral arguments'
+      if (present(channels)) then
+         if (any(shape(channels)/=[4,m/2,2*lld+2])) error stop 'GASA invalid spectrum dimensions'
+         channels=0
+      end if
       select case (mode)
       case ('rs')
          allocate(t(m,m,nc),u(m,m,nc),v(m,m,nc),z(m,m,nc))
@@ -699,10 +842,15 @@ contains
          ! of each Chebyshev vector, without the diagonal doubling trick.
          call conv_apply(plan,t,u,v)
          density=c(0)*u(:,:,1)+c(1)*v(:,:,1)
+         if (present(channels)) then
+            call spinor_moment(u(:,:,1),basis,channels(:,:,0))
+            call spinor_moment(v(:,:,1),basis,channels(:,:,1))
+         end if
          do j=2,ubound(c,1)
             call conv_apply(plan,t,v,z)
             z=2*z-u
             density=density+c(j)*z(:,:,1)
+            if (present(channels)) call spinor_moment(z(:,:,1),basis,channels(:,:,j))
             call move_alloc(u,tmp)
             call move_alloc(v,u)
             call move_alloc(z,v)
@@ -714,6 +862,7 @@ contains
          do k=1,nc
             call one_block(h(:,:,k,1),o(:,:,k,1),t(:,:,1),m,stats,e,w,vec=vec)
             if (maxval(abs(e-mid))/half>0.850001_rp) error stop 'GASA onsite spectral enclosure failed'
+            if (present(channels)) call spinor_states(vec,basis,(e-mid)/half,nc,channels)
             do i=1,m
                if (mode=='matched') then
                   occ=occupation_clenshaw((e(i)-mid)/half,c)
