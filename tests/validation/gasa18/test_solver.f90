@@ -14,6 +14,7 @@ program test_solver
    real(rp),parameter :: shift=0.25_rp
    character(20) :: arg
    call get_command_argument(1,arg)
+   if (arg=='') call test_pairs()
    do layout=1,size(widths)
       m=widths(layout)
       ns=spins(layout)
@@ -89,4 +90,33 @@ program test_solver
       if (.not.(err<1.e-11_rp)) error stop 'shifted low-depth fourth-order products'
       deallocate(h,o,x,y,hx,hy)
    end do
+contains
+   subroutine test_pairs()
+      ! Two distinct sites, with complex spin coherences and a known
+      ! occupied eigenvector in the symmetric orthogonal frame.
+      complex(rp) :: hh(36,36,nc,1),oo(36,36,nc,1),ud(2),rs(2),want(2)
+      real(rp) :: r(36,0:2),ref(36,0:2),stats(8),ef
+      integer :: a,j,l
+      hh=0
+      oo=0
+      want=[(0.3_rp,0.4_rp),(-0.4_rp,0.3_rp)]
+      do j=1,36
+         oo(j,j,:,1)=merge(1.0_rp,4.0_rp,j<=18)
+         hh(j,j,:,1)=oo(j,j,:,1)
+      end do
+      do a=1,2
+         l=9*a
+         hh(l,l,:,1)=0
+         hh(l+18,l+18,:,1)=0
+         hh(l,l+18,:,1)=-2*want(a)
+         hh(l+18,l,:,1)=conjg(hh(l,l+18,:,1))
+      end do
+      call gasa_solve('k',n,lld,2.0_rp,hh,oo,ef,r,stats,rho_ud=ud)
+      if (.not.(maxval(abs(ud-want))<1.e-11_rp)) error stop 'GASA Pauli coherence sign'
+      call gasa_solve('matched',n,lld,2.0_rp,hh,oo,ef,ref,stats,rho_ud=ud)
+      call gasa_solve('rs',n,lld,2.0_rp,hh,oo,ef,r,stats,rho_ud=rs)
+      if (.not.(maxval(abs(ud-rs))<1.e-11_rp.and.maxval(abs(r-ref))<1.e-11_rp)) &
+          error stop 'GASA spin projection vs matched'
+      print *, 'maximum spin coherence discrepancy',maxval(abs(ud-rs))
+   end subroutine test_pairs
 end program

@@ -1,14 +1,28 @@
-! Projected spin-orbit matrix for collinear spd sites in a common z frame.
+! Projected spin-orbit matrix for collinear spd sites in a common spin frame.
 ! A and B=hbar act in the native real cubic harmonic orbital frame.
 module gasa_soc_mod
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    use precision_mod, only: rp
    use radial_ground_state_mod, only: radial_ground_state, radial_simpson_weight
-   use math_mod, only: L_x, L_y, L_z
+   use math_mod, only: L_x, L_y, L_z, cross_product, normalize
    implicit none
    private
-   public :: gasa_soc_radial, gasa_soc_matrix, gasa_soc_multisite, gasa_soc_spinor
+   public :: gasa_spin_frame, gasa_soc_radial, gasa_soc_matrix, gasa_soc_multisite, gasa_soc_spinor
 contains
+   ! Columns are spin axes in the Cartesian laboratory frame. The choice of
+   ! transverse pair fixes only a spinor phase. Preserve the +z convention.
+   subroutine gasa_spin_frame(axis,frame)
+      real(rp), intent(in) :: axis(3)
+      real(rp), intent(out) :: frame(3,3)
+      real(rp) :: ref(3)
+      if (.not.all(ieee_is_finite(axis)).or.norm2(axis)<=tiny(1.0_rp)) error stop 'GASA invalid spin axis'
+      frame(:,3)=normalize(axis)
+      ref=[0.0_rp,0.0_rp,1.0_rp]
+      if (abs(frame(3,3))>0.9_rp) ref=[1.0_rp,0.0_rp,0.0_rp]
+      frame(:,2)=normalize(cross_product(frame(:,3),ref))
+      frame(:,1)=cross_product(frame(:,2),frame(:,3))
+   end subroutine gasa_spin_frame
+
    ! Derivatives at all knots of the not-a-knot cubic spline. The
    ! independent variable is log(r) on positive radii only.
    subroutine spline_derivatives(x,y,d)
@@ -140,13 +154,14 @@ contains
    ! X(s,0)=A_s, X(s,1)=h_s. Each local shell uses all columns on both
    ! sides. For magnetic inputs compute every (bra,ket) spin pair. Only
    ! the full xi matrix is symmetric, not each spin-flip subblock.
-   subroutine gasa_soc_spinor(a,b,xi,hso)
+   subroutine gasa_soc_spinor(a,b,xi,hso,frame)
       complex(rp), intent(in) :: a(:,:,:),b(:,:,:)
       real(rp), intent(in) :: xi(:,:,:,:)
       complex(rp), intent(out) :: hso(:,:)
+      real(rp), optional, intent(in) :: frame(3,3)
       complex(rp), parameter :: zi=(0.0_rp,1.0_rp),one=(1.0_rp,0.0_rp),zero=(0.0_rp,0.0_rp)
       complex(rp), allocatable :: q0(:,:),q1(:,:),block(:,:)
-      complex(rp) :: op(9,9)
+      complex(rp) :: op(9,9),angular(9,9,3)
       integer :: s,t,k,l,i,j,ia,m,nsite,offset,ns,u,v
       nsite=size(xi,4)
       m=9*nsite
@@ -156,6 +171,17 @@ contains
           any(shape(hso)/=[2*m,2*m])) error stop 'GASA SOC: invalid spinor dimensions'
       if (.not.allocated(L_x)) error stop 'GASA SOC: initialize native math operators first'
       if (size(L_x,1)/=9) error stop 'GASA SOC requires spd'
+      ! Only the spin quantization frame rotates. Do not rotate the crystal
+      ! harmonics, the structure constants, or the shared math operators.
+      if (present(frame)) then
+         do j=1,3
+            angular(:,:,j)=frame(1,j)*L_x+frame(2,j)*L_y+frame(3,j)*L_z
+         end do
+      else
+         angular(:,:,1)=L_x
+         angular(:,:,2)=L_y
+         angular(:,:,3)=L_z
+      end if
       allocate(q0(m,m),q1(m,m),block(m,m))
       do s=1,ns
          u=2*s-1
@@ -163,9 +189,9 @@ contains
             k=min(t,ns)
             v=2*k-1
             if (s==t) then
-               op=merge(0.5_rp,-0.5_rp,s==1)*L_z
+               op=merge(0.5_rp,-0.5_rp,s==1)*angular(:,:,3)
             else
-               op=0.5_rp*(L_x+merge(-zi,zi,s==1)*L_y)
+               op=0.5_rp*(angular(:,:,1)+merge(-zi,zi,s==1)*angular(:,:,2))
             end if
             q0=zero
             q1=zero

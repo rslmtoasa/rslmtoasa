@@ -221,7 +221,7 @@ Omit the binary argument to audit stored histories. The spinor cases are opt-in.
 
 ## Self-consistent collinear magnetic SOC
 
-Select `nsp = 2` and leave the magnetic sites free to polarize. The spin axis is the common z axis. Each iteration rematches both spin-dependent radial channels. Each site's p and d shells use the four upper radial functions
+Select `nsp = 2` and leave the magnetic sites free to polarize. The common spin axis defaults to +z. Each iteration rematches both spin-dependent radial channels. Each site's p and d shells use the four upper radial functions
 `u = (P↑, ∂E P↑, P↓, ∂E P↓)`. The local approximation uses the spin mean of the total radial potential V and the spin mean of the shell linearization energy Eν, both in the same local gauge. With c = 274.074 in Ry units, form
 
 ~~~
@@ -229,9 +229,9 @@ M(r) = 1 + (mean(Eν) − mean(V(r))) / c²
 Ξᵢⱼ = ∫ uᵢ(r) uⱼ(r) [2 ∂r mean(V(r)) / (c² r M(r)²)] dr .
 ~~~
 
-The mixed 2 × 2 blocks transpose into each other. Their two wave–derivative elements can differ. For spin s, take the shell rows of both Aₛ and hₛ with every cell column, denoted by Xₛ₀ and Xₛ₁. For each spin pair (s,t), sum Xₛᵢ† (L·σ/2)ₛₜ Xₜⱼ times the corresponding radial integral over sites, shells and both radial indices. Build the down–down projection independently even though its angular factor is −Lz/2. The negative of the projected up–up term is valid only in the equal-channel limit.
+The mixed 2 × 2 blocks transpose into each other. Their two wave–derivative elements can differ. For spin s, take the shell rows of both Aₛ and hₛ with every cell column, denoted by Xₛ₀ and Xₛ₁. For each spin pair (s,t), sum Xₛᵢ† (L·σ/2)ₛₜ Xₜⱼ times the corresponding radial integral over sites, shells and both radial indices. Build the down–down projection independently even though its angular factor is −(L·n)/2 for common axis n. The negative of the projected up–up term is valid only in the equal-channel limit.
 
-Keep both scalar pencils, including their own overlap and optional K₂ + K₃ terms. Add the scaled SOC projection once to H. The electronic solver uses one spinor block, one chemical potential and symmetric orthogonalization with the full block-diagonal metric. Feed the two separate z-projected measures back into the radial solver and mixer on magnetic sites. A forced nonmagnetic site still uses their average. The all-forced case retains the 2 × 2 radial path. No off-diagonal spin density is mixed. Read the signed longitudinal valence spin moments from `report.out` or `gasa.dat`. The `mom` vector in an atomic namelist can retain the common-axis direction even for a negative site moment. The collinear solver does not give canting or orbital moments.
+Keep both scalar pencils, including their own overlap and optional K₂ + K₃ terms. Add the scaled SOC projection once to H. The electronic solver uses one spinor block, one chemical potential and symmetric orthogonalization with the full block-diagonal metric. Feed the two separate longitudinal measures back into the radial solver and mixer on magnetic sites. A forced nonmagnetic site still uses their average. The all-forced case retains the 2 × 2 radial path. No off-diagonal spin density is mixed. Read the signed longitudinal valence spin moments from `report.out` or `gasa.dat`. The `mom` vector in an atomic namelist can retain the common-axis direction even for a negative site moment. The collinear solver does not give canting or orbital moments.
 
 Run the magnetic four-window tests in a new directory. Omit `--binary` to audit existing output. The script defaults to bcc Fe, B2 FeCo and AFM NiAs MnTe for this flag. It checks both CCOR settings, both solvers, the SOC mode and the complete mixer histories.
 
@@ -242,3 +242,25 @@ python3 "$V/four_windows.py" magnetic-soc --magnetic-soc
 ~~~
 
 Use the default grids of 12³, 12³ and 8³ for the full comparison. The fixtures use lld = 200, 300 K and fourth-order density in four windows. The matched diagonalization uses the same finite-order Jackson filters as the periodic real-space recursion. Agreement tests the solver at that resolution. Grid and resolution convergence are separate questions. The manufactured test in `check.sh` integrates the projected spinor waves directly, exercises distinct bra and ket channels, checks Hermiticity and verifies reduction to the original equal-channel projection.
+
+### Choose a collinear axis in the atomic potentials
+
+Set the existing Cartesian `mom` entry in each polarized site's `&par` block. For a Néel vector along y, use `mom = 0, 1, 0` for Mn1 and `mom = 0, -1, 0` for Mn2. For x use `mom = 1, 0, 0` and `mom = -1, 0, 0`. A common direction of any inclination is supported. Use `nsp = 2` for SOC and `nsp = 1` for its scalar control. The basis follows the fixed axis for the entire SCF. The usual `beta` controls the longitudinal update. The existing `magbeta` input is accepted, e.g. `magbeta(1:4) = 4*0.0`, but the collinear driver never mixes directions. Changing it cannot relax the spin orientation.
+
+The first unforced site with an initial net spin above 1e−8 μB in magnitude defines the reference axis. All other polarized sites must have parallel or antiparallel markers within 1e−8 in unit-vector norm. Unpolarized sites inherit the axis and can acquire a signed longitudinal spin. A forced nonmagnetic site retains its usual constraint. Supply a spin-split seed to start a magnetic calculation. A direction alone does not impose an exchange splitting.
+
+- If all polarized sites use the same marker, their signed PL and QL channels are preserved. This includes legacy inputs with omitted `mom` and reversed channels on the second Mn.
+- If antiparallel markers are present, the signed seeds are aligned with those directions once before the first radial rematch. A local majority-first seed and an already reversed seed then give the same AFM initialization. The SCF can change magnitudes and signs within the common frame.
+- Saved potential files use the **same reference axis** for the unconstrained sites. The signs are carried by their two ordered radial channels. To rotate such files together, set the same new `mom` on every polarized site, including any induced moments. Retain the channel order. The four-window driver still requires `fresh_start = .true.` and initializes its higher moments from the input seed.
+
+The rotated spin basis changes only the angular factors in the projected SOC. The lattice and orbitals stay fixed. In the common frame H, O, CCOR and the radial reconstruction all use the same channel ordering. The spin-independent limit is invariant under a common rotation.
+
+`gasa.dat` column 3 is the signed longitudinal population difference. `gasa_spin.dat` contains one row per iteration and site with columns `iteration, site, longitudinal, Mx, My, Mz` in μB. The last three components are in laboratory coordinates. They are computed from the occupied Löwdin valence spin density before any forced-site averaging. `report.out` includes the axis and the vector sum. The transverse components are diagnostics. Neither canting relaxation nor orbital magnetization is included.
+
+To check the interface, run the following in a fresh output directory.
+
+~~~bash
+python3 tests/validation/gasa18/axes.py axis-checks --binary build-gasa/bin/rslmto.x
+~~~
+
+The short tests cover the default limit, both AFM input conventions, a non-unit marker, domain reversal, a tilted single-site axis, rejection of incompatible directions, the scalar limit, both CCOR settings and real-space versus matched spin projections. Use `check.sh` for the spinor rotation and complex coherence unit tests.

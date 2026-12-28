@@ -3,7 +3,7 @@ program test_gasa_soc
    use precision_mod, only: rp
    use radial_ground_state_mod, only: radial_ground_state
    use math_mod, only: L_x,L_y,L_z,init_math_operators
-   use gasa_soc_mod, only: gasa_soc_radial,gasa_soc_matrix,gasa_soc_multisite,gasa_soc_spinor
+   use gasa_soc_mod, only: gasa_soc_radial,gasa_soc_matrix,gasa_soc_multisite,gasa_soc_spinor,gasa_spin_frame
    implicit none
    integer, parameter :: n=151
    real(rp), parameter :: z=78.0_rp,c2=274.074_rp**2
@@ -76,8 +76,35 @@ program test_gasa_soc
    if (maxval(abs(h-conjg(transpose(h))))>1.e-11_rp) error stop 'SOC Hermiticity'
    print *, 'SOC radial and projected errors',maxval(abs(xi-exact)),maxval(abs(h-want))
    call check_multisite()
+   call check_frame()
    call check_magnetic()
 contains
+   subroutine check_frame()
+      ! Independent spin-1/2 eigenvectors for n = (12,16,15)/25.
+      ! Equal radial channels allow rotating the original projected H.
+      real(rp) :: frame(3,3)
+      complex(rp) :: aa(9,9,1),bb(9,9,1),x(18,18),rot(18,18),expected(18,18)
+      integer :: k
+      aa(:,:,1)=a
+      bb(:,:,1)=b
+      call gasa_spin_frame([12.0_rp,16.0_rp,15.0_rp],frame)
+      call gasa_soc_spinor(aa,bb,reshape(xi,[2,2,2,1]),x,frame)
+      rot=0
+      do k=1,9
+         rot(k,k)=2
+         rot(k,k+9)=1
+         rot(k+9,k)=(0.6_rp,0.8_rp)
+         rot(k+9,k+9)=-2*rot(k+9,k)
+      end do
+      rot=rot/sqrt(5.0_rp)
+      expected=matmul(conjg(transpose(rot)),matmul(h,rot))
+      if (.not.(maxval(abs(x-expected))<1.e-12_rp)) error stop 'SOC tilted spin frame'
+      call gasa_spin_frame([0.0_rp,0.0_rp,-1.0_rp],frame)
+      call gasa_soc_spinor(aa,bb,reshape(xi,[2,2,2,1]),x,frame)
+      if (maxval(abs(x-cshift(cshift(h,9,dim=1),9,dim=2)))>1.e-12_rp) error stop 'SOC south pole'
+      print *, 'SOC tilted frame and pole passed'
+   end subroutine check_frame
+
    subroutine check_magnetic()
       real(rp) :: x(4,4,2,1),potential(n,2),split,err,weight,rad,logr,deriv,mass
       complex(rp) :: aa(9,9,2),bb(9,9,2),so(18,18),direct(18,18),wave(18,18)

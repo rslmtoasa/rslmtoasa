@@ -12,15 +12,16 @@ module gasa_solver_mod
 contains
    ! Map metric to the identity, retaining the positive square root for
    ! the physical projection in the independent generalized eigenproblem.
-   subroutine one_block(h,o,t,ld,stats,e,w)
+   subroutine one_block(h,o,t,ld,stats,e,w,ud)
       complex(rp), intent(in) :: h(:,:),o(:,:)
       complex(rp), intent(out) :: t(:,:)
       integer, intent(in) :: ld
       real(rp), intent(out), optional :: e(:),w(:,:)
+      complex(rp), intent(out), optional :: ud(:,:)
       real(rp), intent(inout) :: stats(:)
       complex(rp) :: a(ld,ld),b(ld,ld),v(ld,ld),rt(ld,ld),r(ld,ld),work(max(2048,33*ld))
       real(rp) :: ow(ld),rw(max(128,3*ld))
-      integer :: m,info,i
+      integer :: m,info,i,ia,l
       m=size(o,1)
       if (.not.all(ieee_is_finite(abs(h))).or..not.all(ieee_is_finite(abs(o)))) error stop 'GASA nonfinite pencil'
       stats(1)=max(stats(1),maxval(abs(h-conjg(transpose(h)))))
@@ -53,7 +54,14 @@ contains
                u(:,i)=u(:,i)*e(i)
             end do
             stats(5)=max(stats(5),maxval(abs(matmul(h,aa)-u)))
-            w=abs(matmul(y,aa))**2
+            x=matmul(y,aa)
+            w=abs(x)**2
+            if (present(ud)) then
+               do ia=1,size(ud,1)
+                  l=9*(ia-1)+1
+                  ud(ia,:)=sum(x(l:l+8,:)*conjg(x(l+m/2:l+m/2+8,:)),dim=1)
+               end do
+            end if
             if (maxval(abs(sum(w,dim=1)-1))>1.e-11_rp.or.stats(5)>1.e-10_rp) &
                error stop 'GASA bad generalized state'
          end if
@@ -103,12 +111,14 @@ contains
 
    ! Seed every orbital of every site in the origin cell. Double the
    ! recurrence using 2*T_j*T_k = T_(j+k)+T_|j-k| in real space.
-   subroutine propagate(t,n,mom)
+   subroutine propagate(t,n,mom,ud)
       complex(rp), intent(in) :: t(:,:,:)
       integer, intent(in) :: n
       real(rp), intent(out) :: mom(:,0:)
       complex(rp), allocatable :: u(:,:,:),v(:,:,:),z(:,:,:),tmp(:,:,:)
-      integer :: m,nc,i,k,j,d
+      complex(rp), optional, intent(out) :: ud(:,0:)
+      complex(rp) :: pair_even,pair_odd
+      integer :: m,nc,i,k,j,d,ia
       real(rp) :: even,odd
       type(gasa_plan) :: plan
       m=size(t,1)
@@ -125,6 +135,13 @@ contains
       do i=1,m
          mom(i,1)=real(v(i,i,1),rp)
       end do
+      if (present(ud)) then
+         ud=0
+         do i=1,m/2
+            ia=(i-1)/9+1
+            ud(ia,1)=ud(ia,1)+v(i,i+m/2,1)
+         end do
+      end if
       do j=1,d/2
          call conv_apply(plan,t,v,z)
          z=2*z-u
@@ -138,6 +155,22 @@ contains
             mom(i,2*j)=2*even-1
             mom(i,2*j+1)=2*odd-mom(i,1)
          end do
+         ! Same propagated columns as the longitudinal moments. For a
+         ! spin-flip matrix element the zeroth Chebyshev moment is zero.
+         if (present(ud)) then
+            do ia=1,size(ud,1)
+               pair_even=0
+               pair_odd=0
+               do k=1,nc
+                  do i=9*ia-8,9*ia
+                     pair_even=pair_even+dot_product(v(:,i,k),v(:,i+m/2,k))
+                     pair_odd=pair_odd+dot_product(v(:,i,k),z(:,i+m/2,k))
+                  end do
+               end do
+               ud(ia,2*j)=2*pair_even
+               ud(ia,2*j+1)=2*pair_odd-ud(ia,1)
+            end do
+         end if
          ! Rotate the three buffers without copying two full cell matrices.
          call move_alloc(u,tmp)
          call move_alloc(v,u)
@@ -286,7 +319,7 @@ contains
    ! For collinear cells each output column is [sites 1..N up, sites 1..N down],
    ! with nine consecutive cubic harmonics per site. Preserve the one-site
    ! coupled-spin layout and its LAPACK leading dimensions.
-   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window,nz)
+   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window,nz,rho_ud)
       character(*), intent(in) :: mode
       integer, intent(in) :: n,lld
       integer, optional, intent(in) :: nz
@@ -299,6 +332,10 @@ contains
       ! relative to the chemical potential in Ry. Window powers are global.
       real(rp), optional, intent(inout) :: cuts(3)
       real(rp), optional, intent(out) :: window(:,0:,:)
+      ! Optional site trace of the up-down block in the orthogonal frame.
+      ! This diagnostic is independent of the radial feedback.
+      complex(rp), optional, intent(out) :: rho_ud(:)
+      complex(rp), allocatable :: pair(:,:),states(:,:,:)
       real(rp), allocatable :: filters(:,:)
       real(rp) :: f0(4),f1(4),f2(4)
       integer :: iw
@@ -332,6 +369,15 @@ contains
          if (any(shape(higher)/=[ns*m,2])) error stop 'GASA inconsistent higher moment shape'
       end if
       if (.not.ieee_is_finite(target).or.target<=0.or.target>=ns*m) error stop 'GASA invalid electron count'
+      if (present(rho_ud)) then
+         if (ns/=1.or.size(rho_ud)/=m/18) error stop 'GASA invalid spin trace dimensions'
+         rho_ud=0
+         if (rs) then
+            allocate(pair(m/18,0:ncfs-1+merge(4,2,present(higher))))
+         else
+            allocate(states(m/18,m,nc))
+         end if
+      end if
       allocate(t(m,m,nc,ns),c(0:ncfs-1))
       if (.not.rs) allocate(eig(m,nc,ns),w(m,m,nc,ns),f(m,nc,ns))
       allocate(mom(ns*m,0:ncfs-1+merge(4,2,present(higher))))
@@ -341,6 +387,8 @@ contains
          do k=1,nc
             if (rs) then
                call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats)
+            else if (present(rho_ud)) then
+               call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats,eig(:,k,s),w(:,:,k,s),states(:,:,k))
             else
                call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats,eig(:,k,s),w(:,:,k,s))
             end if
@@ -356,7 +404,7 @@ contains
                end do
             end do
             t(:,:,:,s)=t(:,:,:,s)/half
-            call propagate(t(:,:,:,s),n,mom(1+(s-1)*m:s*m,:))
+            call propagate(t(:,:,:,s),n,mom(1+(s-1)*m:s*m,:),pair)
          end do
       else
          if (maxval(abs(eig-mid))/half>0.850001_rp) error stop 'GASA spectral enclosure failed'
@@ -407,6 +455,7 @@ contains
          ! Form E and E^2 times the same degree-(ncfs-1) occupation.
          ! Two extra product moments do not change its Jackson resolution.
          do j=0,ncfs-1
+            if (present(rho_ud)) rho_ud=rho_ud+c(j)*pair(:,j)
             base=c(j)*mom(:,j)
             raw(:,0)=raw(:,0)+base
             raw(:,1)=raw(:,1)+0.5_rp*c(j)*(mom(:,abs(j-1))+mom(:,j+1))
@@ -455,6 +504,7 @@ contains
                         end do
                      end if
                   end if
+                  if (present(rho_ud)) rho_ud=rho_ud+states(:,i,k)*(f(i,k,s)/nc)
                   do j=0,2
                      raw(p:q,j)=raw(p:q,j)+w(:,i,k,s)*(f(i,k,s)*xx**j/nc)
                   end do

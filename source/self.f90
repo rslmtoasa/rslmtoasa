@@ -325,6 +325,10 @@ module self_mod
       real(rp), allocatable :: gasa_extra(:,:,:,:)
       ! B.5 radial Gram matrices, 4x4 for magnetic SOC, 2x2 for equal channels.
       real(rp), allocatable :: gasa_xi(:,:,:,:)
+      ! The radial problem uses one fixed quantization axis. The transverse
+      ! electronic spin is a diagnostic only, outside the collinear mixer.
+      real(rp) :: gasa_frame(3,3)
+      real(rp), allocatable :: gasa_spin(:,:)
       real(rp) :: gasa_site_residual = 0.0_rp
       real(rp) :: gasa_residual = 0.0_rp
       logical :: gasa_ready = .false.
@@ -464,6 +468,9 @@ module self_mod
    end type self
 
    interface
+      module subroutine initialize_gasa_axis(this)
+         class(self), intent(inout) :: this
+      end subroutine initialize_gasa_axis
       module subroutine gasa_moments(this,iteration)
          class(self), intent(inout) :: this
          integer, intent(in) :: iteration
@@ -2153,6 +2160,8 @@ contains
       if (this%gasa_solver /= 'off' .and. this%fixed_u_trace_enabled) &
          call g_logger%fatal('Fixed U tracing is unavailable for GASA.', __FILE__, __LINE__)
 
+      if (this%gasa_solver /= 'off') call initialize_gasa_axis(this)
+
       !===========================================================================
       !                              BEGIN SCF LOOP
       !===========================================================================
@@ -2996,13 +3005,21 @@ contains
          end if
          write(newunit,'(a,es24.15)') 'Fermi energy (Ry) = ',this%en%fermi
          write(newunit,'(a,es24.15)') 'Occupied band sum (Ry) = ',this%bands%eband
-         write(newunit,'(a,es24.15)') 'Spin moment z (muB) = ',sum([(this%symbolic_atom(ia)%potential%mom0(3),ia=1,this%lattice%nrec)])
+         write(newunit,'(a,3es24.15)') 'Common spin axis = ',this%gasa_frame(:,3)
+         write(newunit,'(a,3es24.15)') 'Projected valence spin xyz (muB) = ',sum(this%gasa_spin,dim=2)
+         if (this%gasa_frame(3,3)==1.0_rp) then
+            write(newunit,'(a,es24.15)') 'Spin moment z (muB) = ',sum([(this%symbolic_atom(ia)%potential%mom0(3),ia=1,this%lattice%nrec)])
+         else
+            write(newunit,'(a,es24.15)') 'Longitudinal spin (muB) = ', &
+               sum([(dot_product(this%gasa_frame(:,3),this%symbolic_atom(ia)%potential%mom0),ia=1,this%lattice%nrec)])
+         end if
+         write(newunit,'(a)') 'See gasa_spin.dat for site spin projections in laboratory axes before constraints.'
          if (this%lattice%nrec>1) then
             write(newunit,'(a,es24.15)') 'Largest site residual = ',this%gasa_site_residual
             write(newunit,'(a)') 'Site, mixed electron excess (e), VMAD (Ry), spin (muB)'
             do ia=1,this%lattice%nrec
                write(newunit,'(i6,3(1x,es25.16e3))') ia,this%charge%dq(ia),this%symbolic_atom(ia)%potential%vmad, &
-                  this%symbolic_atom(ia)%potential%mom0(3)
+                  dot_product(this%gasa_frame(:,3),this%symbolic_atom(ia)%potential%mom0)
             end do
          end if
          write(newunit,'(a)') 'See gasa.dat for all unmixed electronic moments and numerical checks.'
