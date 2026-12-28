@@ -1,4 +1,4 @@
-! Periodic real-space block action on a bulk or open-z torus.  Batch the m*m channels.
+! Periodic real-space block action on a bulk or open-z torus.  Batch all right-hand sides.
 ! Cell indices are 1 + ix + n*(iy + n*iz), with ix,iy,iz starting at zero.
 module gasa_convolution_mod
    use precision_mod, only: rp
@@ -7,12 +7,12 @@ module gasa_convolution_mod
 #endif
    implicit none
    private
-   public :: gasa_plan, conv_init, conv_apply, conv_free
+   public :: gasa_plan, conv_init, conv_apply, conv_inverse, conv_free
 
    ! Each plan owns its buffers. Do not copy it or share it between threads.
    type :: gasa_plan
       private
-      integer :: m = 0, n = 0, nc = 0
+      integer :: m = 0, nrhs = 0, n = 0, nc = 0
       complex(rp), allocatable :: a(:,:,:), b(:,:,:)
 #ifdef USE_GASA_FFTW
       type(c_ptr) :: forward = c_null_ptr, backward = c_null_ptr
@@ -44,10 +44,10 @@ module gasa_convolution_mod
    end interface
 #endif
 contains
-   subroutine conv_init(plan,m,n,nz)
+   subroutine conv_init(plan,m,n,nz,nrhs)
       type(gasa_plan), intent(inout), target :: plan
       integer, intent(in) :: m,n
-      integer, optional, intent(in) :: nz
+      integer, optional, intent(in) :: nz,nrhs
 #ifdef USE_GASA_FFTW
       integer(c_int) :: dims(3),batch
       type(c_ptr) :: a,b
@@ -64,11 +64,14 @@ contains
          if (nz/=n.and.nz/=1) error stop 'GASA invalid convolution depth'
          plan%nc=n*n*nz
       end if
-      allocate(plan%a(m,m,plan%nc), plan%b(m,m,plan%nc))
+      plan%nrhs=m
+      if (present(nrhs)) plan%nrhs=nrhs
+      if (plan%nrhs<1) error stop 'GASA empty convolution batch'
+      allocate(plan%a(m,plan%nrhs,plan%nc), plan%b(m,plan%nrhs,plan%nc))
 #ifdef USE_GASA_FFTW
       if (rp/=c_double) error stop "gasa: FFTW requires double precision"
       dims = [plan%nc/(n*n),n,n]
-      batch = m*m
+      batch = m*plan%nrhs
       a = c_loc(plan%a)
       b = c_loc(plan%b)
       ! In-place work on private buffers means external arrays need no special alignment.
@@ -91,12 +94,12 @@ contains
 
    subroutine conv_apply(plan,symbol,x,y)
       type(gasa_plan), intent(inout), target :: plan
-      complex(rp), intent(in) :: symbol(plan%m,plan%m,plan%nc),x(plan%m,plan%m,plan%nc)
-      complex(rp), intent(out) :: y(plan%m,plan%m,plan%nc)
+      complex(rp), intent(in) :: symbol(plan%m,plan%m,plan%nc),x(plan%m,plan%nrhs,plan%nc)
+      complex(rp), intent(out) :: y(plan%m,plan%nrhs,plan%nc)
       integer :: j,m
       complex(rp) :: scale
 #ifdef USE_GASA_FFTW
-      type(c_ptr) :: a,b
+      type(c_ptr) :: a
 #else
       integer :: n,q
 #endif
@@ -105,12 +108,11 @@ contains
       scale = one/real(plan%nc,rp)
 #ifdef USE_GASA_FFTW
       a = c_loc(plan%a)
-      b = c_loc(plan%b)
       plan%a(:,:,:) = x
       call execute(plan%forward,a,a)
 #else
       n = plan%n
-      q = m*m
+      q = m*plan%nrhs
       if (plan%nc==n*n) then
          call axis_dft('N',n,q,n,plan%w,x,plan%b)
          call axis_dft('N',n,q*n,1,plan%w,plan%b,plan%a)
@@ -123,13 +125,33 @@ contains
       ! Combine inverse normalization with each block multiply.
       !$omp parallel do schedule(static) if(m>=72.and.plan%nc>=8)
       do j=1,plan%nc
-         call zgemm('N','N',m,m,m,scale,symbol(1,1,j),m,plan%a(1,1,j),m,zero,plan%b(1,1,j),m)
+         call zgemm('N','N',m,plan%nrhs,m,scale,symbol(1,1,j),m,plan%a(1,1,j),m,zero,plan%b(1,1,j),m)
       end do
       !$omp end parallel do
+      call backward(plan,y)
+   end subroutine
+
+   ! Load Fourier-space seeds on the same real-space grid as conv_apply.
+   subroutine conv_inverse(plan,x)
+      type(gasa_plan), intent(inout) :: plan
+      complex(rp), intent(inout) :: x(plan%m,plan%nrhs,plan%nc)
+      if (plan%nc==0) error stop "gasa: uninitialized convolution plan"
+      plan%b(:,:,:)=x/real(plan%nc,rp)
+      call backward(plan,x)
+   end subroutine
+
+   subroutine backward(plan,y)
+      type(gasa_plan), intent(inout), target :: plan
+      complex(rp), intent(out) :: y(plan%m,plan%nrhs,plan%nc)
 #ifdef USE_GASA_FFTW
+      type(c_ptr) :: b
+      b=c_loc(plan%b)
       call execute(plan%backward,b,b)
       y = plan%b
 #else
+      integer :: n,q
+      n=plan%n
+      q=plan%m*plan%nrhs
       if (plan%nc==n*n) then
          call axis_dft('C',n,q,n,plan%w,plan%b,plan%a)
          call axis_dft('C',n,q*n,1,plan%w,plan%a,y)
@@ -142,7 +164,7 @@ contains
    end subroutine
 
 #ifndef USE_GASA_FFTW
-   ! The input's first axis groups all channels and all faster spatial indices.
+   ! The first input axis groups all channels and all faster spatial indices.
    subroutine axis_dft(direction,n,stride,blocks,w,u,v)
       character, intent(in) :: direction
       integer, intent(in) :: n,stride,blocks
@@ -167,6 +189,7 @@ contains
 #endif
       if (allocated(plan%a)) deallocate(plan%a)
       if (allocated(plan%b)) deallocate(plan%b)
+      plan%nrhs=0
       plan%m=0
       plan%n=0
       plan%nc=0

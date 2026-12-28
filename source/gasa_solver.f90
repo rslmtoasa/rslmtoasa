@@ -39,12 +39,12 @@ contains
 
    ! Map metric to the identity, retaining the positive square root for
    ! the physical projection in the independent generalized eigenproblem.
-   subroutine one_block(h,o,t,ld,stats,e,w,ud,rot,vec)
+   subroutine one_block(h,o,t,ld,stats,e,w,ud,rot,vec,inverse_root)
       complex(rp), intent(in) :: h(:,:),o(:,:)
       complex(rp), intent(out) :: t(:,:)
       integer, intent(in) :: ld
       real(rp), intent(out), optional :: e(:),w(:,:)
-      complex(rp), intent(out), optional :: ud(:,:),vec(:,:)
+      complex(rp), intent(out), optional :: ud(:,:),vec(:,:),inverse_root(:,:)
       complex(rp), intent(in), optional :: rot(:,:,:)
       real(rp), intent(inout) :: stats(:)
       complex(rp) :: a(ld,ld),b(ld,ld),v(ld,ld),rt(ld,ld),r(ld,ld),work(max(2048,33*ld))
@@ -66,6 +66,7 @@ contains
             x(:,i)=u(:,i)/sqrt(ow(i))
          end do
          x=matmul(x,conjg(transpose(u)))
+         if (present(inverse_root)) inverse_root=x
          y=matmul(bb,x)
          u=matmul(x,y)
          do i=1,m
@@ -268,6 +269,136 @@ contains
       if (.not.all(ieee_is_finite(mom)).or.maxval(abs(mom))>1.0_rp+1.e-10_rp) error stop 'GASA unbounded moments'
    end subroutine
 
+   ! Real spherical products of regular and derivative amplitudes.
+   ! Pair j is (A_j,B_j). The mixed product is Re(Y), without the factor 2.
+   subroutine wave_gram(x,y,g)
+      complex(rp), intent(in) :: x(:,:,:),y(:,:,:)
+      real(rp), intent(out) :: g(:,:)
+      real(rp) :: xx,xy,yy
+      integer :: i,k,w
+      w=size(g,1)
+      !$omp parallel do private(k,xx,xy,yy) schedule(static) if(size(x,3)>=8.and.w>=18)
+      do i=1,w
+         xx=0
+         xy=0
+         yy=0
+         do k=1,size(x,3)
+            xx=xx+real(dot_product(x(:,i,k),y(:,i,k)),rp)
+            xy=xy+real(dot_product(x(:,w+i,k),y(:,i,k)),rp)
+            yy=yy+real(dot_product(x(:,w+i,k),y(:,w+i,k)),rp)
+         end do
+         g(i,:)=[xx,xy,yy]
+      end do
+      !$omp end parallel do
+   end subroutine
+
+   ! Both contractions use the same doubled recurrence. With a full torus,
+   ! propagate the inverse-transformed seeds using the native convolution.
+   ! For a single Fourier block the convolution reduces to one GEMM.
+   subroutine wave_series(t,r,a,b,c,n,out,rot)
+      complex(rp), intent(in), contiguous :: t(:,:,:),r(:,:,:),a(:,:,:),b(:,:,:)
+      complex(rp), intent(in), optional :: rot(:,:,:)
+      real(rp), intent(in) :: c(0:)
+      integer, intent(in) :: n
+      real(rp), intent(out) :: out(:,:)
+      type(gasa_plan) :: plan
+      complex(rp), allocatable :: u(:,:,:),v(:,:,:),z(:,:,:),tmp(:,:,:),local(:,:)
+      real(rp), allocatable :: g0(:,:),g1(:,:),even(:,:),odd(:,:)
+      complex(rp), parameter :: one=(1.0_rp,0.0_rp),zero=(0.0_rp,0.0_rp)
+      integer :: m,nc,w,k,j,p
+      m=size(t,1)
+      nc=size(t,3)
+      ! Work in groups of nine orbitals, targeting at most a quarter
+      ! of the rows per family on large real-space grids.
+      w=m
+      if (nc>1) then
+         w=9*max(1,m/36)
+         do while(mod(m,w)/=0)
+            w=w-9
+         end do
+         allocate(z(m,2*w,nc))
+         call conv_init(plan,m,n,nc/(n*n),2*w)
+      end if
+      if (present(rot)) allocate(local(m,m))
+      allocate(u(m,2*w,nc),v(m,2*w,nc))
+      allocate(g0(w,3),g1(w,3),even(w,3),odd(w,3))
+      do p=1,m,w
+         do k=1,nc
+            call seeds(a(:,:,k),u(:,1:w,k))
+            call seeds(b(:,:,k),u(:,w+1:,k))
+         end do
+         if (nc>1) then
+            call conv_inverse(plan,u)
+            call conv_apply(plan,t,u,v)
+         else
+            call zgemm('N','N',m,2*w,m,one,t(:,:,1),m,u,m,zero,v,m)
+         end if
+         ! Nonorthogonal seeds require both actual subtractions, including
+         ! their cross terms. Do not use the unit-seed constants here.
+         call wave_gram(u,u,g0)
+         call wave_gram(u,v,g1)
+         associate(acc=>out(p:p+w-1,:))
+            acc=c(0)*g0+c(1)*g1
+            do j=1,ubound(c,1)/2
+               if (nc>1) then
+                  call conv_apply(plan,t,v,z)
+                  u=2*z-u
+               else
+                  call zgemm('N','N',m,2*w,m,2*one,t(:,:,1),m,v,m,-one,u,m)
+               end if
+               call wave_gram(v,v,even)
+               call wave_gram(v,u,odd)
+               acc=acc+c(2*j)*(2*even-g0)+c(2*j+1)*(2*odd-g1)
+               call move_alloc(u,tmp)
+               call move_alloc(v,u)
+               call move_alloc(tmp,v)
+            end do
+         end associate
+      end do
+      if (nc>1) call conv_free(plan)
+   contains
+      subroutine seeds(map,seed)
+         complex(rp), intent(in) :: map(m,m)
+         complex(rp), intent(out) :: seed(m,w)
+         if (present(rot)) then
+            local=map
+            call project_rows(rot,local)
+            call zgemm('N','C',m,w,m,one,r(:,:,k),m,local(p,1),m,zero,seed,m)
+         else
+            call zgemm('N','C',m,w,m,one,r(:,:,k),m,map(p,1),m,zero,seed,m)
+         end if
+      end subroutine
+   end subroutine
+
+   ! Parseval permits accumulating the three products one Fourier sector
+   ! at a time. Keep the sector order fixed for reproducible reductions.
+   subroutine project_waves(t,r,a,b,c,n,xyz,rot,xyz_fft)
+      complex(rp), intent(in), contiguous :: t(:,:,:),r(:,:,:),a(:,:,:),b(:,:,:)
+      complex(rp), intent(in), optional :: rot(:,:,:)
+      real(rp), intent(in) :: c(0:)
+      integer, intent(in) :: n
+      real(rp), intent(out) :: xyz(:,:)
+      logical, optional, intent(in) :: xyz_fft
+      real(rp), allocatable :: part(:,:,:)
+      integer :: nc,k
+      logical :: spatial
+      spatial=.false.
+      if (present(xyz_fft)) spatial=xyz_fft
+      nc=size(t,3)
+      if (spatial) then
+         call wave_series(t,r,a,b,c,n,xyz,rot)
+      else
+         allocate(part(size(t,1),3,nc))
+         !$omp parallel do schedule(static) if(nc>=8)
+         do k=1,nc
+            call wave_series(t(:,:,k:k),r(:,:,k:k),a(:,:,k:k),b(:,:,k:k),c,n,part(:,:,k),rot)
+         end do
+         !$omp end parallel do
+         xyz=sum(part,dim=3)/nc
+      end if
+      if (.not.all(ieee_is_finite(xyz))) error stop 'GASA nonfinite projected products'
+   end subroutine
+
    ! Integrate Jackson-damped step coefficients against the 300 K
    ! logistic derivative, with a half-kT trapezoid mesh extending to 40 kT.
    subroutine coeff(mu,mid,half,c,cut)
@@ -406,7 +537,8 @@ contains
    ! For collinear cells each output column is [sites 1..N up, sites 1..N down],
    ! with nine consecutive cubic harmonics per site. Preserve the one-site
    ! coupled-spin layout and its LAPACK leading dimensions.
-   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window,nz,rho_ud,rot,cross,scalar)
+   subroutine gasa_solve(mode,n,lld,target,h,o,mu,raw,stats,higher,cuts,window,nz,rho_ud,rot,cross,scalar, &
+                         wave_a,wave_b,xyz,xyz_fft)
       character(*), intent(in) :: mode
       integer, intent(in) :: n,lld
       integer, optional, intent(in) :: nz
@@ -428,6 +560,12 @@ contains
       ! (3*(site-1)+l+1, energy power, 0 for full band or 1:4 for windows)
       complex(rp), optional, intent(out) :: cross(:,0:,0:)
       type(gasa_scalar_spectrum), optional, intent(out) :: scalar
+      ! Optional frozen RS radial projection. Maps follow the layout of H in the
+      ! incoming spin frame. Return one row [X,Re Y,Z] per spin-orbital.
+      complex(rp), contiguous, optional, intent(in) :: wave_a(:,:,:,:),wave_b(:,:,:,:)
+      real(rp), optional, intent(out) :: xyz(:,:)
+      logical, optional, intent(in) :: xyz_fft
+      complex(rp), allocatable :: roots(:,:,:,:)
       complex(rp), allocatable :: pair(:,:),states(:,:,:)
       real(rp), allocatable :: xy(:,:),temp(:,:)
       integer :: sh,deg
@@ -460,6 +598,12 @@ contains
             if (maxval(abs(matmul(conjg(transpose(rot(:,:,i))),rot(:,:,i))- &
                   reshape([1,0,0,1],[2,2])))>1.e-12_rp) error stop 'GASA nonunitary spin projectors'
          end do
+      end if
+      if (present(xyz).or.present(wave_a).or.present(wave_b).or.present(xyz_fft)) then
+         if (.not.(present(xyz).and.present(wave_a).and.present(wave_b))) error stop 'GASA incomplete radial projection'
+         if (.not.rs.or.any(shape(wave_a)/=shape(h)).or.any(shape(wave_b)/=shape(h)).or. &
+             any(shape(xyz)/=[ns*m,3])) error stop 'GASA invalid radial projection'
+         allocate(roots(m,m,nc,ns))
       end if
       if (present(window).neqv.present(cuts)) error stop 'GASA needs windows and cuts together'
       if (present(window)) then
@@ -497,7 +641,9 @@ contains
       stats(3)=huge(1.0_rp)
       do s=1,ns
          do k=1,nc
-            if (rs) then
+            if (present(xyz)) then
+               call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats,inverse_root=roots(:,:,k,s))
+            else if (rs) then
                call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats)
             else if (allocated(states)) then
                call one_block(h(:,:,k,s),o(:,:,k,s),t(:,:,k,s),ld,stats,eig(:,k,s),w(:,:,k,s),states(:,:,k),rot)
@@ -560,6 +706,13 @@ contains
             hi=mu
          end if
       end do
+      if (present(xyz)) then
+         do s=1,ns
+            call project_waves(t(:,:,:,s),roots(:,:,:,s),wave_a(:,:,:,s),wave_b(:,:,:,s),c,n, &
+                               xyz(1+(s-1)*m:s*m,:),rot,xyz_fft)
+         end do
+         deallocate(roots)
+      end if
       if (present(window)) call partition(mu,mid,half,c,mom,cuts,filters)
       raw=0
       if (present(higher)) higher=0

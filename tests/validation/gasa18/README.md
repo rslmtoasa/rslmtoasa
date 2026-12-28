@@ -28,6 +28,54 @@ python3 "$V/run.py" runs --verify-only --grid 8 12 --dense-fe
 
 Adjust FFTW_LIB to the local shared library, or omit it and disable USE_GASA_FFTW. The standalone tests check cyclic convolution against direct summation, generalized Chebyshev against diagonalization for both layouts, energy-zero covariance, rejection of indefinite O and non-Hermitian H, and the radial and angular SOC contractions. Each backend prints nine expected ERROR STOP messages from two matrix checks and seven window input checks. The Python driver requires NumPy. It creates a new output directory, refuses to overwrite it and runs every solver from a fresh atomic seed. Verification only rewrites summary.csv and comparison.csv. For a smaller run use `--grid 8 --materials bccFe` in both Python commands.
 
+## Frozen radial projections in the electronic solver
+
+The optional `wave_a`, `wave_b` and `xyz` arguments of `gasa_solve` enable
+a second Chebyshev pass for the occupied radial products in `rs` mode.
+This interface is for frozen pencils. It has no namelist switch and does
+not feed the SCF mixer, potential, charges or total energy.
+
+~~~fortran
+call gasa_solve('rs',n,lld,target,h,o,mu,raw,stats,nz=nz, &
+                wave_a=a,wave_b=b,xyz=xyz)
+~~~
+
+Use complex regular and energy-derivative amplitude maps A and B for the
+same incoming basis, spin layout and Fourier grid as H and O. All four
+arrays have shape `(m,m,n*n*nz,ns)`. Rows are the output partial waves,
+columns are the generalized coefficients. For the scalar pencil these
+are the regular map and hbar from the pencil construction. When passing
+`rot`, supply **lab-frame** maps so the solver rotates the rows once.
+Supply one pair of maps per sector. Multiple quadrature maps sharing a
+sector require a weighted sum of their quadratic products. Averaging
+the maps before projection loses the variance.
+
+Each row of the real array `xyz(ns*m,3)` follows the spin-orbital order
+of `raw` and gives the diagonal entries of
+\(A P A^\dagger, \operatorname{Re}(B P A^\dagger), B P B^\dagger\),
+averaged over the grid. Here \(R=O^{-1/2}\) and
+\(P=R f(RHR) R\). Sum over magnetic substates before contracting the
+radial products as \(X K_{00}+2\operatorname{Re}(Y)K_{01}+Z K_{11}\).
+The cross term in the array has **no factor of two**. Only the spherical
+diagonal products are returned. The separate metric count remains
+\(\operatorname{Tr}(OP)\), including the CCOR part of O when present.
+
+The projected seeds are columns of \([R A^\dagger,R B^\dagger]\).
+Both families use the same scaled Hamiltonian and occupation coefficients
+as the filling pass. The doubling identities subtract the actual zeroth
+and first seed products. The default projection streams independent
+Fourier blocks of the periodic convolution and uses Parseval's identity.
+Passing `xyz_fft=.true.` instead inverse-transforms groups of seeds and
+applies the real-space convolution at each step. Both paths use the
+ordinary real-space filling pass. Neither stores the occupied matrix
+over the lattice or an energy grid of Green functions.
+
+Run `bash tests/validation/gasa18/check.sh "$BUILD"` for the analytic
+projection checks. Set `FFTW_LIB` to run the FFTW checks as well as the
+direct transform. The tests exercise noncommuting H and O, nonorthogonal
+seeds, scalar bulk and rotated spinor sheet layouts, gauge shifts and
+invalid arguments.
+
 ## One-site input and scope
 
 Use `pre_processing = 'bravais'`, `calctype = 'B'`, all periodic axes, one spd site, fitted strux_lib and a cubic repetition count n1 = n2 = n3. The implementation takes its unshifted, equal-weight Fourier grid from the periodic cell dimensions. It does not use the legacy reciprocal grid, smearing options or DOS integration window. Temperature is fixed at 300 K. The benchmark uses a 4 Å pair cutoff, an 8 Å screening solve, Barth–Hedin XC, lld = 200, linear beta = 0.45 and conv_thr = 5e-9. The supplied real-space inputs can be run directly from individual copies of their directories.

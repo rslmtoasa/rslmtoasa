@@ -26,6 +26,15 @@ for m in plain fftw; do
   grep 'GASA invalid overlap' metric.log
   if ./solver bad_h >hermit.log 2>&1; then exit 2; fi
   grep 'GASA non-Hermitian' hermit.log
+  "$fc" "${opts[@]}" "$SRC/source/gasa_convolution.f90" "$SRC/source/gasa_solver.f90" "$V/test_projected.f90" "${flags[@]}" -lopenblas -o projected
+  ./projected
+  for arg in missing_xyz missing_a missing_b missing_maps bad_wave bad_xyz bad_mode; do
+    if ./projected "$arg" >reject.log 2>&1; then exit 2; fi
+    case "$arg" in
+      missing_*) grep 'GASA incomplete radial projection' reject.log ;;
+      bad_*) grep 'GASA invalid radial projection' reject.log ;;
+    esac
+  done
   "$fc" "${opts[@]}" "$SRC/source/gasa_convolution.f90" "$SRC/source/gasa_solver.f90" "$SRC/source/gasa_density.f90" \
     "$V/test_windows.f90" "${flags[@]}" -lopenblas -o windows
   ./windows
