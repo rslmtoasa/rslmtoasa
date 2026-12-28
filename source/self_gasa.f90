@@ -4,6 +4,8 @@ submodule(self_mod) self_gasa
    use gasa_solver_mod, only: gasa_solve
    use gasa_density_mod, only: translate_powers
    use gasa_soc_mod, only: gasa_soc_matrix, gasa_soc_spinor, gasa_spin_frame
+   use gasa_soc_mod, only: gasa_local_frame, gasa_spin_links, gasa_soc_local
+   use magnetic_representation_mod, only: periodic_nc
    use spin_density_mod, only: sd_cartesian_from_matrix
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 contains
@@ -18,7 +20,21 @@ contains
       logical :: found,opposite
 
       if (allocated(this%gasa_spin)) deallocate(this%gasa_spin)
+      if (allocated(this%gasa_axes)) deallocate(this%gasa_axes)
+      if (allocated(this%gasa_rot)) deallocate(this%gasa_rot)
       allocate(this%gasa_spin(3,this%lattice%nrec),source=0.0_rp)
+      allocate(this%gasa_axes(3,3,this%lattice%nrec))
+      this%gasa_transverse=0
+      if (this%control%is_noncollinear()) then
+         if (this%control%do_comom.or.this%hamiltonian%magnetic_representation/=periodic_nc.or. &
+             this%control%density_policy/=sd_relaxed_reference) error stop 'GASA needs periodic local moments without fields'
+         if (.not.all(ieee_is_finite(this%mix%magbeta)).or.any(this%mix%magbeta<0).or.any(this%mix%magbeta>1)) &
+            error stop 'GASA needs site magbeta in [0,1]'
+         allocate(this%gasa_rot(2,2,this%lattice%nrec))
+         ! In a local basis the channel order belongs to the site. There
+         ! is no common quantization axis or implicit AFM spin swap.
+         return
+      end if
       axis=[0.0_rp,0.0_rp,1.0_rp]
       found=.false.
       opposite=.false.
@@ -39,6 +55,7 @@ contains
          end associate
       end do
       call gasa_spin_frame(axis,this%gasa_frame)
+      this%gasa_axes=spread(this%gasa_frame,3,this%lattice%nrec)
       if (this%control%do_comom.and.axis(3)/=1.0_rp) error stop 'GASA common moment field requires +z'
       do ia=1,this%lattice%nrec
          if (this%symbolic_atom(ia)%force_nonmagnetic) cycle
@@ -63,13 +80,13 @@ contains
       real(rp), allocatable :: raw(:,:),higher(:,:),extra(:,:,:,:),zspin(:),ne(:),eb(:)
       real(rp) :: mu,stats(8),val,maxk,err,old(3,2,3),beta,residual
       integer :: n,m,ns,u,ia,nsite,unit4
-      logical :: soc,cc,fourth
+      logical :: soc,cc,fourth,nc
       associate(lat=>this%lattice,ham=>this%hamiltonian)
          nsite=lat%nbas
          if (this%control%calctype/='B'.or.nsite<1.or.lat%nrec/=nsite.or.lat%nbulk/=0.or.lat%ntype/=nsite.or. &
              this%control%lmax/=2.or..not.lat%pbc.or..not.(lat%b1.and.lat%b2).or. &
-             lat%strux_backend/='strux_lib'.or.lat%ndisp/=0.or.this%control%nsp<1.or.this%control%nsp>2) &
-            error stop 'GASA expects periodic spd Bravais sites, strux_lib, collinear nsp=1 or nsp=2'
+             lat%strux_backend/='strux_lib'.or.lat%ndisp/=0.or.this%control%nsp<1.or.this%control%nsp>4) &
+            error stop 'GASA expects periodic spd Bravais sites, strux_lib, nsp=1 through 4'
          if (this%control%recur/='chebyshev'.or.this%control%cheb_kernel/='jackson'.or.this%control%cheb_lp) &
             error stop 'GASA requires Jackson Chebyshev without prediction'
          if (this%en%fix_fermi) error stop 'GASA requires a self-consistent chemical potential'
@@ -84,13 +101,15 @@ contains
             if (.not.lat%strux_sdot_ready.or.ham%ccor_sum/='standard') error stop 'GASA requires full Sdot and standard support'
          end if
          soc=this%control%has_soc()
-         m=merge(18,9,soc)*nsite
-         ns=merge(1,2,soc)
+         nc=this%control%is_noncollinear()
+         m=merge(18,9,soc.or.nc)*nsite
+         ns=merge(1,2,soc.or.nc)
          allocate(h(m,m,n*n*lat%n3,ns),o(m,m,n*n*lat%n3,ns),raw(18*nsite,0:2),zspin(nsite),ne(nsite),eb(nsite))
          val=0
          do ia=1,nsite
             val=val+this%symbolic_atom(ia)%element%valence
             call this%symbolic_atom(ia)%build_pot()
+            if (nc) call gasa_local_frame(this%mix%mag_old(ia,:),this%gasa_axes(:,:,ia),this%gasa_rot(:,:,ia))
          end do
          if (nsite==1) then
             call single_pencil(this,n,cc,soc,h,o,maxk)
@@ -98,7 +117,9 @@ contains
             call multisite_pencil(this,n,cc,soc,h,o,maxk)
          end if
          if (cc.and.maxk<1.e-12_rp) error stop 'GASA empty combined correction'
-         if (soc) then
+         if (nc) then
+            allocate(rho_ud(nsite))
+         else if (soc) then
             if (size(this%gasa_xi,1)==4) allocate(rho_ud(nsite))
          end if
          fourth=this%gasa_density_order==4
@@ -127,6 +148,7 @@ contains
                call project_site(this,ia,raw,zspin(ia),ne(ia),eb(ia))
             end if
          end do
+         if (nc) call update_gasa_axes(this,iteration)
          call this%bands%calculate_pl(iteration=iteration)
          call this%mix%save_to('new',iteration=iteration,guard_collinear=.true.)
          if (fourth) then
@@ -182,7 +204,7 @@ contains
       end associate
    end subroutine gasa_moments
 
-   ! The raw off-diagonal density is never fed back. Use the same Pauli
+   ! Use the same Pauli
    ! convention as the other spin-density paths, including the sign of y.
    subroutine record_spin(this,iteration,raw,rho_ud)
       class(self), intent(inout) :: this
@@ -210,11 +232,54 @@ contains
          end if
          call sd_cartesian_from_matrix(block,pop,spin)
          if (.not.all(ieee_is_finite(spin)).or.norm2(spin)>pop+1.e-10_rp) error stop 'GASA invalid spin density'
-         this%gasa_spin(:,ia)=matmul(this%gasa_frame,spin)
+         this%gasa_spin(:,ia)=matmul(this%gasa_axes(:,:,ia),spin)
          write(u,'(2i6,4(1x,es25.16e3))') iteration,ia,spin(3),this%gasa_spin(:,ia)
       end do
       close(u)
    end subroutine record_spin
+
+   ! The radial measures are diagonal projections on the incoming axis.
+   ! Rotate the site for the next rematch, using the existing Cartesian
+   ! mixer. A signed negative longitudinal spin belongs to the down
+   ! channel, so follow the nearest parallel/antiparallel axis without
+   ! flipping the radial labels. A zero magbeta pins this axis only.
+   subroutine update_gasa_axes(this,iteration)
+      class(self), intent(inout) :: this
+      integer, intent(in) :: iteration
+      real(rp) :: axis(3),v(3),z,trans(this%lattice%nrec)
+      integer :: ia,u
+      this%gasa_transverse=0
+      do ia=1,this%lattice%nrec
+         axis=this%gasa_axes(:,3,ia)
+         v=this%symbolic_atom(ia)%potential%mom0
+         z=dot_product(axis,v)
+         trans(ia)=norm2(v-z*axis)
+         this%mix%mag_old(ia,:)=axis
+         this%mix%mag_new(ia,:)=axis
+         if (this%symbolic_atom(ia)%force_nonmagnetic.or.this%mix%magbeta(ia)==0) cycle
+         this%gasa_transverse=max(this%gasa_transverse,trans(ia))
+         if (norm2(v)>1.e-12_rp) this%mix%mag_new(ia,:)=sign(1.0_rp,z)*v/norm2(v)
+      end do
+      call this%mix_magnetic_state()
+      if (iteration==1) then
+         open(newunit=u,file='gasa_axes.dat',status='replace',action='write')
+         write(u,'(a)') '# it site input_xyz next_xyz magbeta transverse_muB forced'
+      else
+         open(newunit=u,file='gasa_axes.dat',position='append',action='write')
+      end if
+      do ia=1,this%lattice%nrec
+         v=this%mix%mag_mix(ia,:)
+         if (.not.all(ieee_is_finite(v)).or.norm2(v)<1.e-12_rp) error stop 'GASA invalid mixed axis'
+         this%mix%mag_mix(ia,:)=v/norm2(v)
+         associate(atom=>this%symbolic_atom(ia))
+            atom%potential%mom=this%mix%mag_mix(ia,:)
+            call atom%potential%copy_mom_to_scal()
+            write(u,'(2i6,8(1x,es25.16e3),1x,i1)') iteration,ia,this%mix%mag_old(ia,:),atom%potential%mom, &
+               this%mix%magbeta(ia),trans(ia),merge(1,0,atom%force_nonmagnetic)
+         end associate
+      end do
+      close(u)
+   end subroutine update_gasa_axes
 
    ! Mix linear moments, never window centroids or normalized moments.
    ! Following the original rematch convention, store offsets relative
@@ -343,11 +408,38 @@ contains
             end do
          end do
          zspin=sum(local(:9,0))-sum(local(10:,0))
-         p%mom0=this%gasa_frame(:,3)*zspin
-         p%mtot=abs(zspin)
+         p%mom0=this%gasa_axes(:,3,ia)*zspin
+         if (this%control%is_noncollinear().and..not.atom%force_nonmagnetic) p%mom0=this%gasa_spin(:,ia)
+         p%mtot=norm2(p%mom0)
          call p%copy_mom_to_scal()
       end associate
    end subroutine project_site
+
+   ! Assemble one coupled H,O pencil in site-local spin bases. Spin-major
+   ! ordering lets the existing Lowdin solver and all moment paths project
+   ! directly onto the incoming local radial channels, even without SOC.
+   subroutine local_pencil(this,s,sd,cc,soc,vshift,h,o,maxk)
+      class(self), intent(inout) :: this
+      complex(rp), intent(in) :: s(:,:),sd(:,:)
+      logical, intent(in) :: cc,soc
+      real(rp), intent(in) :: vshift
+      complex(rp), intent(out) :: h(:,:),o(:,:)
+      real(rp), intent(inout) :: maxk
+      complex(rp), allocatable :: ss(:,:),ds(:,:),b(:,:),a(:,:),h0(:,:),o0(:,:),k2(:,:),k3(:,:)
+      integer :: m
+      m=2*size(s,1)
+      allocate(ss(m,m),ds(m,m),b(m,m),a(m,m),h0(m,m),o0(m,m),k2(m,m),k3(m,m))
+      call gasa_spin_links(this%gasa_rot,s,sd,ss,ds)
+      call this%hamiltonian%build_ccor_scalar(0,ss,ds,b,a,h0,o0,k2,k3,h,o,asa_only=.not.cc)
+      if (cc) then
+         maxk=max(maxk,maxval(abs(k2+k3)))
+         h=h+vshift*(k2+k3)
+      end if
+      if (soc) then
+         call gasa_soc_local(a,b,this%gasa_xi,this%gasa_axes,h0)
+         h=h+this%soc_scale*h0
+      end if
+   end subroutine local_pencil
 
    subroutine single_pencil(this,n,cc,soc,h,o,maxk)
       class(self), intent(inout) :: this
@@ -385,6 +477,10 @@ contains
                sb=sb+phase*transpose(lat%sbar(1:9,1:9,j,1))
                if (cc) sd=sd+phase*transpose(lat%sdot(1:9,1:9,j,1))
             end do
+            if (this%control%is_noncollinear()) then
+               call local_pencil(this,sb,sd,cc,soc,0.0_rp,h(:,:,k,1),o(:,:,k,1),maxk)
+               cycle
+            end if
             do s=1,2
                call ham%build_ccor_scalar(s,sb,sd,hh(:,:,s),aa(:,:,s),h0,o0,k2,k3,hs,os,asa_only=.not.cc)
                maxk=max(maxk,maxval(abs(k2+k3)))
@@ -487,6 +583,10 @@ contains
                   if (cc) sd(i1:i1+8,j1:j1+8)=sd(i1:i1+8,j1:j1+8)+phase*transpose(lat%sdot(1:9,1:9,j,ia))
                end do
             end do
+            if (this%control%is_noncollinear()) then
+               call local_pencil(this,sb,sd,cc,soc,vshift,h(:,:,k,1),o(:,:,k,1),maxk)
+               cycle
+            end if
             ! Contract the full symbol, retaining all intermediate sites in K3.
             if (soc) then
                ! Keep both scalar pencils and basis functions for magnetic SOC.

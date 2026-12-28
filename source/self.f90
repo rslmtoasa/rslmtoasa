@@ -329,6 +329,10 @@ module self_mod
       ! electronic spin is a diagnostic only, outside the collinear mixer.
       real(rp) :: gasa_frame(3,3)
       real(rp), allocatable :: gasa_spin(:,:)
+      ! nsp=3,4 use independent local channel axes in a periodic cell.
+      real(rp), allocatable :: gasa_axes(:,:,:)
+      complex(rp), allocatable :: gasa_rot(:,:,:)
+      real(rp) :: gasa_transverse = 0.0_rp
       real(rp) :: gasa_site_residual = 0.0_rp
       real(rp) :: gasa_residual = 0.0_rp
       logical :: gasa_ready = .false.
@@ -2128,9 +2132,8 @@ contains
       if (allocated(this%gasa_windows)) deallocate(this%gasa_windows)
       if (allocated(this%gasa_xi)) deallocate(this%gasa_xi)
       if (this%gasa_solver /= 'off' .and. this%control%has_soc()) then
-         if (this%control%nsp /= 2) error stop 'GASA SOC requires collinear nsp=2'
          if (this%hamiltonian%orb_pol) error stop 'GASA SOC does not include orbital polarization'
-         if (all(this%force_nonmagnetic)) then
+         if (all(this%force_nonmagnetic).and..not.this%control%is_noncollinear()) then
             allocate(this%gasa_xi(2,2,2,this%lattice%nrec))
          else
             allocate(this%gasa_xi(4,4,2,this%lattice%nrec))
@@ -2139,7 +2142,7 @@ contains
       this%gasa_cuts = 0
       this%gasa_window_residual = 0
       if (this%gasa_solver /= 'off' .and. this%lattice%nbas > 1) then
-         if (this%control%nsp < 1 .or. this%control%nsp > 2 .or. this%control%calctype /= 'B' .or. &
+         if (this%control%nsp < 1 .or. this%control%nsp > 4 .or. this%control%calctype /= 'B' .or. &
              this%lattice%nbas /= this%lattice%nrec .or. this%lattice%ntype /= this%lattice%nbas .or. &
              this%lattice%nbulk /= 0 .or. this%lattice%ntot /= this%lattice%nbas) &
             error stop 'Multisite GASA needs one independent periodic type per site'
@@ -2151,8 +2154,8 @@ contains
          if (this%mix%mixtype /= 'linear' .or. .not. (this%mix%beta > 0 .and. this%mix%beta <= 1)) &
             error stop 'GASA4 needs linear mixing with 0 < beta <= 1'
          if (.not. this%control%fresh_start) error stop 'GASA4 requires fresh_start for a second-order atomic seed'
-         if (this%control%nsp < 1 .or. this%control%nsp > 2 .or. this%control%hyperfine .or. this%control%lmax /= 2) &
-            error stop 'GASA4 requires collinear spd without hyperfine'
+         if (this%control%nsp < 1 .or. this%control%nsp > 4 .or. this%control%hyperfine .or. this%control%lmax /= 2) &
+            error stop 'GASA4 requires spd without hyperfine'
          allocate(this%gasa_extra(3,2,3,this%lattice%nrec),source=0.0_rp)
          if (this%gasa_density_windows == 4) &
             allocate(this%gasa_windows(0:4,4,3,2,this%lattice%nrec),source=0.0_rp)
@@ -3005,9 +3008,16 @@ contains
          end if
          write(newunit,'(a,es24.15)') 'Fermi energy (Ry) = ',this%en%fermi
          write(newunit,'(a,es24.15)') 'Occupied band sum (Ry) = ',this%bands%eband
-         write(newunit,'(a,3es24.15)') 'Common spin axis = ',this%gasa_frame(:,3)
+         if (this%control%is_noncollinear()) then
+            write(newunit,'(a,es24.15)') 'Free-site transverse residual (muB) = ',this%gasa_transverse
+            write(newunit,'(a)') 'See gasa_axes.dat for local input and mixed spin axes.'
+         else
+            write(newunit,'(a,3es24.15)') 'Common spin axis = ',this%gasa_frame(:,3)
+         end if
          write(newunit,'(a,3es24.15)') 'Projected valence spin xyz (muB) = ',sum(this%gasa_spin,dim=2)
-         if (this%gasa_frame(3,3)==1.0_rp) then
+         if (this%control%is_noncollinear()) then
+            write(newunit,'(a,es24.15)') 'Net spin norm (muB) = ',norm2(sum(this%gasa_spin,dim=2))
+         else if (this%gasa_frame(3,3)==1.0_rp) then
             write(newunit,'(a,es24.15)') 'Spin moment z (muB) = ',sum([(this%symbolic_atom(ia)%potential%mom0(3),ia=1,this%lattice%nrec)])
          else
             write(newunit,'(a,es24.15)') 'Longitudinal spin (muB) = ', &
@@ -3019,7 +3029,7 @@ contains
             write(newunit,'(a)') 'Site, mixed electron excess (e), VMAD (Ry), spin (muB)'
             do ia=1,this%lattice%nrec
                write(newunit,'(i6,3(1x,es25.16e3))') ia,this%charge%dq(ia),this%symbolic_atom(ia)%potential%vmad, &
-                  dot_product(this%gasa_frame(:,3),this%symbolic_atom(ia)%potential%mom0)
+                  dot_product(this%gasa_axes(:,3,ia),this%symbolic_atom(ia)%potential%mom0)
             end do
          end if
          write(newunit,'(a)') 'See gasa.dat for all unmixed electronic moments and numerical checks.'
@@ -3184,6 +3194,7 @@ contains
       logical :: l
 
       l = delta_en < this%conv_thr
+      if (this%gasa_solver /= 'off' .and. this%control%is_noncollinear()) l = l .and. this%gasa_transverse < this%conv_thr
       if (this%gasa_solver /= 'off' .and. this%lattice%nbas>1) l = l .and. this%gasa_site_residual < this%conv_thr
       if (this%gasa_density_order == 4) l = l .and. this%gasa_ready .and. this%gasa_residual < this%conv_thr
       if (this%gasa_density_windows == 4) l = l .and. this%gasa_window_residual < this%conv_thr

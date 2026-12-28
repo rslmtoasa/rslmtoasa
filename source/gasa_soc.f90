@@ -1,4 +1,4 @@
-! Projected spin-orbit matrix for collinear spd sites in a common spin frame.
+! Projected spin-orbit matrix for spd sites in common or local spin frames.
 ! A and B=hbar act in the native real cubic harmonic orbital frame.
 module gasa_soc_mod
    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
@@ -7,6 +7,7 @@ module gasa_soc_mod
    use math_mod, only: L_x, L_y, L_z, cross_product, normalize
    implicit none
    private
+   public :: gasa_local_frame, gasa_spin_links, gasa_soc_local
    public :: gasa_spin_frame, gasa_soc_radial, gasa_soc_matrix, gasa_soc_multisite, gasa_soc_spinor
 contains
    ! Columns are spin axes in the Cartesian laboratory frame. The choice of
@@ -22,6 +23,112 @@ contains
       frame(:,2)=normalize(cross_product(frame(:,3),ref))
       frame(:,1)=cross_product(frame(:,2),frame(:,3))
    end subroutine gasa_spin_frame
+
+   ! U maps local spinors to the laboratory basis. Use the larger
+   ! diagonal of (1+n.sigma)/2 at the poles to avoid subtractive loss.
+   ! The off-diagonal Pauli matrix elements give e1 - i e2 in this gauge.
+   subroutine gasa_local_frame(axis,frame,u)
+      use math_mod, only: sigma_x, sigma_y, sigma_z
+      real(rp), intent(in) :: axis(3)
+      real(rp), intent(out) :: frame(3,3)
+      complex(rp), intent(out) :: u(2,2)
+      complex(rp) :: v(3)
+      real(rp) :: n(3)
+      if (.not.all(ieee_is_finite(axis)).or.norm2(axis)<=tiny(1.0_rp)) error stop 'GASA invalid local spin axis'
+      n=normalize(axis)
+      if (n(3)>=0) then
+         u(:,1)=[cmplx(1+n(3),0.0_rp,rp),cmplx(n(1),n(2),rp)]
+      else
+         u(:,1)=[cmplx(n(1),-n(2),rp),cmplx(1-n(3),0.0_rp,rp)]
+      end if
+      u(:,1)=u(:,1)/sqrt(2*(1+abs(n(3))))
+      u(:,2)=[-conjg(u(2,1)),conjg(u(1,1))]
+      v=[dot_product(u(:,1),matmul(sigma_x,u(:,2))),dot_product(u(:,1),matmul(sigma_y,u(:,2))), &
+         dot_product(u(:,1),matmul(sigma_z,u(:,2)))]
+      frame(:,1)=real(v,rp)
+      frame(:,2)=-aimag(v)
+      frame(:,3)=n
+   end subroutine gasa_local_frame
+
+   ! Change basis on both ends before contracting intermediate sites in
+   ! hbar, O, H and K3. For any cell translation the link is the same.
+   subroutine gasa_spin_links(u,s,sdot,ss,ds)
+      complex(rp), intent(in) :: u(:,:,:),s(:,:),sdot(:,:)
+      complex(rp), intent(out) :: ss(:,:),ds(:,:)
+      complex(rp) :: link(2,2)
+      integer :: i,j,a,b,k,l,x,y,m,ns
+      ns=size(u,3)
+      m=9*ns
+      if (any(shape(u)/=[2,2,ns]).or.any(shape(s)/=[m,m]).or.any(shape(sdot)/=[m,m]).or. &
+          any(shape(ss)/=[2*m,2*m]).or.any(shape(ds)/=[2*m,2*m])) error stop 'GASA spin link dimensions'
+      do j=1,ns
+         b=9*(j-1)
+         do i=1,ns
+            a=9*(i-1)
+            link=matmul(conjg(transpose(u(:,:,i))),u(:,:,j))
+            do l=1,2
+               y=b+m*(l-1)
+               do k=1,2
+                  x=a+m*(k-1)
+                  ss(x+1:x+9,y+1:y+9)=link(k,l)*s(a+1:a+9,b+1:b+9)
+                  ds(x+1:x+9,y+1:y+9)=link(k,l)*sdot(a+1:a+9,b+1:b+9)
+               end do
+            end do
+         end do
+      end do
+   end subroutine gasa_spin_links
+
+   ! Every local (site,spin,shell) row now contains both spin columns.
+   ! Contract the two radial functions against all these columns, using
+   ! U_i^dagger (L.sigma) U_i on the site carrying the radial integral.
+   subroutine gasa_soc_local(a,b,xi,frame,hso)
+      complex(rp), intent(in) :: a(:,:),b(:,:)
+      real(rp), intent(in) :: xi(:,:,:,:),frame(:,:,:)
+      complex(rp), intent(out) :: hso(:,:)
+      complex(rp), parameter :: zi=(0.0_rp,1.0_rp),one=(1.0_rp,0.0_rp),zero=(0.0_rp,0.0_rp)
+      complex(rp), allocatable :: q0(:,:),q1(:,:)
+      complex(rp) :: op(9,9),angular(9,9,3)
+      integer :: m,n,ns,i,j,k,l,ia,s,t,r,c,u,v
+      ns=size(xi,4)
+      m=9*ns
+      n=2*m
+      if (ns<1.or.any(shape(a)/=[n,n]).or.any(shape(b)/=[n,n]).or.any(shape(hso)/=[n,n]).or. &
+          any(shape(xi)/=[4,4,2,ns]).or.any(shape(frame)/=[3,3,ns])) error stop 'GASA local SOC dimensions'
+      if (.not.allocated(L_x)) error stop 'GASA SOC: initialize native math operators first'
+      if (size(L_x,1)/=9) error stop 'GASA SOC requires spd'
+      allocate(q0(n,n),q1(n,n))
+      q0=zero
+      q1=zero
+      do ia=1,ns
+         do k=1,3
+            angular(:,:,k)=frame(1,k,ia)*L_x+frame(2,k,ia)*L_y+frame(3,k,ia)*L_z
+         end do
+         do s=1,2
+            r=9*(ia-1)+m*(s-1)
+            u=2*s-1
+            do t=1,2
+               c=9*(ia-1)+m*(t-1)
+               v=2*t-1
+               if (s==t) then
+                  op=merge(0.5_rp,-0.5_rp,s==1)*angular(:,:,3)
+               else
+                  op=0.5_rp*(angular(:,:,1)+merge(-zi,zi,s==1)*angular(:,:,2))
+               end if
+               do l=1,2
+                  i=l*l+1
+                  j=(l+1)**2
+                  associate(at=>a(c+i:c+j,:),bt=>b(c+i:c+j,:),x=>xi(u:u+1,v:v+1,l,ia), &
+                            qa=>q0(r+i:r+j,:),qb=>q1(r+i:r+j,:))
+                     qa=qa+matmul(op(i:j,i:j),x(1,1)*at+x(1,2)*bt)
+                     qb=qb+matmul(op(i:j,i:j),x(2,1)*at+x(2,2)*bt)
+                  end associate
+               end do
+            end do
+         end do
+      end do
+      call zgemm('C','N',n,n,n,one,a,n,q0,n,zero,hso,n)
+      call zgemm('C','N',n,n,n,one,b,n,q1,n,one,hso,n)
+   end subroutine gasa_soc_local
 
    ! Derivatives at all knots of the not-a-knot cubic spline. The
    ! independent variable is log(r) on positive radii only.

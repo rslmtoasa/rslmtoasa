@@ -78,7 +78,82 @@ program test_gasa_soc
    call check_multisite()
    call check_frame()
    call check_magnetic()
+   call check_local()
 contains
+   ! Use the laboratory L.sigma operator and explicitly rotate the entire
+   ! spinor basis. Different axes and nonzero spin-flip columns test terms
+   ! that disappear for a single rotation of the complete crystal.
+   subroutine check_local()
+      use gasa_soc_mod, only: gasa_local_frame, gasa_spin_links, gasa_soc_local
+      use math_mod, only: sigma_x, sigma_y, sigma_z
+      real(rp) :: frame(3,3,2),axes(3,2),x(4,4,2,2),err
+      complex(rp) :: unitary(2,2,2),rot(36,36),s(18,18),d(18,18),ss(36,36),dd(36,36)
+      complex(rp) :: lab(36,36),coupled(36,36),projected(36,36),local(36,36),expected(36,36),pauli(2,2)
+      integer :: ia,k,h1,h2,q,f,g,it
+      axes(:,1)=[2.0_rp,-3.0_rp,6.0_rp]/7
+      axes(:,2)=[0.0_rp,0.0_rp,-1.0_rp]
+      rot=0
+      lab=0
+      do ia=1,2
+         call gasa_local_frame(axes(:,ia),frame(:,:,ia),unitary(:,:,ia))
+         pauli=axes(1,ia)*sigma_x+axes(2,ia)*sigma_y+axes(3,ia)*sigma_z
+         if (maxval(abs(matmul(pauli,unitary(:,:,ia))-matmul(unitary(:,:,ia),sigma_z)))>1.e-13_rp) &
+            error stop 'Incorrect local spin eigensystem'
+         do k=9*ia-8,9*ia
+            rot(k:k+18:18,k:k+18:18)=unitary(:,:,ia)
+         end do
+         do f=1,2
+            h1=9*(ia-1)+18*(f-1)
+            do g=1,2
+               h2=9*(ia-1)+18*(g-1)
+               lab(h1+1:h1+9,h2+1:h2+9)=ls(9*f-8:9*f,9*g-8:9*g)
+            end do
+         end do
+         ! Spin-independent radial limit, different at each site.
+         do f=1,4
+            do g=1,4
+               x(f,g,:,ia)=ia*xi(1+mod(f-1,2),1+mod(g-1,2),:)
+            end do
+         end do
+      end do
+      do k=1,18
+         do q=1,18
+            s(q,k)=cmplx(k+q,q-k,rp)/53
+            d(q,k)=cmplx(q*k,q-k,rp)/371
+         end do
+      end do
+      call gasa_spin_links(unitary,s,d,ss,dd)
+      coupled=0
+      coupled(:18,:18)=s
+      coupled(19:,19:)=s
+      err=maxval(abs(ss-matmul(conjg(transpose(rot)),matmul(coupled,rot))))
+      coupled(:18,:18)=d
+      coupled(19:,19:)=d
+      err=max(err,maxval(abs(dd-matmul(conjg(transpose(rot)),matmul(coupled,rot)))))
+      ! Add a genuinely mixed spin block to the wave coefficients.
+      ss(3,31)=cmplx(0.3_rp,-0.2_rp,rp)
+      dd(26,6)=cmplx(0.7_rp,0.4_rp,rp)
+      call gasa_soc_local(ss,dd,x,frame,projected)
+      expected=0
+      do f=1,2
+         do g=1,2
+            local=lab
+            do k=1,36
+               ia=1+mod((k-1)/9,2)
+               it=int(sqrt(real(mod(k-1,9),rp)))
+               if (it>0) local(k,:)=lab(k,:)*ia*xi(f,g,it)
+            end do
+            coupled=matmul(rot,merge(ss,dd,g==1))
+            local=matmul(local,coupled)
+            coupled=matmul(rot,merge(ss,dd,f==1))
+            expected=expected+matmul(conjg(transpose(coupled)),local)
+         end do
+      end do
+      err=max(err,maxval(abs(expected-projected)))
+      if (.not.(err<1.e-12_rp)) error stop 'Local spin links or SOC projection'
+      print *, 'Local spin links and laboratory SOC error',err
+   end subroutine check_local
+
    subroutine check_frame()
       ! Independent spin-1/2 eigenvectors for n = (12,16,15)/25.
       ! Equal radial channels allow rotating the original projected H.

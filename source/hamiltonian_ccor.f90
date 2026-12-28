@@ -591,6 +591,8 @@ contains
    end subroutine build_ccor_overlap
 
    !> Frozen scalar channel, in primitive site order after predls. No SOC.
+   !> spin=0 accepts the two coupled local channels in spin-major order.
+   !> The caller supplies U_i^dagger U_j on both S and Sdot in that case.
    !> H0 and H are in Ry. O0 and O are metrics in the same localized basis.
    module subroutine build_ccor_scalar(this, spin, s, sdot, hbar, a, h0, o0, k2, k3, h, o, asa_only)
       use ieee_arithmetic, only: ieee_is_finite
@@ -601,14 +603,17 @@ contains
       logical, optional, intent(in) :: asa_only
       real(rp), allocatable :: width(:), shift(:), enu(:), obar(:), p(:), ccd(:,:)
       real(rp) :: vmt
-      integer :: i, j, ia, it, l, n
+      integer :: i, j, ia, it, l, n, channel, first, last, m
       logical :: correction
       correction = .true.
       if (present(asa_only)) correction = .not.asa_only
 
       associate(lat => this%charge%lattice)
-         n = norb*lat%nbas
-         if (n < 1 .or. spin < 1 .or. spin > 2 .or. any(shape(s) /= [n,n]) .or. &
+         m = norb*lat%nbas
+         first = max(1,spin)
+         last = merge(2,spin,spin==0)
+         n = merge(2*m,m,spin==0)
+         if (n < 1 .or. spin < 0 .or. spin > 2 .or. any(shape(s) /= [n,n]) .or. &
              any(shape(sdot) /= [n,n]) .or. any(shape(hbar) /= [n,n]) .or. any(shape(a) /= [n,n]) .or. &
              any(shape(h0) /= [n,n]) .or. any(shape(o0) /= [n,n]) .or. any(shape(h) /= [n,n]) .or. &
              any(shape(k2) /= [n,n]) .or. any(shape(k3) /= [n,n]) .or. &
@@ -634,14 +639,17 @@ contains
                      call g_logger%fatal('Missing frozen CCOR screening data.', __FILE__, __LINE__)
                   call this%build_ccor_coefficients(ia,it,ccd(i+1:i+norb,:))
                end if
-               do j = 1, norb
-                  l = orbital_l_from_index(j)
-                  width(i+j) = par%width_band(l+1,spin)
-                  shift(i+j) = par%shifted_band(l+1,spin)
-                  ! The native center already contains VMAD.
-                  enu(i+j) = par%center_band(l+1,spin) - shift(i+j)
-                  obar(i+j) = par%obar(l+1,spin)
-                  p(i+j) = par%ppar(l,spin)
+               do channel = first,last
+                  do j = 1,norb
+                     l = orbital_l_from_index(j)
+                     width(i+j) = par%width_band(l+1,channel)
+                     shift(i+j) = par%shifted_band(l+1,channel)
+                     ! The native center already contains VMAD.
+                     enu(i+j) = par%center_band(l+1,channel) - shift(i+j)
+                     obar(i+j) = par%obar(l+1,channel)
+                     p(i+j) = par%ppar(l,channel)
+                  end do
+                  i = i + m
                end do
             end associate
          end do
@@ -674,6 +682,7 @@ contains
          o = o0
          return
       end if
+      if (spin==0) ccd(m+1:,:) = ccd(:m,:)
       call this%build_ccor_overlap(s,sdot,width,ccd(:,0),ccd(:,1),s,ccd(:,2),s,k2,k3)
       h = h0 + vmt*(k2+k3)
       o = o0 + k2 + k3

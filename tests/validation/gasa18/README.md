@@ -1,6 +1,6 @@
 # Periodic generalized ASA SCF
 
-This opt-in native benchmark uses nine cubic s, p and d harmonics for each of two spin projections. The scalar implementation processes two independent 9 × 9 blocks per site. Spin–orbit coupling (SOC) couples all 18 components for magnetic and nonmagnetic inputs. Each independent site contributes six channel populations, six centered second moments and six PL values. The 18 entries per site happen to equal the spin-orbital basis size. See [Multisite charge transfer](#multisite-charge-transfer) for the two-species test.
+This opt-in native benchmark uses nine cubic s, p and d harmonics for each of two spin projections. The collinear scalar implementation processes two independent 9 × 9 blocks per site. Local noncollinear axes require all 18 components even without SOC. Spin–orbit coupling (SOC) couples all 18 components for magnetic and nonmagnetic inputs. Each independent site contributes six channel populations, six centered second moments and six PL values. The 18 entries per site happen to equal the spin-orbital basis size. See [Multisite charge transfer](#multisite-charge-transfer) for the two-species test.
 
 ## Reproduction
 
@@ -75,7 +75,7 @@ Use the existing scalar-relativistic fixtures and set the following in the exist
 /
 ```
 
-The default is 2. Order 4 is available to rs, matched and k with CCOR off or on. It requires collinear or nonmagnetic spinor spd states, linear mixing with 0 < beta ≤ 1, six occupied radial channels and full-sphere radial waves. Hyperfine and multipole wave derivative outputs are unsupported. A fresh atomic seed is required because the legacy atomic namelists do not store all higher moments. The usual output namelists still contain the rematched potential parameters. They cannot resume an interrupted order-four trajectory.
+The default is 2. Order 4 is available to rs, matched and k with CCOR off or on. It requires spd states, linear mixing with 0 < beta ≤ 1, six occupied radial channels and full-sphere radial waves. Hyperfine and multipole wave derivative outputs are unsupported. A fresh atomic seed is required because the legacy atomic namelists do not store all higher moments. The usual output namelists still contain the rematched potential parameters. They cannot resume an interrupted order-four trajectory.
 
 For a separate fourth-order campaign and independent replay of all mixer steps, use the same build as above.
 
@@ -159,7 +159,7 @@ The audit checks the full 26-electron population, the mixer, the fourth-order mo
 
 ### Multisite equations and limits
 
-The periodic bulk cell must have one independent type per site in primitive order with nbas = ntot = nrec = ntype. Use nsp = 1 for scalar tests or nsp = 2 for collinear SOC, strux_lib, linear mixing and vmix = 1. Repeated elements must have distinct type symbols for their output files. Symmetry-reduced classes, Morton ordering and distortions are outside the multisite path. The fixture uses the generalized three-dimensional Madelung backend. The one-site conventions and defaults are retained.
+The periodic bulk cell must have one independent type per site in primitive order with nbas = ntot = nrec = ntype. Use strux_lib, linear mixing and vmix = 1. Choose nsp = 1 or 2 for a shared axis and nsp = 3 or 4 for local axes. The even choices include SOC. Repeated elements must have distinct type symbols for their output files. Symmetry-reduced classes, Morton ordering and distortions are outside the multisite path. The fixture uses the generalized three-dimensional Madelung backend. The one-site conventions and defaults are retained.
 
 For N sites the scalar problem has two 9N × 9N spin blocks. Each site's STRUX row has its own neighbor order. For the bond i to j in cell T, use the phase exp(2πi k·T) after removing the internal basis displacement. Build H₀, O₀ and both CCOR terms on the full cell including intermediate sites in K₃. ATOMSC evaluates the surface potential in a local electrostatic reference. In the multisite path the coefficient multiplying K₂ + K₃ in H is the area-weighted mean of VRMAX(1) + VMAD. This restores the common energy zero for unequal spheres without changing the frozen scalar builder. The generalized recurrence uses a whole-cell seed in the origin cell and a single chemical potential fixed by the sum of the elemental valences. Dense cell blocks cost quadratic storage and cubic work in N at fixed torus size. This is a periodic reference implementation for small cells.
 
@@ -264,3 +264,36 @@ python3 tests/validation/gasa18/axes.py axis-checks --binary build-gasa/bin/rslm
 ~~~
 
 The short tests cover the default limit, both AFM input conventions, a non-unit marker, domain reversal, a tilted single-site axis, rejection of incompatible directions, the scalar limit, both CCOR settings and real-space versus matched spin projections. Use `check.sh` for the spinor rotation and complex coherence unit tests.
+
+## Noncollinear periodic G-ASA
+
+Keep the bulk settings above and use the existing per-site `mom` in each potential file. Choose `nsp = 3` without SOC or `nsp = 4` with projected SOC. The periodic noncollinear representation and default `relaxed_reference` density policy apply. This path does not implement constraining fields, spin spirals or orbital polarization. No new namelist is needed.
+
+For a six-Mn, two-Sn cell with the Mn types first, the following entries hold the first two directions and relax the others. Merge the entries into the corresponding groups of a complete bulk input.
+
+~~~fortran
+&control
+    nsp = 4
+    fresh_start = .true.
+/
+&mix
+    mixtype = 'linear'
+    beta = 0.115
+    magbeta(1:8) = 2*0.0, 6*1.0
+/
+~~~
+
+- Set `magbeta(1:8) = 8*0.0` to hold all eight directions. Each `magbeta` lies in [0,1] and defaults to 1. Setting one array entry only affects that site. A zero entry still allows charge and longitudinal spin feedback.
+- Local spin channels remain signed relative to the supplied unit vector. Use majority-first PL and QL on each Mn when its marker represents the desired physical polarization. A negative longitudinal seed places its spin opposite the marker. When reusing a common-axis AFM pair, keep its signed channels and shared markers together, or exchange the two channels on the negative site when reversing its marker. Local mode never infers a second sign reversal.
+- At each site the unitary matrix U maps the local Pauli z direction onto its laboratory axis. Apply Uᵢ†Uⱼ to both S and its derivative before constructing the spinor overlap and Hamiltonian, including the CCOR products. SOC uses Uᵢ†σUᵢ in the local radial integrals. The orbital basis stays in the crystal frame. Both spin sectors enter a single 18-orbital-per-site generalized eigenproblem, also at zero SOC.
+- The current local diagonal projections supply the two radial measures. The off-diagonal coherence and population difference give the laboratory spin vector. The next marker follows the closest of the two directions parallel to that vector, preserving signed channel labels. Use the existing magnetic mixer and normalize. A spin norm at or below 1e−12 μB leaves the direction unchanged. Use a convergence tolerance above that floor. This is a rigid spin axis per atomic sphere.
+- Convergence also requires the largest transverse spin on a free site to fall below `conv_thr` in μB. The two exported sets of atomic files carry the mixed markers. Reusing them for order four starts a fresh higher-moment history.
+- `gasa_axes.dat` reports iteration, site, incoming and next unit vectors, magbeta, transverse residual and the forced-site flag. A forced nonmagnetic site has equal radial feedback channels, a +z marker and zero transverse feedback. Its raw spin in `gasa_spin.dat` can be finite. Sum the laboratory xyz columns for the cell spin. The longitudinal entries refer to different local axes.
+
+Run the two-site checks with a fresh destination.
+
+~~~bash
+python3 tests/validation/gasa18/noncollinear.py nc-checks --binary build-gasa/bin/rslmto.x
+~~~
+
+These tests cover the parallel and antiparallel limits, global scalar rotations, zero SOC, time reversal, real-space recursion, axis mixing, forced nonmagnetic feedback, saved markers and invalid mixing factors with CCOR off and on. The Fortran tests in `check.sh` also compare local spin links and SOC against a laboratory-frame transformation.
